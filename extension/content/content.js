@@ -55,6 +55,7 @@
   const unitOfTranslation = new WeakMap(); // 双语译文元素 -> unit
   const watchers = new Map();           // 元素 -> 依附其可见性的 units
   const memo = new Map();               // 本页已译片段（去重重复文本）
+  let memoChars = 0;
   const now = new Set();                // 正在看的这一屏，最先翻
   const hot = new Set();                // 视口上下附近，其次
   const cold = new Set();               // 其余内容，整页模式下后台补齐
@@ -81,7 +82,6 @@
   let reportTimer = 0;
   let scanTimer = 0;
   let pruneTimer = 0;
-  let repaintTimer = 0;
   let traditionalPage = false;
   const pendingRoots = new Set();
   const repaintQueue = new Set();
@@ -506,12 +506,14 @@
   function takeBatch() {
     const batch = [];
     let chars = 0;
+    let count = 0;
     for (const set of scope === 'full' ? [now, hot, cold] : [now, hot]) {
-      const limit = set === now ? 1200 : set === hot ? 2500 : 16000;
+      const [limit, maxItems] = set === now && pageEngine === 'ai'
+        ? ui.visibleBatch : [set === now ? 1200 : set === hot ? 2500 : 16000, 200];
       for (const unit of set) {
-        set.delete(unit);
         const segments = unit.anchor.isConnected ? segmentsOf(unit) : [];
         if (!segments.length) {
+          set.delete(unit);
           unit.state = 0;
           if (unit.counted) {
             unit.counted = false;
@@ -519,10 +521,15 @@
           }
           continue;
         }
+        // 首屏按服务请求的边界独立显示，单个段落仍然原子更新。
+        const size = segments.reduce((sum, segment) => sum + segment.html.length, 0);
+        if (batch.length && (chars + size > limit || count + segments.length > maxItems)) return batch;
+        set.delete(unit);
         unit.state = INFLIGHT;
         batch.push({ unit, segments, version: unit.version });
-        chars += segments.reduce((sum, segment) => sum + segment.html.length, 0);
-        if (chars >= limit || batch.length >= 200) return batch;
+        chars += size;
+        count += segments.length;
+        if (chars >= limit || count >= maxItems) return batch;
       }
       // 不用低优先级内容填满当前批次，让首屏能独立返回和显示。
       if (batch.length) break;
@@ -587,6 +594,13 @@
     }
     try {
       if (missing.size) {
+        if (results.size) {
+          const ready = batch.filter(item => item.segments.every(s => results.has(s.html)));
+          if (ready.length) {
+            applyResults(ready, results);
+            batch = batch.filter(item => item.segments.some(s => missing.has(s.html)));
+          }
+        }
         const unique = [...missing];
         const response = await send({ type: 'OT_TRANSLATE_TEXTS', target, context, texts: unique });
         if (session !== run) return;
@@ -605,14 +619,24 @@
             return;
           }
           results.set(html, value);
+          memoChars += html.length + value.length;
+          if (memo.has(html)) memoChars -= html.length + memo.get(html).length;
           memo.set(html, value);
         });
-        while (memo.size > 8000) memo.delete(memo.keys().next().value);
+        while (memo.size > 8000 || memoChars > 2000000) {
+          const key = memo.keys().next().value;
+          memoChars -= key.length + memo.get(key).length;
+          memo.delete(key);
+        }
       }
     } catch (error) {
       if (session !== run) return;
       lastError = error.message;
     }
+    applyResults(batch, results);
+  }
+
+  function applyResults(batch, results) {
     flushPageMutations();
     const painted = [];
     for (const { unit, segments, version } of batch) {
@@ -694,7 +718,7 @@
     const { values, order } = splitTagged(html, parts.length);
     const reordered = order.some((id, index) => index > 0 && id < order[index - 1]);
     let inPlace = values;
-    if (reordered && order.length === parts.length && !parts.some((part) => part.record.keep || part.record.node?.parentElement?.closest('a,button'))) {
+    if (reordered && order.length === parts.length && !parts.some((part) => part.record.keep || part.record.node?.parentElement?.closest('a,button,label,b,strong,em,i,mark,s'))) {
       inPlace = order.map((id) => values[id]);
     }
     return { inPlace, values, order };
@@ -785,6 +809,7 @@
     return rect.width <= 1 || rect.height <= 1;
   }
 
+  const EMPHASIS = new Set(['b', 'strong', 'i', 'em', 'mark', 's']);
   function translationElement(unit) {
     const box = document.createElement('ot-tr');
     box.setAttribute('data-opentranslate-ignore', '');
@@ -816,19 +841,22 @@
           linkCopy = document.createElement('a');
           linkCopy.href = ownLink.href;
           if (ownLink.target) linkCopy.target = ownLink.target;
+          if (ownLink.rel) linkCopy.rel = ownLink.rel;
           box.append(linkCopy);
         }
         host = linkCopy;
       } else {
         link = null;
       }
-      if (record.keep && parent && KEEP.has(parent.localName)) {
-        const code = document.createElement(parent.localName);
-        code.textContent = text;
-        host.append(code);
-      } else {
-        host.append(text);
+      // 只重建语义标签，避免复制站点的 id、样式、事件处理器。
+      let content = text;
+      for (let el = parent; el && el !== unit.anchor; el = el.parentElement) {
+        if (!EMPHASIS.has(el.localName) && !KEEP.has(el.localName)) continue;
+        const wrapper = document.createElement(el.localName);
+        wrapper.append(content);
+        content = wrapper;
       }
+      host.append(content);
     }
     return box;
   }
@@ -869,6 +897,17 @@
     return false;
   }
 
+  // 浏览器通常会自动锚定。只补偿布局更新后阅读段落仍然存在的位移。
+  function readingAnchor() {
+    if (document.hidden || window.scrollY < 1) return null;
+    const el = document.elementFromPoint(innerWidth / 2, innerHeight / 4)?.closest('p,li,blockquote,h1,h2,h3,h4,h5,h6');
+    if (!el || el.closest(UI_AREA)) return null;
+    for (let node = el; node && node !== document.body; node = node.parentElement) {
+      if (node.scrollTop || /fixed|sticky/.test(getComputedStyle(node).position)) return null;
+    }
+    return { el, top: el.getBoundingClientRect().top };
+  }
+
   // 读写分离：先统一读布局，再统一写 DOM，最后一次性检查溢出
   function paintUnits(list) {
     if (!list.length) return;
@@ -876,6 +915,7 @@
     if (display === 'bilingual' && active()) {
       for (const unit of list) if (unit.dual === undefined && ready(unit) && unit.anchor.isConnected) unit.dual = decideDual(unit);
     }
+    const anchor = readingAnchor();
     const placed = list.filter((unit) => units.has(unit) && paint(unit));
     // 固定高度或截断的卡片放不下双语：改为原地替换
     const cramped = placed.filter((unit) => [unit.anchor, unit.anchor.parentElement].some((el) => {
@@ -886,6 +926,10 @@
     for (const unit of cramped) {
       unit.dual = false;
       paint(unit);
+    }
+    if (anchor?.el.isConnected) {
+      const delta = anchor.el.getBoundingClientRect().top - anchor.top;
+      if (Math.abs(delta) >= 1) window.scrollBy({ top: delta, behavior: 'instant' });
     }
     observer.takeRecords(); // 丢弃自己写入产生的变更
   }
@@ -912,14 +956,9 @@
   }
 
   function scheduleRepaint() {
-    if (!repaintTimer) {
-      repaintTimer = setTimeout(() => {
-        repaintTimer = 0;
-        const list = [...repaintQueue].filter((unit) => units.has(unit));
-        repaintQueue.clear();
-        paintUnits(list);
-      }, 60);
-    }
+    if (!repaintQueue.size) return;
+    schedulePaint(repaintQueue);
+    repaintQueue.clear();
   }
 
   // 顶部状态栏只在主框架出现。收起不取消翻译，也不在每次滚动后重新弹出。
@@ -1134,7 +1173,14 @@
 
     function scheduleHide() {
       clearTimeout(timer);
-      if (!view || !['success', 'done'].includes(view.kind) || paused()) return;
+      if (!view || !['success', 'done'].includes(view.kind)) return;
+      if (paused()) {
+        // 非活动窗口里的控件失焦可能不触发 focusout。只复查一次，避免提示永久停留。
+        if (!document.hidden && !document.hasFocus() && box.matches(':focus-within')) {
+          timer = setTimeout(() => { if (!paused()) scheduleHide(); }, 150);
+        }
+        return;
+      }
       if (view.kind === 'success') {
         face.inert = true;
         box.classList.add('compact');
@@ -1283,8 +1329,8 @@
     const CJK = '"PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
     const TAG = /^[[(（【♪].*[\])）】♪]$/;           // [Music]、(Laughter) 这类声音标注，单独成句
     const END = /[.?!。？！…][”"')\]]*$/;             // 句末
-    const SPEAKER = /^(?:>>|[-–—]\s)/;
-    const endsSentence = text => END.test(text) && !/\b(?:Mr|Mrs|Ms|Dr|Prof)\.$/i.test(text);
+    const SPEAKER = /^(?:>>|[-–—]\s|(?:[A-Z][\p{L}'’-]{1,20}|Speaker \d{1,2}|[\p{Script=Han}]{1,6})[:：](?:\s|$))/u;
+    const endsSentence = text => END.test(text) && !/\b(?:Mr|Mrs|Ms|Dr|Prof|e\.g|i\.e)\.$/i.test(text);
     const trackUrls = new Map();   // 视频 ID -> 播放器请求过的字幕轨地址
     const own = new Set();         // 自己下载字幕产生的请求，不当作播放器换轨
     let offsets = {};              // 控制栏显示 / 隐藏时，原生字幕离播放器底部的距离
@@ -1297,6 +1343,7 @@
     let activeKey = '';
     let language = '';
     let activatedButton = null;
+    let watchedVideo = null;
     let track = null;
     let attempted = null;          // 每次播放器请求最多跟进一次，即使重试时地址相同也能恢复
     let loading = null;
@@ -1489,7 +1536,7 @@
       let end = first + 1;
       const limit = Math.min(index + MAX_CUES, cues.length);
       while (end < limit && cues[end].start < until && needed(cues[end])) end++;
-      translateChunk(track, cues.slice(first, end));
+      translateChunk(track, cues.slice(first, end), cues[first - 1]);
     }
 
     function notify(error, notice) {
@@ -1507,11 +1554,15 @@
       }
     }
 
-    function translateChunk(current, part) {
+    function translateChunk(current, part, previous) {
       const run = generation;
       for (const cue of part) cue.pending = true;
       current.inflight += 1;
-      Promise.resolve(send({ type: 'OT_TRANSLATE_TEXTS', target: language, engine, kind: 'subtitle', context: videoContext(), texts: part.map((cue) => escapeHTML(cue.text)) }))
+      const context = videoContext();
+      if (engine === 'ai' && (previous?.pending || previous?.tr) && part[0].start - previous.end < 1500) {
+        context.previous = previous.text.slice(-120);
+      }
+      Promise.resolve(send({ type: 'OT_TRANSLATE_TEXTS', target: language, engine, kind: 'subtitle', context, texts: part.map((cue) => escapeHTML(cue.text)) }))
         .then((response) => {
           if (response?.error) throw new Error(response.error);
           if (run !== generation) return;
@@ -1545,12 +1596,13 @@
       return { text: raw.replace(/\s+/g, ' ').trim(), rollup: Boolean(container.querySelector('.ytp-caption-window-rollup')) };
     }
 
-    async function translateLive(state, text) {
-      if (state.pending.has(text)) return;
+    async function translateLive(state, text, key) {
       const requestedAt = Date.now();
-      state.pending.add(text);
+      state.pending.add(key);
       try {
-        const response = await send({ type: 'OT_TRANSLATE_TEXTS', target: language, engine, kind: 'subtitle', context: videoContext(), texts: [escapeHTML(text)] });
+        const context = videoContext();
+        if (state.previous) context.previous = state.previous;
+        const response = await send({ type: 'OT_TRANSLATE_TEXTS', target: language, engine, kind: 'subtitle', context, texts: [escapeHTML(text)] });
         if (live !== state) return;
         if (response?.error) throw new Error(response.error);
         const tr = polish(decodeHTML(response?.translations?.[0] || ''));
@@ -1560,7 +1612,7 @@
           return;
         }
         notify('', response.notice);
-        state.cache.set(text, tr);
+        state.cache.set(key, tr);
         if (!state.latest || requestedAt > state.latest.requestedAt) state.latest = { text, tr, requestedAt };
         while (state.cache.size > 400) state.cache.delete(state.cache.keys().next().value);
       } catch (error) {
@@ -1568,7 +1620,7 @@
         state.nextRequest = Date.now() + 3000;
         notify(error.message);
       } finally {
-        state.pending.delete(text);
+        state.pending.delete(key);
       }
     }
 
@@ -1581,15 +1633,19 @@
         aiStale = false;
       }
       if (text !== live.last) {
+        live.previous = engine === 'ai' && !rollup && live.last && now - live.seenAt < 1500 &&
+          (live.cache.has(live.key) || live.pending.has(live.key)) ? live.last.slice(-120) : '';
+        live.key = live.previous ? live.previous + '\0' + text : text;
         live.last = text;
         live.changedAt = now;
       }
+      live.seenAt = now;
       if (!text || (nativeChinese && /\p{Script=Han}/u.test(text)) || !/\p{L}/u.test(text.replace(/\p{Script=Han}/gu, ''))) return '';
-      if (live.cache.has(text)) return live.cache.get(text);
-      if (request && now >= live.nextRequest && live.pending.size < 2 && !live.pending.has(text) &&
+      if (live.cache.has(live.key)) return live.cache.get(live.key);
+      if (request && now >= live.nextRequest && live.pending.size < 2 && !live.pending.has(live.key) &&
         (!rollup || now - live.changedAt >= 200 || now - live.nextRequest >= 250)) {
         live.nextRequest = now + (rollup ? 650 : 0);
-        translateLive(live, text);
+        translateLive(live, text, live.key);
       }
       const recent = live.latest;
       if (!rollup || !recent || now - recent.requestedAt >= 3000) return '';
@@ -1686,6 +1742,19 @@
       if (wrap.hidden !== !text) wrap.hidden = !text;
     }
 
+    function seeked() {
+      live.last = '';
+      live.latest = null;
+      tick();
+    }
+
+    function watchVideo(video) {
+      if (watchedVideo === video) return;
+      watchedVideo?.removeEventListener?.('seeked', seeked);
+      watchedVideo = video;
+      watchedVideo?.addEventListener?.('seeked', seeked);
+    }
+
     function tick(prefetch = true) {
       if (!visible) return;
       if (document.hidden) return render('');
@@ -1704,9 +1773,9 @@
       activeKey = key;
 
       // 站内跳转、Shorts 滑动不一定发 yt-navigate-finish。每轮校验当前地址和活动播放器。
-      if (!id) return render('');
-      const playerEl = player();
+      const playerEl = id ? player() : null;
       const video = playerEl?.querySelector('video');
+      watchVideo(video);
       if (!video || video.seeking || playerEl.classList.contains('ad-showing')) return render('');
       mount(playerEl);
       captionsOn(playerEl);
@@ -1722,14 +1791,17 @@
         const index = findCue(track.cues, time);
         if (aiStale && track.wanted !== track.cues[index]) reset();
         const cue = track.cues[index];
-        track.wanted = cue;
         const current = cue && time < cue.end;
-        // 整轨比屏幕字幕晚到时，复用同一句已经完成或仍在途的请求。
-        if (current && cue.tr === undefined && live.cache.has(cue.text)) cue.tr = live.cache.get(cue.text);
-        if (prefetch) schedule(video, time, current && !live.pending.has(cue.text) ? index : index + 1);
+        // 整轨迟到时，只让接管瞬间的这一句复用读屏 AI 结果，避免后续同文异义。
+        if (current && !Object.hasOwn(track, 'wanted') && cue.text === live.last) cue.liveKey = live.key;
+        track.wanted = cue;
+        const key = current && (engine === 'ai' ? cue.liveKey : cue.text);
+        if (key && cue.tr === undefined && live.cache.has(key)) cue.tr = live.cache.get(key);
+        if (prefetch) schedule(video, time, current && !live.pending.has(key) ? index : index + 1);
         if (current) {
           source = 'track';
-          text = cue.tr || liveText(playerEl, cue.tr !== undefined);
+          if (cue.tr) text = cue.tr;
+          else if (key || cue.tr !== undefined) text = liveText(playerEl, cue.tr !== undefined);
         }
       }
       if (source === 'live') text = liveText(playerEl, !loading || !video.paused, nativeChinese);
@@ -1769,6 +1841,7 @@
     function pause() {
       if (!visible) return;
       visible = false;
+      watchVideo(null);
       clearInterval(timer);
       timer = 0;
       render('');
@@ -1880,6 +1953,7 @@
       run += 1;
       inflight = 0; // 旧请求不占用新一轮队列
       memo.clear();
+      memoChars = 0;
       now.clear();
       hot.clear();
       cold.clear();
@@ -1900,13 +1974,14 @@
     const clip = (text, size) => (text || '').replace(/\s+/g, ' ').trim().slice(0, size);
     const heading = document.querySelector('h1');
     const headingUnit = heading && textUnits.get(blockOf(heading));
+    traditionalPage = /^zh-(tw|hk|mo|hant)/i.test(document.documentElement.lang);
     context = {
+      traditional: traditionalPage,
       title: clip(titleUnit?.records[0]?.source ?? document.title, 120),
       host: location.hostname.replace(/^www\./, ''),
       heading: clip(headingUnit ? headingUnit.records.map((record) => record.source).join('') : heading?.textContent, 120),
       description: clip(document.querySelector('meta[name="description"], meta[property="og:description"]')?.content, 300)
     };
-    traditionalPage = /^zh-(tw|hk|mo|hant)/i.test(document.documentElement.lang);
     mode = 'translating';
     lastError = '';
     notice = '';
@@ -2162,7 +2237,6 @@
     clearTimeout(reportTimer);
     clearTimeout(scanTimer);
     clearTimeout(pruneTimer);
-    clearTimeout(repaintTimer);
     clearTimeout(pumpTimer);
     clearTimeout(shadowTimer);
     if (paintAsTimer) clearTimeout(paintFrame);

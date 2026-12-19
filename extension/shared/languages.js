@@ -105,6 +105,7 @@
     languages,
     models,
     defaults,
+    visibleBatch: [700, 30], // 首屏单次 AI 请求的字符数和片段数
     language(code) {
       return languages.find((item) => item.code === code) || languages[0];
     },

@@ -1,0 +1,55 @@
+# Browser tabs
+Open in new tab	在新标签页中打开
+Close other tabs	关闭其他标签页
+Reopen closed tab	重新打开已关闭的标签页
+Pin tab	固定标签页
+Mute site	将网站静音
+Copy link address	复制链接地址
+Save page as…	将网页另存为…
+Always allow on this site	始终允许在此网站上使用
+Go back	返回
+Restore previous session	恢复上次会话
+# Translation preferences
+Translate this page	翻译此页
+Show original	显示原文
+Detect language	自动检测语言
+Target language	目标语言
+Translation only	仅译文
+Translate as you scroll	随滚动翻译
+Test connection	测试连接
+Retry failed paragraphs	重试失败的段落
+Restore defaults	恢复默认设置
+Changes saved	更改已保存
+# Media player
+Play	播放
+Resume	继续播放
+Skip intro	跳过片头
+Jump to live	跳至直播
+Closed captions	隐藏式字幕
+Playback speed	播放速度
+Loop	循环播放
+Exit full screen	退出全屏
+Up next	接下来播放
+Subtitles unavailable	暂无字幕
+# Document editor
+File	文件
+New draft	新建草稿
+Make a copy	创建副本
+Share	共享
+View only	仅可查看
+Resolve comment	解决评论
+Undo typing	撤销输入
+Keep both	两者都保留
+Discard changes?	放弃更改？
+You have {count} unsaved changes.	有 {count} 处更改尚未保存。	{count}
+# Online shop
+Order	订单
+Save for later	留待以后购买
+Out of stock	缺货
+Apply coupon	使用优惠券
+Check out	结算
+Billing address	账单地址
+Free shipping over $50	满 50 美元免运费	50
+Track package	追踪包裹
+Return item	退货
+Continue shopping	继续购物

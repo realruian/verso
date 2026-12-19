@@ -535,3 +535,115 @@ test('测速不计入队列等待时间，网络超时与网页一致', async ()
     assert.equal(limits.at(-1), 20000);
   }
 });
+
+test('同一网页消息中的分批失败仅重试缺项，Google 补译只接收失败段', async () => {
+  const texts = Array.from({ length: 31 }, (_, i) => 'Chapter ' + (i + 1));
+  for (const googleFallback of [false, true]) {
+    let bad = true;
+    const p = setup(items => bad && items.includes('Chapter 31') ? 'invalid' : items.map(t => '译' + t), { googleFallback });
+    const result = await p.run(texts, 'page');
+    assert.deepEqual(result.slice(0, 30), texts.slice(0, 30).map(t => '译' + t));
+    assert.equal(result[30], googleFallback ? '补译Chapter 31' : '');
+    assert.deepEqual(p.google, googleFallback ? [['Chapter 31']] : []);
+    bad = false;
+    await p.run(texts, 'page');
+    assert.deepEqual(p.ai.map(a => a.length), googleFallback ? [30, 1] : [30, 1, 1]);
+  }
+});
+
+test('条数错误拆分后，保留成功一半。即使失败项再次报错，缓存命中仍可用', async () => {
+  const p = setup(items => items.includes('bad') ? [] : items.map(t => '译' + t));
+  assert.deepEqual(await p.run(['ok', 'bad'], 'page'), ['译ok', '']);
+  assert.deepEqual(await p.run(['ok', 'bad'], 'page'), ['译ok', '']);
+  assert.deepEqual(p.ai, [['ok', 'bad'], ['ok'], ['bad'], ['bad']]);
+});
+
+test('整句英文原样返回不算网页译文，保留品牌、链接、代码及用户指定的原文', async () => {
+  const unchanged = ['The New York Times', 'Visual Studio Code', 'https://example.org/this/is/a/long/path',
+    '<a i=0 class="notranslate">npm run build -- --watch</a>', 'This Is a Brand'];
+  const english = 'This paragraph explains how to build a video player.';
+  const p = setup(items => items);
+  p.update({glossary: 'The New York Times = KEEP\nThis Is a Brand = 保留'});
+  assert.deepEqual(await p.run([...unchanged, english], 'page'), [...unchanged, '']);
+  assert.ok(!Object.values(p.session).includes(english));
+  await assert.rejects(p.run([english], 'page'), /未能翻译/);
+  assert.deepEqual(p.ai[1], [english]);
+  assert.equal(p.google.length, 0);
+  const q = setup(items => items, {googleFallback:true});
+  assert.deepEqual(await q.run([english, 'OpenAI'], 'page'), ['补译' + english, 'OpenAI']);
+  assert.deepEqual(q.google, [[english]]);
+});
+
+test('简中正文只包含保留品牌时本机跳过，真实混合外语、繁体及用户覆盖仍会翻译', async () => {
+  const p = setup(items => items.map(t => '译' + t));
+  const kept = '请使用 GitHub 和 VS Code。';
+  const mixed = '请在 GitHub 中选择 Create a new branch。';
+  assert.deepEqual(await p.run([kept, mixed], 'page'), [kept, '译' + mixed]);
+  assert.deepEqual(p.ai, [[mixed]]);
+  assert.deepEqual(await p.run([kept], 'page', { traditional: true }), ['译' + kept]);
+  p.update({glossary: 'GitHub = 代码平台'});
+  assert.deepEqual(await p.run([kept], 'page'), ['译' + kept]);
+});
+
+test('同一句字幕在不同上下文中分开翻译，重放同段复用缓存', async () => {
+  const lines = ['More coffee?', "I am good.", 'How are you?', "I am good."];
+  const expected = ['再来点咖啡吗', '不用了', '你好吗', '我很好'];
+  const p = setup(items => items.map((_, i) => expected[i]));
+  assert.deepEqual(await p.run(lines), expected);
+  assert.deepEqual(await p.run(lines), expected);
+  assert.deepEqual(p.ai, [lines]);
+  const q = setup((_, prompt) => [prompt.includes('More coffee') ? '不用了' : '我很好']);
+  for (const [previous, answer] of [['More coffee?', '不用了'], ['How are you?', '我很好']]) {
+    assert.deepEqual(await q.run(['I am good.'], 'subtitle', { previous }), [answer]);
+  }
+  assert.equal(q.ai.length, 2);
+});
+
+test('上句已缓存时，AI 仍能看到回答所需的上文，单句重放复用同一结果', async () => {
+  const p = setup((texts, prompt) => texts.map(t => t === 'More coffee?' ? '再来点咖啡吗' : prompt.includes('More coffee?') ? '不用了' : '我很好'));
+  await p.run(['More coffee?']);
+  assert.deepEqual(await p.run(['More coffee?', 'I am good.']), ['再来点咖啡吗', '不用了']);
+  assert.deepEqual(await p.run(['I am good.'], 'subtitle', { previous: 'More coffee?' }), ['不用了']);
+  assert.deepEqual(p.ai, [['More coffee?'], ['I am good.']]);
+});
+
+test('AI 整批不可用时本机保留的品牌句也不发给补译服务', async () => {
+  const p = setup(() => [], { googleFallback: true });
+  const kept = '请登录 GitHub。';
+  assert.deepEqual(await p.run([kept, 'Join'], 'page'), [kept, '补译Join']);
+  assert.deepEqual(p.ai, [['Join']]);
+  assert.deepEqual(p.google, [['Join']]);
+});
+
+test('行内标记缺失、重复或未闭合时该段不入缓存，允许调整顺序及属性引号', async () => {
+  const html = '<a i=0>Open </a><a i=1>settings</a>';
+  const ok = '<a i="1">设置</a><a i=0>打开</a>';
+  for (const wrong of ['打开设置', '<a i=0>打开</a><a i=0>设置</a>', '<a i=0>打开<a i=1>设置</a>']) {
+    let value = wrong;
+    const p = setup(items => items.map(t => t === html ? value : '已完成'));
+    assert.deepEqual(await p.run(['Done', html], 'page'), ['已完成', '']);
+    value = ok;
+    assert.deepEqual(await p.run(['Done', html], 'page'), ['已完成', ok]);
+    assert.deepEqual(p.ai[1], [html]);
+    assert.ok(!Object.values(p.session).includes(wrong));
+  }
+  const q = setup(() => ['缺失'], { googleFallback: true });
+  q.context.fetch = async () => ({ ok: true, json: async () => [['打开设置', 'en']] });
+  assert.deepEqual(await q.run([html], 'page', {}, 'google'), ['']);
+  assert.equal(Object.keys(q.session).length, 0);
+});
+
+test('Google 独立分批也保留成功部分，再次翻译时只请求失败项', async () => {
+  const p = setup(() => []);
+  const saved = p.context.fetch;
+  const texts = Array.from({ length: 129 }, (_, i) => 'Line ' + i);
+  p.context.fetch = async (url, init) => init.body.getAll('q').includes('Line 128')
+    ? { ok: false, status: 403 } : saved(url, init);
+  const results = await p.run(texts, 'page', {}, 'google');
+  assert.equal(results.filter(Boolean).length, 128);
+  assert.equal(results.at(-1), '');
+  p.context.fetch = saved;
+  assert.deepEqual(await p.run(texts, 'page', {}, 'google'), texts.map(t => '补译' + t));
+  assert.deepEqual(p.google.at(-1), ['Line 128']);
+  assert.equal(p.ai.length, 0);
+});

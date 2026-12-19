@@ -1,0 +1,55 @@
+# Language models and training
+The model confused a token with a word.	模型把词元和单词混为一谈。
+Use the system prompt to define the tone.	用系统提示词设定语气。	系统提示词
+A longer context window does not guarantee better recall.	更长的上下文窗口未必能提高召回率。	上下文窗口
+We froze the encoder during fine-tuning.	微调期间，我们冻结了编码器。	微调
+The training set contains 8,000 pairs.	训练集包含 8,000 对样本。	8,000
+Inference runs entirely on the device.	推理完全在设备端进行。	推理
+A smaller batch size reduced peak memory use.	缩小批量后，内存占用峰值下降了。
+The new embeddings capture word order.	新的嵌入向量能反映语序。
+The model hallucinates citations when the index is empty.	索引为空时，模型会编造引用来源。
+Changing the system prompt invalidates the cache.	修改系统提示词会让缓存失效。	系统提示词;缓存
+# Streaming API
+Set stream to true for partial results.	将 stream 设为 true 即可逐步接收结果。	stream;true
+The API returns one object per line.	API 每行返回一个对象。	API
+A timeout can occur before the first token arrives.	收到首个词元之前就可能超时。
+A response may span multiple chunks.	一条响应可能分成多个数据块。
+The client retries at most twice.	客户端最多重试两次。
+Requests share a single rate limit.	这些请求共用同一个速率限制。
+Include the request ID when reporting a failure.	报告故障时请附上请求 ID。	ID
+The SDK keeps the original error message.	SDK 会保留原始错误消息。	SDK
+Do not log the API key.	请勿将 API 密钥写入日志。	API
+Use a separate cache for each model.	为每个模型单独设置缓存。	缓存
+# GitHub workflow
+Open a pull request against the main branch.	向主分支发起拉取请求。	拉取请求
+Push the fix to your fork first.	先把修复推送到自己的仓库副本。
+The working tree is clean.	工作区没有未提交的更改。
+Rebase before merging the branch.	合并分支前先执行变基。
+This commit only updates the README.	这次提交只更新了 README。	README
+GitHub Actions runs on every push.	每次推送都会触发 GitHub Actions。	GitHub Actions
+The reviewer requested changes.	审查者要求修改。
+The patch fixes a race condition.	这个补丁修复了竞态条件。	竞态条件
+Roll back if the health check fails.	如果健康检查失败，请回滚。	回滚
+GitHub shows the diff by default.	GitHub 默认显示差异。	GitHub
+# Browser rendering
+Only visible elements trigger a layout pass.	只有可见元素会触发布局计算。
+The browser may skip a frame under load.	负载较高时，浏览器可能会掉帧。
+Keep the event loop free during startup.	启动时不要阻塞事件循环。	事件循环
+A service worker handles background requests.	后台请求由服务工作线程处理。
+The DOM is ready before the image loads.	图片加载前，DOM 就已就绪。	DOM
+The tab keeps its scroll position.	标签页会保留滚动位置。
+The cache expires after 15 minutes.	缓存会在 15 分钟后过期。	15;缓存
+This extension uses Manifest V3.	此扩展使用 Manifest V3。	Manifest V3
+Closing the popup does not cancel translation.	关闭弹窗不会取消翻译。
+Clear the queue when the target language changes.	目标语言改变时清空队列。
+# Video generation
+The first keyframe sets the camera angle.	第一个关键帧决定相机角度。	关键帧
+Drag keyframes to adjust the timing.	拖动关键帧来调整时间。	关键帧
+A higher frame rate makes motion smoother.	帧率越高，动作越流畅。	帧率
+Match the source frame rate before exporting.	导出前先匹配原片的帧率。	帧率
+The seed controls the initial noise.	种子决定初始噪声。	种子
+The render queue is empty.	渲染队列为空。	渲染
+Text-to-video generation is still in beta.	文生视频功能仍处于测试阶段。	文生视频
+The image-to-video model preserves the subject.	图生视频模型能保持主体一致。	图生视频
+Use a mask to isolate the foreground.	用蒙版分离前景。	蒙版
+Keep the aspect ratio at 16:9.	将宽高比保持在 16:9。	16:9

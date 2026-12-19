@@ -1,7 +1,7 @@
 <!doctype html>
 <meta charset="utf-8">
 <title></title>
-<!-- 在浏览器中单独打开，另测 ?bench、?lazy、?late、?empty、?fields、?retry、?reading、?viewport、?services、?toast。翻译接口仅用本地替身。 -->
+<!-- 在浏览器中单独打开，另测 ?bench、?lazy、?late、?empty、?fields、?retry、?reading、?viewport、?services、?toast、?speed、?position、?memory。翻译接口仅用本地替身。 -->
 <pre id="log" data-opentranslate-ignore></pre>
 <main id="fixture"></main>
 <script>
@@ -241,7 +241,7 @@
     check('重试只请求缺失的段落', JSON.stringify(calls.at(-1).texts) === '["Plain text"]');
   }
   async function reading() {
-    fixture.innerHTML = '<h2>Reading across languages</h2><p>Read this <a href="#fixture">short guide</a> today.</p>' +
+    fixture.innerHTML = '<h2>Reading across languages</h2><p>Read this <a href="#fixture" rel="nofollow"><strong>short guide</strong></a> <em>today</em> with <code>npm test</code>.</p>' +
       '<button>Show more results</button><div style="height:20px;overflow:hidden">A small fixed card</div>';
     const [heading, paragraph, button, card] = fixture.children;
     const original = fixture.innerHTML;
@@ -257,7 +257,18 @@
     check('双语标题与原文区分，正文保留原字号', title && parseFloat(getComputedStyle(title).fontSize) < parseFloat(getComputedStyle(heading).fontSize)
       && getComputedStyle(body).fontSize === getComputedStyle(paragraph).fontSize);
     check('译文保留链接和正确的语言方向', body.querySelector('a')?.hash === '#fixture' && body.lang === 'zh-CN' && body.dir === 'ltr');
+    check('双语保留嵌套链接、粗体、斜体和行内代码', body.querySelector('a[rel="nofollow"] strong')?.textContent.includes('译')
+      && body.querySelector('em')?.textContent.includes('译') && body.querySelector('code')?.textContent === 'npm test');
     check('按钮和放不下双语的卡片保持原地替换', [button, card].every(el => !el.querySelector('ot-tr') && el.textContent.includes('译')));
+    const link = paragraph.querySelector('a');
+    const count = calls.length;
+    const switchDisplay = value => listeners.forEach(fn => fn({ display: { newValue: value } }, 'local'));
+    switchDisplay('replace');
+    check('仅译文保留原始链接节点、强调和代码', paragraph.querySelector('a') === link && link.hash === '#fixture'
+      && link.querySelector('strong').textContent.includes('译') && paragraph.querySelector('em').textContent.includes('译')
+      && paragraph.querySelector('code').textContent === 'npm test' && !paragraph.querySelector('ot-tr'));
+    switchDisplay('bilingual');
+    check('反复切换排版只显示一份双语段落且不再次请求', paragraph.querySelectorAll('ot-tr').length === 1 && calls.length === count);
     start('ar', 'bilingual');
     await until(() => paragraph.querySelector('ot-tr')?.dir === 'rtl');
     check('切换到阿拉伯语只改变译文方向', !paragraph.dir && paragraph.querySelector('ot-tr').lang === 'ar');
@@ -377,6 +388,65 @@
       chrome.runtime.sendMessage = send;
     }
   }
+  async function speed() {
+    fixture.style.cssText = 'display:grid;grid-template-columns:repeat(5,1fr)';
+    fixture.innerHTML = Array.from({ length: 31 }, (_, i) => '<p style="margin:0">First row ' + i + '</p>').join('');
+    hold = 'zh-CN';
+    message('OT_TRANSLATE', { target: hold, display: 'replace', scope: 'full', engine: 'ai' });
+    await until(() => release.length > 0);
+    check('首屏 31 项按 AI 请求边界拆批', release.length === 2 && calls[0].texts.length === 30);
+    release[0]();
+    const first = fixture.firstElementChild, last = fixture.lastElementChild;
+    await until(() => first.textContent.includes('译'));
+    check('末批未返回时首批已经可读', last.textContent === 'First row 30' && statusOfPage().mode === 'translating');
+    release.slice(1).forEach(resolve => resolve());
+    await until(() => last.textContent.includes('译'));
+    const before = calls.length;
+    first.firstChild.data = 'First row 0';
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    check('站点重绘后下一帧恢复已缓存译文', first.textContent.includes('译') && calls.length === before);
+    release = [];
+    fixture.insertAdjacentHTML('beforeend', '<p>First row 0</p><p>New paragraph</p>');
+    await until(() => release.length);
+    await until(() => fixture.children[31].textContent.includes('译'));
+    check('新增的重复段落不等待同批新段落', fixture.lastElementChild.textContent === 'New paragraph' && calls.at(-1).texts.length === 1);
+    release.forEach(resolve => resolve());
+    await until(() => fixture.lastElementChild.textContent.includes('译'));
+  }
+
+  async function position() {
+    log.style.display = 'none';
+    document.documentElement.style.overflowAnchor = 'none';
+    fixture.innerHTML = Array.from({ length: 100 }, (_, i) => '<p style="margin:0;line-height:36px">Reading the next paragraph ' + i + '</p>').join('');
+    const anchor = fixture.children[40];
+    const top = () => anchor.getBoundingClientRect().top;
+    scrollBy(0, top() - innerHeight / 4 + 10);
+    const original = top();
+    start('zh-CN', 'bilingual');
+    await until(() => statusOfPage().mode === 'translated' && fixture.querySelectorAll('ot-tr').length === 100);
+    check('浏览器关闭滚动锚定时阅读段落仍在原位', Math.abs(top() - original) <= 1);
+    mode('original');
+    check('切回原文时阅读位置不变', Math.abs(top() - original) <= 1);
+    document.documentElement.style.overflowAnchor = 'auto';
+    mode('translated');
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    check('浏览器自带锚定生效时不重复补偿', Math.abs(top() - original) <= 1);
+  }
+
+  async function memory() {
+    // 总计超过 200 万字符，但远低于 8000 项，检验长文本的独立限制。
+    const pages = Array.from({ length: 540 }, (_, i) => 'W'.repeat(3800) + i);
+    fixture.innerHTML = pages.map(text => '<p style="margin:0;overflow:hidden">' + text + '</p>').join('');
+    start();
+    await until(() => statusOfPage().mode === 'translated' && fixture.lastElementChild.textContent.includes('译'), 10000);
+    const before = calls.length;
+    const oldest = calls[0].texts[0], newest = calls.at(-1).texts.at(-1);
+    fixture.insertAdjacentHTML('afterbegin', '<p>' + oldest + '</p><p>' + newest + '</p>');
+    await until(() => fixture.children[0].textContent.includes('译') && fixture.children[1].textContent.includes('译'));
+    const extra = calls.slice(before).flatMap(c => c.texts);
+    check('超过字符预算时仅重取最早的长片段', extra.length === 1 && extra[0] === oldest);
+  }
+
   async function benchmark() {
     const count = 2400;
     fixture.innerHTML = Array.from({ length: count }, (_, i) => '<p>Testing a paragraph for scrolling ' + i + '</p>').join('');
@@ -401,7 +471,7 @@
   }
   (async () => {
     try {
-      const scenario = { bench: benchmark, lazy, late, empty, fields, retry, reading, viewport, services, toast }[location.search.slice(1)] || regression;
+      const scenario = { bench: benchmark, lazy, late, empty, fields, retry, reading, viewport, services, toast, speed, position, memory }[location.search.slice(1)] || regression;
       const metrics = await scenario();
       window.report = { results, metrics };
     } catch (error) {

@@ -481,3 +481,83 @@ test('查看原文期间换轨或明确关闭字幕，迟到的旧翻译均不�
   assert.equal(p.downloads.length, 4);
   assert.equal(p.calls.length, 4);
 });
+
+test('人工和自动字幕把带姓名的问答分开，保留缩写和句内停顿', async () => {
+  for (const kind of ['manual', 'asr']) {
+    const p = setup();
+    p.events = [cue(0, 'Alice: I mean'), cue(280, 'e.g.'), cue(520, 'this one'), cue(900, 'Bob: okay'), cue(1500, 'Speaker 2: thanks')];
+    p.track('v=one&lang=en&kind=' + kind);
+    await p.advance();
+    assert.deepEqual([...p.calls[0].texts], ['Alice: I mean e.g. this one', 'Bob: okay', 'Speaker 2: thanks']);
+  }
+});
+
+test('字幕分批只给 AI 带上相邻且已请求的上一句，跳看不带入未观看的内容', async () => {
+  for (const engine of ['ai', 'google']) {
+    const p = setup();
+    p.api.setEngine(engine);
+    p.video.paused = true;
+    p.events = [cue(0, 'More coffee?'), cue(1000, 'I am good.'), cue(2000, 'How are you?'), cue(3000, 'I am good.')];
+    p.track('v=one&lang=en');
+    await p.advance();
+    p.video.currentTime = 1;
+    await p.advance();
+    assert.equal(p.calls[1].context.previous, engine === 'ai' ? 'More coffee?' : undefined);
+    p.video.currentTime = 3;
+    await p.advance();
+    assert.equal(p.calls[2].context.previous, undefined);
+  }
+});
+
+test('读屏字幕用相邻对话区分重复回答，滚动字幕不额外发送前缀', async () => {
+  const p = setup();
+  p.api.setEngine('ai');
+  for (const text of ['More coffee?', 'I am good.', 'How are you?', 'I am good.']) {
+    p.text = text;
+    await p.advance(1000);
+  }
+  assert.deepEqual(p.calls.filter(m => m.texts[0] === 'I am good.').map(m => m.context.previous), ['More coffee?', 'How are you?']);
+  p.rollup = true;
+  p.text = 'I am good. Keep going.';
+  await p.advance(1000);
+  assert.equal(p.calls.at(-1).context.previous, undefined);
+});
+
+test('seeked 后立即请求落点，暂停字幕时释放视频事件', async () => {
+  const p = setup();
+  const events = new Map();
+  p.video = { ...p.video, paused: true,
+    addEventListener: (name, fn) => events.set(name, fn),
+    removeEventListener(name, fn) { if (events.get(name) === fn) events.delete(name); } };
+  p.events = dialogue(35);
+  p.track('v=one&lang=en');
+  await p.advance();
+  p.video.currentTime = 30;
+  events.get('seeked')();
+  assert.deepEqual([...p.calls.at(-1).texts], ['Line 15.']);
+  await flush();
+  p.api.pause();
+  assert.equal(events.size, 0);
+});
+
+test('整轨迟到后同一句短答再次出现，不沿用上一次读屏对话的译文', async () => {
+  const p = setup();
+  p.api.setEngine('ai');
+  p.video.paused = true;
+  p.events = [cue(0, 'I am good.'), cue(1000, 'How are you?'), cue(2000, 'I am good.')];
+  p.text = 'I am good.';
+  p.send = async ({ texts, context }) => ({ translations: texts.map(t => t === 'How are you?' ? '你好吗' : context.previous ? '我很好' : '不用了') });
+  await p.advance();
+  p.track('v=one&lang=en');
+  await p.advance();
+  assert.equal(p.visible, '不用了');
+  assert.equal(p.calls.length, 1);
+  p.video.currentTime = 1;
+  // 播放器读屏可能落后于轨道一个时间片。
+  await p.advance();
+  assert.equal(p.visible, '你好吗');
+  p.video.currentTime = 2;
+  p.text = 'I am good.';
+  await p.advance();
+  assert.equal(p.visible, '我很好');
+});

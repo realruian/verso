@@ -1,0 +1,57 @@
+# 日本語 · 更新情報
+変更を保存しました。	更改已保存。
+接続がタイムアウトしました。	连接超时。
+次の駅でお降りください。	请在下一站下车。
+この機能はまだ利用できません。	此功能暂不可用。
+お支払いは現金のみです。	仅接受现金付款。
+新しいタブで開く	在新标签页中打开
+あと 3 分で到着します。	还有 3 分钟到达。	3
+動画の画質を自動で調整します。	自动调整视频画质。
+お探しのページが見つかりません。	找不到您要访问的页面。
+雨がやんだら出発しましょう。	等雨停了再出发吧。
+# 한국어 · 동영상
+자막을 켜 주세요.	请打开字幕。
+다음 영상도 기대해 주세요.	敬请期待下期视频。
+오늘은 여기까지입니다.	今天就到这里。
+잠시 후 다시 시도해 주세요.	请稍后重试。
+화질을 4K로 설정하세요.	请将画质设为 4K。	4K
+제가 직접 찍은 사진이에요.	这是我自己拍的照片。
+이 노래 들어 본 적 있어요?	你听过这首歌吗？
+소리가 너무 작아요.	声音太小了。
+공연은 오후 7시에 시작합니다.	演出晚上 7 点开始。	7
+첫 무대라서 많이 떨렸어요.	因为是第一次登台，我特别紧张。
+# Français · Transports
+Le train aura 10 minutes de retard.	列车将晚点 10 分钟。	10
+Veuillez garder votre billet.	请保管好车票。
+Le quai est fermé pour travaux.	站台因施工关闭。
+La correspondance est assurée.	保证可以换乘。
+Il ne reste que trois places.	只剩三个座位了。
+# Deutsch · Einstellungen
+Die Datei wurde nicht gespeichert.	文件未保存。
+Änderungen übernehmen	应用更改
+Das Update ist kostenlos.	此次更新免费。
+Keine Verbindung zum Server.	无法连接服务器。
+Bitte starten Sie die App neu.	请重启应用。
+# Español · Ayuda
+¿En qué podemos ayudarte?	我们能为你做些什么？
+Tu pedido ya está en camino.	你的订单已在配送途中。
+No se pudo cargar la imagen.	图片加载失败。
+Vuelve a intentarlo mañana.	请明天再试。
+El enlace caduca en 24 horas.	链接将在 24 小时后失效。	24
+# Arabic and other languages
+تم حفظ التغييرات بنجاح.	更改已成功保存。
+هل يمكنني الدفع بالبطاقة؟	可以刷卡付款吗？
+O vídeo está sem som.	视频没有声音。
+Показать ещё 5 комментариев	再显示 5 条评论	5
+Lütfen pencereyi kapatın.	请关窗。
+# Inline markup and mixed languages
+<a i=0>Read the </a><a i=1>guide</a><a i=2> before you start.</a>	<a i=0>开始前请阅读</a><a i=1>指南</a><a i=2>。</a>	<a i=1>
+<a i=0>Run </a><a i=1 class="notranslate">npm test</a><a i=2> locally.</a>	<a i=0>在本地运行 </a><a i=1 class="notranslate">npm test</a><a i=2>。</a>	npm test
+Upload complete<br>Open folder	上传完成<br>打开文件夹	<br>
+Visit https://example.org/help for details.	详情请访问 https://example.org/help。	https://example.org/help
+Hello, {name}! You have 3 messages.	你好，{name}！你有 3 条消息。	{name};3
+Version 2.4.7 fixes a scrolling issue.	2.4.7 版修复了滚动问题。	2.4.7
+请在 GitHub 上选择 New issue。	请在 GitHub 上选择「新建议题」。	GitHub
+在 VS Code 里打开这个文件。	在 VS Code 里打开这个文件。	VS Code
+Press Ctrl+K to search.	按 Ctrl+K 搜索。	Ctrl+K
+There are 2 files in /tmp/demo.	/tmp/demo 中有 2 个文件。	/tmp/demo;2

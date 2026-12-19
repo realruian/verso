@@ -1,7 +1,7 @@
 # Verso 隐私说明 · Privacy notice
 
-适用于 Verso 2.4.0 至 2.4.6。英文版见下方。
-Applies to Verso 2.4.0 through 2.4.6. English follows below.
+适用于 Verso 2.4.0 至 2.4.7。英文版见下方。
+Applies to Verso 2.4.0 through 2.4.7. English follows below.
 
 ## 哪些内容会离开浏览器
 
@@ -11,7 +11,7 @@ Verso 在浏览器里提取文字，直接向你选择的翻译服务发出请�
 | --- | --- |
 | 翻译网页 | 当前网页及可访问的嵌入页面中待译的文字和目标语言会发给所选服务。文字可能包括标题、正文、行内标记、按钮文字、图片替代文字、提示文字及输入框占位符。即使跳过输入框和可编辑区，页面显示的私人消息、订单和账户资料仍可能被选中。 |
 | 随滚动翻译 | 会预取视口附近的内容，也会处理动态加载的文字。关闭此选项后，翻译范围扩大到整页。 |
-| 开启中文字幕 | 字幕默认关闭。开启后，Verso 读取播放器字幕，并可能向 YouTube 同站点请求已有字幕轨。字幕文字可提前分批发送给所选服务。YouTube 会记住开关，在后续视频中自动生效。其他播放器按当前页开启。Verso 不采集麦克风、音频或视频画面。 |
+| 开启中文字幕 | 字幕默认关闭。开启后，Verso 读取播放器字幕，并可能向 YouTube 同站点请求已有字幕轨。字幕文字可提前分批发送给所选服务。自 2.4.7 起，AI 请求可能附带上一句字幕的末尾片段（最多 120 个 UTF-16 码元），用于理解对话。YouTube 会记住开关，在后续视频中自动生效。其他播放器按当前页开启。Verso 不采集麦克风、音频或视频画面。 |
 | 使用 Google | 待译文字和目标语言直接发到 `translate.googleapis.com`。服务可用性、频率限制和数据处理由 Google 决定。 |
 | 使用 AI | 密钥、模型、翻译指令和文字发到配置的服务地址。还可能包含页面或视频标题、域名、主标题、简介和命中的术语。预填地址是 `https://aihubmix.com/v1`。只有选择 AI 翻译或测试连接才会向 AI 服务发送请求。 |
 | 测试连接 | 仅在点击测试时发送固定英文例句和目标语言。测试 AI 时还向所选服务发送密钥、模型和翻译指令，可能产生费用。测速不附带网页文字或术语表。 |
@@ -40,7 +40,7 @@ Verso extracts text in your browser and sends translation requests directly to t
 ### What leaves your browser
 
 - **Pages.** The provider receives text and the target language. Text can include titles, paragraphs, inline markup, button labels, image descriptions, tooltips and placeholders from the page and accessible frames. Verso skips editable areas, but private messages, order details and account information displayed on a page can still be included. Scroll mode preloads nearby text and processes dynamic content. Turning it off covers the entire page.
-- **Captions.** Off by default. Once enabled, Verso reads captions and may fetch an existing track from the same YouTube site. It can translate upcoming lines in batches. YouTube remembers this setting across videos. Other players require activation per page. Verso does not capture microphone input, audio or video frames.
+- **Captions.** Off by default. Once enabled, Verso reads captions and may fetch an existing track from the same YouTube site. It can translate upcoming lines in batches. Starting in 2.4.7, AI requests may include the end of the preceding caption (up to 120 UTF-16 code units) for context. YouTube remembers this setting across videos. Other players require activation per page. Verso does not capture microphone input, audio or video frames.
 - **Google.** Text and the target language go directly to `translate.googleapis.com`. Availability and rate limits are controlled by Google.
 - **AI.** The configured endpoint receives the key, model, translation instructions and text. It may also receive the page or video title, domain, main heading, description and matching glossary entries. The suggested base URL is `https://aihubmix.com/v1`. Only AI translation and connection tests contact this provider. Charges may apply.
 - **Connection tests.** Each click sends a fixed English sample and a target language to the chosen service. AI tests also send your key, model and instructions to the configured endpoint or the address in the dialog. Tests omit page content and glossary entries.
