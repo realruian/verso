@@ -5,8 +5,8 @@ OpenTranslate.addMessages({
   '设置': 'Settings', '网页': 'Page', '视频': 'Video', '翻译为': 'Translate to',
   '自动检测': 'Auto-detect', '显示方式': 'Display', '双语对照': 'Bilingual', '仅译文': 'Translation only',
   '网页翻译': 'Translator', '随滚动翻译': 'Translate as you scroll',
-  '中文字幕': 'Chinese captions', '字幕翻译服务': 'Caption service',
-  '开启后字幕将发给': 'If on, captions go to', '字幕会发送给': 'Captions are sent to',
+  '中文字幕': 'Chinese captions',
+  '播放时，将视频已有的字幕译成中文。': 'Translate existing captions into Chinese as the video plays.',
   '本地文件': 'Local file', '浏览器页面': 'Browser page',
   '自定义模型': 'Custom model', 'Google 翻译': 'Google Translate',
   '翻译中 · {done} / {total} 段': 'Translating · {done} of {total}',
@@ -25,7 +25,7 @@ OpenTranslate.addMessages({
 const ui = {
   host: $('#host'), target: $('#target'), primary: $('#primary'), action: $('#action'), key: $('#key'),
   status: $('#status'), display: $('#display'), engine: $('#engine'), lazy: $('#lazy'),
-  captions: $('#captions'), subtitleRow: $('#subtitle-row'), subtitle: $('#subtitle'),
+  captions: $('#captions'), subtitleRow: $('#subtitle-row'),
   feedback: $('#feedback'), resolve: $('#resolve'), languages: $('#languages'), options: $('#page-options')
 };
 let tab, settings;
@@ -106,19 +106,17 @@ function renderFeedback(starting) {
   if (resolution) ui.resolve.textContent = t({ services: '检查翻译服务', access: '扩展详情', reload: '刷新页面', retry: '重试' }[resolution]);
 }
 
-function renderServices() {
+function renderPageService() {
   const model = OpenTranslate.models.find(item => item.id === settings.aiModel);
   const name = model?.label || t('自定义模型');
-  for (const select of [ui.engine, ui.subtitle]) {
-    const option = select.querySelector('[value="ai"]');
-    if (option.textContent !== name) {
-      option.textContent = name;
-      option.title = name;
-    }
-    const engine = select === ui.engine ? settings.engine : settings.subtitleEngine;
-    if (select.value !== engine) select.value = engine;
-    select.title = select.value === 'ai' ? name : t('Google 翻译');
+  const select = ui.engine;
+  const option = select.querySelector('[value="ai"]');
+  if (option.textContent !== name) {
+    option.textContent = name;
+    option.title = name;
   }
+  if (select.value !== settings.engine) select.value = settings.engine;
+  select.title = select.value === 'ai' ? name : t('Google 翻译');
   updateServiceIcons(settings.aiModel);
 }
 
@@ -137,7 +135,6 @@ function render() {
   if (ui.display.value !== settings.display) ui.display.value = settings.display;
   ui.lazy.checked = settings.scope === 'lazy';
   if (!pending) ui.captions.checked = !!page.captions;
-  ui.subtitle.disabled = !ui.captions.checked || !!pending;
   renderFeedback(starting);
 }
 
@@ -289,7 +286,7 @@ async function change(key, value) {
   } catch {
     failure = '保存失败，请重试';
   }
-  if (key === 'engine' || key === 'subtitleEngine') renderServices();
+  if (key === 'engine') renderPageService();
   render();
   return !failure;
 }
@@ -297,7 +294,6 @@ async function change(key, value) {
 ui.target.addEventListener('change', () => change('target', ui.target.value));
 ui.display.addEventListener('change', () => change('display', ui.display.value));
 ui.engine.addEventListener('change', () => change('engine', ui.engine.value));
-ui.subtitle.addEventListener('change', () => change('subtitleEngine', ui.subtitle.value));
 ui.lazy.addEventListener('change', () => change('scope', ui.lazy.checked ? 'lazy' : 'full'));
 ui.captions.addEventListener('change', () => action('OT_SET_SUBTITLES', { enabled: ui.captions.checked }));
 $('#settings').addEventListener('click', () => {
@@ -308,7 +304,7 @@ load().catch(() => {
   settings ||= OpenTranslate.defaults;
   blocked = '无法读取当前页面，请重新打开 Verso。';
 }).finally(() => {
-  renderServices();
+  renderPageService();
   render();
   requestAnimationFrame(() => document.documentElement.classList.remove('loading'));
 });

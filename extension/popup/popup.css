@@ -58,19 +58,7 @@ body { width: 344px; padding: 12px 18px 8px; background: var(--panel); font-size
 }
 .video .row-title { grid-column: 1; min-height: 24px; cursor: pointer; }
 .video .arc-switch { grid-column: 2; grid-row: 1; }
-.caption-detail {
-  grid-column: 1 / -1; padding-left: 26px; display: flex; align-items: center;
-  min-width: 0; color: var(--quiet); font-size: 12px; line-height: 18px;
-}
-.caption-detail small { display: grid; flex: none; }
-/* Both translations contribute their natural width, only one is read or shown. */
-#caption-hint span { grid-area: 1 / 1; }
-.video:has(#captions:checked) #caption-hint span:first-child,
-.video:has(#captions:not(:checked)) #caption-hint span:last-child { visibility: hidden; }
-#subtitle-choice { margin: -1px -5px -1px 0; }
-#subtitle { height: 26px; text-align: left; white-space: nowrap; padding-left: 5px; padding-right: 20px; justify-content: start; }
-#subtitle-choice:has(:disabled) [data-icon] { visibility: hidden; }
-#subtitle:enabled { color: var(--foreground); }
+#caption-hint { grid-column: 1 / -1; padding-inline-start: 26px; margin: 2px 0; line-height: 18px; }
 /* An extension popup needs an intrinsic width even during the initial zero-width layout. */
 @media (min-width: 280px) and (max-width: 343px) {
   body { width: 100vw; padding-inline: 12px; }
@@ -78,5 +66,5 @@ body { width: 344px; padding: 12px 18px 8px; background: var(--panel); font-size
 }
 @supports (appearance: base-select) and selector(select::picker(select)) {
   .choice select::picker(select) { max-height: min(222px, calc(100dvh - 102px)); font-size: 13px; }
-  .choice :is(#engine,#subtitle,#display)::picker(select) { position-area: top span-left; }
+  .choice :is(#engine,#display)::picker(select) { position-area: top span-left; }
 }

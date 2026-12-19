@@ -64,24 +64,27 @@
   async function popup(lang, width) {
     const doc = await load('popup', lang, width);
     const caption = doc.querySelector('#captions');
-    const service = doc.querySelector('#subtitle');
-    const hint = () => [...doc.querySelectorAll('#caption-hint span')].filter(el => el.checkVisibility({ checkVisibilityCSS: true }));
+    const hint = doc.querySelector('#caption-hint');
+    const expectedHint = lang === 'en' ? 'Translate existing captions into Chinese as the video plays.' : '播放时，将视频已有的字幕译成中文。';
     const prefix = lang + ' ' + width + 'px ';
-    const layout = () => boxes(doc, 'body, #primary, #lazy, #captions, #subtitle-row, #subtitle');
+    const layout = () => boxes(doc, 'body, #primary, #lazy, #captions, #subtitle-row');
     const before = layout();
     const fits = el => el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1;
     const thumb = doc.querySelector('.arc-switch-thumb');
     const motion = !frame.contentWindow.matchMedia('(prefers-reduced-motion: reduce)').matches;
     check(prefix + '开关切换时长遵循系统偏好', getComputedStyle(thumb).transitionDuration.split(',')[0] === (motion ? '0.2s' : '0s'));
-    check(prefix + '关闭字幕时可见服务说明', service.disabled && service.offsetWidth > 0 && hint().length === 1 &&
-      hint()[0].textContent === (lang === 'en' ? 'If on, captions go to' : '开启后字幕将发给'));
+    check(prefix + '字幕区只有开关和效果说明', !doc.querySelector('#subtitle-row select') && !caption.checked &&
+      hint.checkVisibility() && hint.textContent === expectedHint);
+    const pageOptions = doc.querySelector('#page-options');
+    check(prefix + '选项沿用单列细分隔线', [pageOptions, doc.querySelector('#subtitle-row')].every(section =>
+      getComputedStyle(section).borderLeftWidth === '0px' && getComputedStyle(section).borderRightWidth === '0px') &&
+      getComputedStyle(pageOptions.querySelector('.row + .row')).borderTopWidth === '1px');
     caption.click();
     await next();
-    check(prefix + '开启字幕后布局稳定且可选服务', !service.disabled && before === layout() && hint().length === 1 &&
-      hint()[0].textContent === (lang === 'en' ? 'Captions are sent to' : '字幕会发送给'));
+    check(prefix + '开启字幕后布局稳定', caption.checked && before === layout() && hint.textContent === expectedHint);
     caption.click();
     await next();
-    check(prefix + '关闭字幕后布局稳定', service.disabled && before === layout());
+    check(prefix + '关闭字幕后布局稳定', !caption.checked && before === layout());
     for (const mode of ['translating', 'translated', 'original']) {
       frame.contentWindow.progress({ mode, total: 40, completed: 20, scope: 'full', captions: false,
         target: lang === 'en' ? 'zh-TW' : 'id' });

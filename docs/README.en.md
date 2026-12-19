@@ -27,7 +27,7 @@ Google Translate works out of the box without an API key. You can choose a diffe
 - **Context-aware translation.** For short labels, the model can use the page title, description and section context. In the [evaluation samples](../tests/evaluation/2.5.0.md), it translated `Resume` as 继续播放 in a media player, 继续下载 in a download manager and 简历 on a job application.
 - **Terminology.** The [built-in AI glossary for Simplified Chinese](../extension/shared/glossary.js) includes 200 entries across six categories and recognizes common plurals and spelling variants. Your own rules take priority and can keep product names unchanged.
 - **Reading and playback priority.** Verso prioritizes captions over page text. On long pages, it translates visible paragraphs first, preloads nearby text and picks up new comments as they appear.
-- **On-demand loading.** Regular pages load the translation script when you start translating. The YouTube player module loads only on YouTube. The 2.5.1 ZIP is approximately **397 KiB**.
+- **On-demand loading.** Regular pages load the translation script when you start translating. The YouTube player module loads only on YouTube. The 2.5.8 ZIP is approximately **396 KiB**.
 
 In a [prompt evaluation on 600 public samples](#performance-and-evaluation), 2.5.0 used **23.1% fewer input tokens** than 2.4.12.
 
@@ -95,7 +95,7 @@ Verso = KEEP
 
 **Progress and recovery.** Progress appears at the top of the popup so the main button stays in place. On the page, confirmations allow more reading time for longer messages. Hovering over the status bar or moving keyboard focus into it pauses dismissal. Errors explain what happened and offer a retry or a link to settings when applicable.
 
-**Chinese captions.** Click the Verso icon in the YouTube player or turn on **Chinese captions** in the popup. Verso preloads captions at your playback speed, translates only the current line while paused and prioritizes the new position after a seek. Captions move up when the player controls appear.
+**Chinese captions.** Click the Verso icon in the YouTube player or turn on **Chinese captions** in the popup. To change the caption translation service, open **Settings → Services → Caption translation**. Verso preloads captions at your playback speed, translates only the current line while paused and prioritizes the new position after a seek. Captions move up when the player controls appear.
 
 ![Chinese captions following the playback position](assets/captions.gif)
 
