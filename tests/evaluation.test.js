@@ -33,7 +33,10 @@ test('模拟两次模型评测，记录用量，报告不含密钥，样本不�
     calls.push([url, init.redirect]);
     const inputs = JSON.parse(JSON.parse(init.body).messages[1].content);
     // 模拟服务仍需原样保留数字、变量、链接与换行。
-    const message = { content: JSON.stringify(inputs.map(source => source.startsWith('<a i=') ? source.replace('>', '>' + text) : text + source)) };
+    const message = { content: JSON.stringify(inputs.map(source => {
+      if (/^[a-z ]+$/i.test(source)) return text;
+      return source.startsWith('<a i=') ? source.replace('>', '>' + text) : text + source;
+    })) };
     return { ok: true, json: async () => ({ choices: [{ message }], usage: {
       total_tokens: 12, prompt_tokens: 8, completion_tokens: 4,
       ...(calls.length % 2 ? {prompt_cache_hit_tokens: 3} : {prompt_tokens_details: {cached_tokens: 3}})
@@ -69,8 +72,9 @@ test('离线统计实际请求中的 UTF-8 字节，不把字符数当成模型 
   assert.equal(profile.mode, 'profile');
   assert.equal(profile.overall.requests, 32);
   const expected = corpus().reduce((size, group) => {
-    // mixed-48 仅含中文与保留的品牌名，由扩展在本机处理。
-    const texts = group.rows.filter(row => row.id !== 'mixed-48').map(row => row.source);
+    // mixed-47 只发操作标签，mixed-48 仅含中文与保留的品牌名。
+    const texts = group.rows.filter(row => row.id !== 'mixed-48')
+      .map(row => row.id === 'mixed-47' ? 'New issue' : row.source);
     return size + Buffer.byteLength(JSON.stringify(texts));
   }, 0);
   assert.equal(profile.overall.sourceBytes, expected);

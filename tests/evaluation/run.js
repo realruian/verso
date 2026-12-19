@@ -134,9 +134,17 @@ async function evaluate(settings, request, { profile = false, maxRequests = Infi
       const texts = JSON.parse(messages[1].content);
       const rows = group.rows.slice();
       const values = texts.map(text => {
-        const i = rows.findIndex(r => r.source === text);
-        assert.ok(i >= 0);
-        return rows.splice(i, 1)[0].reference;
+        const full = rows.findIndex(r => r.source === text);
+        if (full >= 0) return rows.splice(full, 1)[0].reference;
+        // 混排操作可能只提交标签。核对左右原文后，仅模拟标签的译文，整句仍由扩展拼回并校验。
+        for (const [i, row] of rows.entries()) {
+          const parts = row.reference.match(/^([^「]+)「([^」]+)」(.*)$/u);
+          if (parts && row.source === parts[1] + ' ' + text + parts[3]) {
+            rows.splice(i, 1);
+            return parts[2];
+          }
+        }
+        assert.fail('Unexpected input in ' + group.title);
       });
       return { ok: true, json: async () => ({ choices: [{ message: { content: JSON.stringify(values) } }] }) };
     }

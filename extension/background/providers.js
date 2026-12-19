@@ -326,8 +326,11 @@
   const escapeTerm = source => source.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   // Do not merge separate items in the translation batch or match parts of identifiers.
   const normalizeTerm = source => source.toLowerCase().replace(/[\p{Zs}\t\u2010\u2011-]+/gu, ' ');
-  const wholeTerms = forms => new RegExp('(?<![\\p{L}\\p{M}\\p{N}_])(?:' +
-    [...forms].sort((a, b) => b.length - a.length).map(escapeTerm).join('|') + ')(?![\\p{L}\\p{M}\\p{N}_])', 'gu');
+  // 汉字与英文术语之间常常没有空格，英文标识符内部仍然不能命中。
+  const identifier = '(?!\\p{Script=Han})[\\p{L}\\p{M}\\p{N}_]';
+  const bounded = pattern => '(?<!' + identifier + ')(?:' + pattern + ')(?!' + identifier + ')';
+  const wholeTerms = forms => new RegExp(bounded(
+    [...forms].sort((a, b) => b.length - a.length).map(escapeTerm).join('|')), 'gu');
 
   // One scan per batch, with longer phrases first. Only the listed forms share an entry.
   let termIndex;
@@ -354,7 +357,7 @@
       const result = /^(保留|不翻译|keep|-)?$/i.test(match[2]) ? '' : match[2];
       const latin = /^[\p{Script=Latin}\d\s.+#&'’-]+$/u.test(source);
       const escaped = escapeTerm(source);
-      const pattern = latin ? new RegExp('(?<![\\p{L}\\d])' + escaped + '(?![\\p{L}\\d])', 'giu') : new RegExp(escaped, 'gi');
+      const pattern = latin ? new RegExp(bounded(escaped), 'giu') : new RegExp(escaped, 'gi');
       entries.push({ source, result, pattern });
     }
     entries.sort((a, b) => b.source.length - a.source.length);
@@ -426,13 +429,44 @@
     return data?.choices?.[0]?.message?.content || '';
   }
 
+  // 只拆分句末明确的操作名称。整句送译时，模型有时只给英文加引号。
+  const controlLabel = /(点击|单击|双击|点按|选择|勾选|按下|选中)[ \t]*([「“"]?)((?:New|Create|Save|Edit|Delete|Add|Remove|Open|View|Copy|Send|Show|Hide|Sign|Log|Download|Upload|Update|Reset|Manage)(?: [a-zA-Z]+){1,5})([」”"]?)([。！？]?)$/u;
+  function embeddedControl(text, config) {
+    if (text.length > 180) return;
+    const match = controlLabel.exec(text);
+    if (!match || /[<>$/{}\n]/.test(text)) return;
+    const [, action, open, label, close, punctuation] = match;
+    if (!['', '「」', '“”', '""'].includes(open + close)) return;
+    const lead = text.slice(0, match.index) + action;
+    if (/(?!\p{Script=Han})\p{L}/u.test(lead) &&
+        !(config.useRecommendedGlossary && alreadyChinese(lead, config))) return;
+    if (config.glossary && matchTerms([text], { glossary: config.glossary }).length) return;
+    return { label, prefix: lead + (open || '「'), suffix: (close || '」') + punctuation };
+  }
+
+  function restoreControl(control, value) {
+    if (!validText(value)) return '';
+    const label = value.trim().replace(/。$/, '').replace(/^[「“"]|[」”"]$/gu, '').trim();
+    if (!/\p{Script=Han}/u.test(label) || /[<>\r\n「」“”。！？]/u.test(label) || label.startsWith(control.prefix.slice(0, -1)) ||
+        normalizeTerm(label).includes(normalizeTerm(control.label))) return '';
+    return control.prefix + label + control.suffix;
+  }
+
   async function requestBatch(texts, target, config, about, kind) {
+    const controls = kind === 'page' && target === 'zh-CN' && !config.traditional
+      ? texts.map(t => embeddedControl(t, config)) : null;
+    const input = controls?.some(Boolean) ? texts.map((t, i) => controls[i]?.label || t) : texts;
     const content = await aiRequest([
-      { role: 'system', content: aiPrompt(target, texts, about, matchTerms(texts, config), kind) },
-      { role: 'user', content: JSON.stringify(texts) }
+      { role: 'system', content: aiPrompt(target, input, about, matchTerms(input, config), kind) },
+      { role: 'user', content: JSON.stringify(input) }
     ], config, kind);
     const values = parseArray(content);
     if (!values) throw new Error('AI 翻译返回的数据格式有误');
+    if (input !== texts && values.length === texts.length) {
+      controls.forEach((control, i) => {
+        if (control) values[i] = restoreControl(control, values[i]);
+      });
+    }
     return values;
   }
 
@@ -640,6 +674,7 @@
       try {
         const service = aiConfig(config);
         service.useRecommendedGlossary = target === 'zh-CN' && config.useRecommendedGlossary === true;
+        service.traditional = !!context?.traditional;
         // 只使用实际参与提示词的页面上下文，避免同一短词在不同页面串译。
         const lead = kind === 'subtitle' && typeof context?.previous === 'string' ? context.previous.slice(-120) : '';
         const about = pageContext(context);
@@ -647,7 +682,7 @@
           if (i === 0) return lead;
           return text.length <= 120 && /\s|[?!.。！？]/.test(texts[i - 1]) ? texts[i - 1].slice(-120) : '';
         }) : null;
-        const signature = `a|${kind}|${hash(JSON.stringify([service.aiBase, service.aiModel, target, service.glossary || '', service.useRecommendedGlossary, about, allowFallback()]))}|`;
+        const signature = `a|${kind}|${hash(JSON.stringify([service.aiBase, service.aiModel, target, service.glossary || '', service.useRecommendedGlossary, service.traditional, about, allowFallback()]))}|`;
         translations = await cached(texts, signature, current.pending, async (pending, preceding, shared) => {
           const values = await ai(pending, target, { ...service, signal: shared }, about, kind, preceding);
           shared.throwIfAborted();

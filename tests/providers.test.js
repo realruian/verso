@@ -575,11 +575,11 @@ test('整句英文原样返回不算网页译文，保留品牌、链接、代�
 });
 
 test('简中正文只包含保留品牌时本机跳过，真实混合外语、繁体及用户覆盖仍会翻译', async () => {
-  const p = setup(items => items.map(t => '译' + t));
+  const p = setup(items => items.map(t => t === 'Create a new branch' ? '创建分支' : '译' + t));
   const kept = '请使用 GitHub 和 VS Code。';
   const mixed = '请在 GitHub 中选择 Create a new branch。';
-  assert.deepEqual(await p.run([kept, mixed], 'page'), [kept, '译' + mixed]);
-  assert.deepEqual(p.ai, [[mixed]]);
+  assert.deepEqual(await p.run([kept, mixed], 'page'), [kept, '请在 GitHub 中选择「创建分支」。']);
+  assert.deepEqual(p.ai, [['Create a new branch']]);
   assert.deepEqual(await p.run([kept], 'page', { traditional: true }), ['译' + kept]);
   p.update({glossary: 'GitHub = 代码平台'});
   assert.deepEqual(await p.run([kept], 'page'), ['译' + kept]);
@@ -661,7 +661,7 @@ test('只拦截损坏的译文，拒绝缓存或静默发送给其他服务', as
     ['First line\nNext line', '第一行下一行'],
     ['この機能はまだ利用できません。', 'この機能はまだ利用できません。'],
     ['아직 사용할 수 없습니다.', '아직 사용할 수 없습니다.'],
-    ['请在 GitHub 上选择 New issue。', '请在 GitHub 上选择 New issue。']
+    ['这个 New issue 还没有处理。', '这个 New issue 还没有处理。']
   ]);
   for (const googleFallback of [false, true]) {
     const p = setup(items => items.map(t => pairs.get(t) || '已保存'), { googleFallback });
@@ -823,7 +823,7 @@ test('普通页面按需附加行内标记和混排规则，保留变量、语�
   });
   await p.run(['Save', 'Cancel'], 'page', {title:'Document editor'});
   await p.run(['<a i=0>Run</a><a i=1 class="notranslate">npm test</a>', 'Done<br>Open'], 'page');
-  await p.run(['请点击 Create project。'], 'page');
+  await p.run(['有关 Create project 的说明。'], 'page');
   const [plain, html, mixed] = prompts;
   assert.match(plain, /exactly 2 strings in input order/);
   assert.match(plain, /idioms by meaning/);
@@ -836,16 +836,62 @@ test('普通页面按需附加行内标记和混排规则，保留变量、语�
   assert.doesNotMatch(mixed, /notranslate/);
 });
 
-test('中文句子中的英文操作只增加引号也视为漏译，下一次只重试这一项', async () => {
+test('仅发送明确的操作标签，保留中文与引号，英文原样返回时仅重试这一项', async () => {
   const source = '请在 GitHub 上选择 New issue。';
   const translated = '请在 GitHub 上选择「新建议题」。';
-  const p = setup(items => items.map(text => text === 'Saved' ? '已保存' :
-    p.ai.length === 1 ? '请在 GitHub 上选择「New issue」。' : translated));
-  const inputs = ['Saved', source];
-  assert.deepEqual(await p.run(inputs, 'page'), ['已保存', '']);
-  assert.deepEqual(await p.run(inputs, 'page'), ['已保存', translated]);
-  assert.deepEqual(p.ai, [inputs, [source]]);
+  const p = setup(items => items.map(text => ({
+    'Saved': '已保存', 'New issue': p.ai.length === 1 ? '「New issue」' : '新建议题',
+    'Save changes': '「保存更改」'
+  })[text]));
+  const inputs = ['Saved', source, '最后点击“Save changes”。'];
+  assert.deepEqual(await p.run(inputs, 'page'), ['已保存', '', '最后点击“保存更改”。']);
+  assert.deepEqual(await p.run(inputs, 'page'), ['已保存', translated, '最后点击“保存更改”。']);
+  assert.deepEqual(p.ai, [['Saved', 'New issue', 'Save changes'], ['New issue']]);
   assert.deepEqual(p.google, []);
+});
+
+test('混排标签不会拆开代码、链接、术语覆盖、其他外语、字幕或需要简繁转换的句子', async () => {
+  const p = setup(items => items.map(t => '已处理' + t));
+  const line = '请在 GitHub 上选择 New issue。';
+  const intact = ['<a i=0>点击 </a><a i=1>Save changes</a>', '访问 https://example.org 后点击 Save changes。',
+    '先打开 Project settings 再选择 New issue。', '请点击 Save changes 后关闭窗口。', '运行 `git status` 后选择 New issue。'];
+  await p.run(intact, 'page');
+  await p.run([line], 'subtitle');
+  await p.run([line], 'page', {traditional:true});
+  p.update({glossary: 'GitHub = 代码平台'});
+  await p.run([line], 'page');
+  p.update({glossary: 'New issue = 保留'});
+  await p.run([line], 'page');
+  assert.deepEqual(p.ai, [intact, [line], [line], [line], [line]]);
+});
+
+test('中英连写保留品牌、识别操作与自定义译法，标识符仍按完整词匹配', async () => {
+  const prompts = [];
+  const p = setup((items, prompt) => {
+    prompts.push(prompt);
+    return items.map(t => t === 'New issue' ? '新建议题' : '译文');
+  });
+  const kept = '请使用GitHub和VS Code。';
+  const line = '请在GitHub上选择New issue。';
+  assert.deepEqual(await p.run([kept, line], 'page'), [kept, '请在GitHub上选择「新建议题」。']);
+  await p.run([line], 'page', { traditional: true });
+  p.update({ glossary: 'GitHub = 代码平台' });
+  await p.run([line], 'page');
+  await p.run(['检查MyGitHub、GitHub_ID、_GitHub和GitHub2。'], 'page');
+  assert.deepEqual(p.ai.slice(0, 3), [['New issue'], [line], [line]]);
+  assert.match(prompts[2], /GitHub => 代码平台/);
+  assert.doesNotMatch(prompts[3], /GitHub =>/);
+});
+
+test('操作译文重复原文、整句或注入标记时拒绝拼接，不写入缓存', async () => {
+  const source = '请在 GitHub 上选择 New issue。';
+  for (const reply of ['请在 GitHub 上选择「New issue」。', '译文 New issue', '<a>新建议题</a>', '新建\n提交', '']) {
+    const p = setup(() => [reply]);
+    await assert.rejects(p.run([source], 'page'), /未能翻译/);
+    assert.deepEqual(p.ai, [['New issue']]);
+    assert.deepEqual(p.google, []);
+    assert.equal(Object.keys(p.session).length, 0);
+  }
 });
 
 test('字幕提示词保留说话人、上文、声音标签和目标语言标点要求', async () => {

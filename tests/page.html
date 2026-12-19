@@ -252,6 +252,18 @@
     await until(() => row.textContent.includes('译'));
     mode('original');
     check('页面最终保留最新原文', row.textContent === 'Latest content');
+
+    row.firstChild.data = 'First bilingual message';
+    start('zh-CN', 'bilingual');
+    await until(() => row.querySelector('ot-tr'));
+    row.remove();
+    await nextFrame();
+    row.firstChild.data = 'Second bilingual message with details';
+    fixture.append(row);
+    await until(() => row.querySelector('ot-tr')?.textContent.split('译').length === 6);
+    check('双语列表复用后只保留最新一条译文', row.querySelectorAll('ot-tr').length === 1);
+    mode('original');
+    check('双语列表切回原文后清除附加内容', row.textContent === 'Second bilingual message with details');
   }
 
   async function empty() {
