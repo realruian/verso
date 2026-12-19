@@ -1,7 +1,7 @@
 <!doctype html>
 <meta charset="utf-8">
 <title></title>
-<!-- 在浏览器中单独打开，另测 ?bench、?lazy、?fling、?late、?empty、?fields、?retry、?reading、?viewport、?services、?toast、?speed、?position、?memory。翻译接口仅用本地替身。 -->
+<!-- 在浏览器中单独打开，另测 ?bench、?lazy、?fling、?late、?recycle、?empty、?fields、?retry、?reading、?viewport、?services、?toast、?speed、?position、?memory。翻译接口仅用本地替身。 -->
 <pre id="log" data-opentranslate-ignore></pre>
 <main id="fixture"></main>
 <script>
@@ -190,6 +190,70 @@
     globalThis.__openTranslate.shutdown();
     check('卸载恢复最近的原文并清理译文', b.textContent === 'One more replacement' && !globalThis.__openTranslate && !document.querySelector('ot-tr,ot-toast'));
   }
+  async function recycle() {
+    fixture.innerHTML = '<p title="Old hint">Old message</p><p title="Saved hint">Saved message</p>' +
+      '<input type="submit" value="Save"><input type="button" value="Find">';
+    const [row, cached, submit, field] = fixture.children;
+    start();
+    await until(() => row.textContent.includes('译') && cached.title.includes('译') && submit.value.includes('译') && field.value.includes('译'));
+    const nextFrame = () => new Promise(requestAnimationFrame);
+    const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+    // 虚拟列表会临时卸下节点，并在观察器收不到变更期间复用它。
+    row.remove();
+    submit.remove();
+    field.remove();
+    await nextFrame();
+    submit.name = 'action';
+    field.type = 'text';
+    field.value = 'Private edit';
+    row.firstChild.data = 'Fresh message in a recycled row';
+    row.title = 'Another hint';
+    fixture.append(row, submit, field);
+    await pause(460);
+    check('复用的文本和标题按新内容翻译', row.textContent.includes('译') && row.title.includes('译') &&
+      calls.flatMap(c => c.texts).includes('Fresh message in a recycled row'));
+    check('复用的提交按钮恢复原值，输入框内容不参与翻译', submit.value === 'Save' &&
+      field.value === 'Private edit' && !JSON.stringify(calls).includes('Private edit'));
+    mode('original');
+    check('显示原文不会复活上一条内容', row.textContent === 'Fresh message in a recycled row' && row.title === 'Another hint');
+    mode('translated');
+    await until(() => cached.textContent.includes('译'));
+    cached.remove();
+    row.remove();
+    await nextFrame();
+    row.firstChild.data = '已经是中文';
+    row.removeAttribute('title');
+    fixture.append(row);
+    await pause(380);
+    mode('original');
+    mode('translated');
+    check('重用为中文或移除标题时不写回过期内容', row.textContent === '已经是中文' && !row.hasAttribute('title'));
+    const before = calls.length;
+    await pause(3100);
+    fixture.append(cached);
+    await pause(420);
+    check('长时间移出再挂载时沿用缓存', cached.textContent.includes('译') && cached.title.includes('译') && calls.length === before);
+    mode('original');
+    check('移出超过清理周期仍能恢复原文与标题', cached.textContent === 'Saved message' && cached.title === 'Saved hint');
+
+    mode('translated');
+    hold = 'zh-CN';
+    row.firstChild.data = 'Delayed request';
+    await until(() => release.length);
+    row.remove();
+    await nextFrame();
+    row.firstChild.data = 'Latest content';
+    fixture.append(row);
+    hold = '';
+    release.forEach(resolve => resolve());
+    await nextFrame();
+    await nextFrame();
+    check('重扫前到达的旧译文不能覆盖新内容', row.textContent === 'Latest content');
+    await until(() => row.textContent.includes('译'));
+    mode('original');
+    check('页面最终保留最新原文', row.textContent === 'Latest content');
+  }
+
   async function empty() {
     fixture.textContent = '已经是中文';
     start();
@@ -491,7 +555,7 @@
   }
   (async () => {
     try {
-      const scenario = { bench: benchmark, lazy, fling, late, empty, fields, retry, reading, viewport, services, toast, speed, position, memory }[location.search.slice(1)] || regression;
+      const scenario = { bench: benchmark, lazy, fling, late, recycle, empty, fields, retry, reading, viewport, services, toast, speed, position, memory }[location.search.slice(1)] || regression;
       const metrics = await scenario();
       window.report = { results, metrics };
     } catch (error) {

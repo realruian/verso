@@ -205,13 +205,21 @@
     return unit;
   }
 
+  // 虚拟列表在节点离开文档后改写内容，观察器收不到这些变更。挂回时按实际值核对。
+  function reuse(record, value) {
+    if (value !== record.shown) return false;
+    const unit = record.unit;
+    if (!unit.state || unit.state === DONE) touched.add(unit);
+    return true;
+  }
+
   function addText(node, block, keep) {
     if (!block) return;
     const known = recordOf.get(node);
     let carried = null;
     if (known) {
       // YouTube 等站点会把已渲染的节点整体搬到新位置：记录跟着搬到新所在的块
-      if (known.unit.anchor === block || known.unit.kind !== 'text') return;
+      if (known.unit.anchor === block && known.keep === keep && reuse(known, node.data)) return;
       if (node.data === known.shown) carried = known; // 节点上显示的是我们写的译文：沿用真正的原文
       detachRecord(known);
     }
@@ -278,13 +286,28 @@
     return true;
   }
 
-  function addAttribute(el, name) {
-    if (!attributeAllowed(el, name)) return;
-    const value = el.getAttribute(name);
-    if (!value || !LETTER.test(value) || alreadyTarget(value)) return;
+  function syncAttribute(el, name) {
     let byName = attrUnits.get(el);
+    const known = byName?.get(name);
+    if (!attributeAllowed(el, name)) {
+      if (known) {
+        const record = known.records[0];
+        // 按钮新增 name 后应提交原值，改为输入框时则不读写其内容。
+        if (name === 'value' && /^(button|reset|submit)$/i.test(el.type) &&
+            record.shown !== record.source && el.getAttribute(name) === record.shown) {
+          el.setAttribute(name, record.source);
+        }
+        discardUnit(known);
+      }
+      return;
+    }
+    const value = el.getAttribute(name);
+    if (known) {
+      if (reuse(known.records[0], value)) return;
+      discardUnit(known);
+    }
+    if (!value || !LETTER.test(value) || alreadyTarget(value)) return;
     if (!byName) attrUnits.set(el, (byName = new Map()));
-    if (byName.has(name)) return;
     const unit = newUnit(el, 'attr');
     unit.records.push({ el, attr: name, unit, source: value, translated: null, shown: value });
     byName.set(name, unit);
@@ -313,7 +336,8 @@
         } else if (KEEP.has(node.localName)) {
           keep = true;
         }
-        for (const name of ATTRS) if (node.hasAttribute(name)) addAttribute(node, name);
+        const tracked = attrUnits.get(node);
+        for (const name of ATTRS) if (node.hasAttribute(name) || tracked?.has(name)) syncAttribute(node, name);
         if (field(node)) continue; // 只处理提示和无 name 的按钮，绝不遍历 textarea 的内容
       }
       const children = node.childNodes;
@@ -804,12 +828,17 @@
 
   function setShown(record, value) {
     if (record.shown === value) return;
-    record.shown = value;
-    if (record.node) {
-      if (record.node.isConnected && record.node.data !== value) record.node.data = value;
-    } else if (record.el.isConnected && attributeAllowed(record.el, record.attr) && record.el.getAttribute(record.attr) !== value) {
-      record.el.setAttribute(record.attr, value);
+    const { node, el, attr } = record;
+    // 迟到的译文不能覆盖列表的新数据。清理离屏节点时也只还原自己写过的值。
+    if (value !== record.source && !(node || el).isConnected) return;
+    if (node) {
+      if (node.data !== record.shown) return;
+      node.data = value;
+    } else {
+      if (!attributeAllowed(el, attr) || el.getAttribute(attr) !== record.shown) return;
+      el.setAttribute(attr, value);
     }
+    record.shown = value;
   }
 
   // 双语只用于正文段落；菜单、按钮、短标签、弹性布局容器原地替换，避免撑乱排版
@@ -2140,19 +2169,14 @@
         if (name === 'type' || name === 'name') {
           if (el.localName !== 'input') continue;
           const button = attrUnits.get(el)?.get('value');
-          if (button && !attributeAllowed(el, 'value')) {
-            const record = button.records[0];
-            // 站点临时给提交按钮添加 name 时，表单必须提交原值。
-            if (/^(button|reset|submit)$/i.test(el.type) && record.shown !== record.source &&
-                el.getAttribute('value') === record.shown) el.setAttribute('value', record.source);
-            discardUnit(button);
-          } else if (!button && attributeAllowed(el, 'value')) pendingRoots.add(el);
+          if (button && !attributeAllowed(el, 'value')) syncAttribute(el, 'value');
+          else if (!button && attributeAllowed(el, 'value')) pendingRoots.add(el);
           continue;
         }
         const unit = attrUnits.get(el)?.get(name);
         if (!unit) {
           if (el.isConnected && el.hasAttribute(name) && attributeAllowed(el, name) &&
-              !ignored(el, true) && !insideIgnored(parentOf(el))) addAttribute(el, name);
+              !ignored(el, true) && !insideIgnored(parentOf(el))) syncAttribute(el, name);
           continue;
         }
         const value = el.getAttribute(name);
@@ -2215,6 +2239,7 @@
     if (!unit.records.some(record => record.node && !record.node.isConnected)) return false;
     unit.records = unit.records.filter(record => {
       if (record.node.isConnected) return true;
+      setShown(record, record.source);
       recordOf.delete(record.node);
       return false;
     });
@@ -2223,6 +2248,9 @@
 
   function discardUnit(unit) {
     units.delete(unit);
+    if (!unit.anchor.isConnected) {
+      for (const record of unit.records) setShown(record, record.source);
+    }
     for (const record of unit.records) if (record.node) recordOf.delete(record.node);
     now.delete(unit);
     hot.delete(unit);
