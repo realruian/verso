@@ -56,6 +56,13 @@ function score(row, translation = '') {
   return { ...row, translation, missing, echo, missed, f1: similarity(row.reference, translation) };
 }
 
+function volume(batches) {
+  const sum = key => batches.reduce((n, b) => n + b[key], 0);
+  return { requests: sum('requests'), instructionBytes: sum('instructionBytes'), sourceBytes: sum('sourceBytes') };
+}
+
+const usageKeys = ['tokens', 'inputTokens', 'outputTokens', 'cachedInputTokens'];
+
 function summarize(batches) {
   const rows = batches.flatMap(b => b.rows);
   const elapsed = batches.map(b => b.ms).sort((a, b) => a - b);
@@ -68,7 +75,8 @@ function summarize(batches) {
     }
   }
   const repeated = [...terms.values()].filter(list => list.length > 1);
-  const tokens = batches.every(b => Number.isFinite(b.tokens)) ? batches.reduce((n, b) => n + b.tokens, 0) : null;
+  const usage = Object.fromEntries(usageKeys.map(key => [key, batches.every(b => Number.isSafeInteger(b[key]))
+    ? batches.reduce((n, b) => n + b[key], 0) : null]));
   return {
     samples: rows.length,
     missing: rows.filter(r => r.missing).length,
@@ -78,8 +86,8 @@ function summarize(batches) {
     checks: rows.reduce((n, r) => n + r.terms.length, 0),
     consistent: repeated.filter(hits => hits.every(Boolean)).length,
     repeated: repeated.length,
-    requests: batches.reduce((n, b) => n + b.requests, 0),
-    p50ms: quantile(0.5), p95ms: quantile(0.95), tokens
+    ...volume(batches), ...usage,
+    p50ms: quantile(0.5), p95ms: quantile(0.95)
   };
 }
 
@@ -102,19 +110,28 @@ function provider(config, fetch) {
   return context.OpenTranslateProviders;
 }
 
-async function evaluate(settings, request) {
+async function evaluate(settings, request, { profile = false, maxRequests = Infinity } = {}) {
   const live = !!settings;
+  if (profile && live) throw new Error('Profiling is offline only.');
+  if (maxRequests !== Infinity && (!Number.isSafeInteger(maxRequests) || maxRequests < 1)) throw new Error('Invalid request limit.');
   const config = live ? settings : { aiBase: 'https://example.invalid', aiKey: 'test', aiModel: 'fixture' };
   const base = new URL(config.aiBase);
   if (!config.aiKey?.trim() || !config.aiModel?.trim() || base.protocol !== 'https:' ||
       base.username || base.password || base.search || base.hash) {
     throw new Error('Expected an HTTPS base URL, a model ID and an API key.');
   }
-  let group, requests, tokens, denied;
+  let group, usage, stop;
+  let sent = 0;
   const engine = provider({ ...config, googleFallback: false, useRecommendedGlossary: true, glossary: '' }, async (url, init) => {
-    requests++;
+    if (sent >= maxRequests) stop ||= 'Request limit reached.';
+    if (stop) return { ok: false, status: 400 };
+    sent++;
+    usage.requests++;
+    const { messages } = JSON.parse(init.body);
+    usage.instructionBytes += Buffer.byteLength(messages[0].content);
+    usage.sourceBytes += Buffer.byteLength(messages[1].content);
     if (!live) {
-      const texts = JSON.parse(JSON.parse(init.body).messages[1].content);
+      const texts = JSON.parse(messages[1].content);
       const rows = group.rows.slice();
       const values = texts.map(text => {
         const i = rows.findIndex(r => r.source === text);
@@ -127,19 +144,27 @@ async function evaluate(settings, request) {
     let response, body;
     try {
       response = await request(url, init);
-      if (response.status === 401 || response.status === 403) denied = true;
+      if (response.status === 401 || response.status === 403) stop = 'Provider refused access. Check the endpoint and credentials.';
       if (!response.ok) return response;
       body = await response.json();
       return { ok: true, json: async () => body };
     } finally {
-      if (!Number.isSafeInteger(body?.usage?.total_tokens)) tokens = null;
-      else if (tokens !== null) tokens += body.usage.total_tokens;
+      const counts = body?.usage;
+      const reported = {
+        tokens: counts?.total_tokens,
+        inputTokens: counts?.prompt_tokens,
+        outputTokens: counts?.completion_tokens,
+        cachedInputTokens: counts?.prompt_tokens_details?.cached_tokens ?? counts?.prompt_cache_hit_tokens
+      };
+      for (const key of usageKeys) {
+        if (!Number.isSafeInteger(reported[key]) || reported[key] < 0) usage[key] = null;
+        else if (usage[key] !== null) usage[key] += reported[key];
+      }
     }
   });
   const batches = [];
   for (group of corpus()) {
-    requests = 0;
-    tokens = live ? 0 : null;
+    usage = { requests: 0, instructionBytes: 0, sourceBytes: 0, tokens: 0, inputTokens: 0, outputTokens: 0, cachedInputTokens: 0 };
     const { title, category, rows } = group;
     const kind = category === 'youtube' ? 'subtitle' : 'page';
     const start = performance.now();
@@ -149,16 +174,18 @@ async function evaluate(settings, request) {
       values = result.translations;
     } catch (e) {
       if (!live) throw e;
-      if (denied) throw new Error('Provider refused access. Check the endpoint and credentials.');
       error = e.message;
     }
+    if (stop) throw new Error(stop);
     const ms = live ? Math.round(performance.now() - start) : null;
     const scored = rows.map((row, i) => score(row, values[i]));
     if (!live) for (const row of scored) assert.equal(row.translation, row.reference, row.id);
-    batches.push({ category, title, requests, ms, tokens, error, rows: scored });
+    batches.push({ category, title, ...usage, ms, error, rows: scored });
   }
+  const breakdown = stats => Object.fromEntries(categories.map(c => [c, stats(batches.filter(b => b.category === c))]));
+  if (profile) return { mode: 'profile', version, overall: volume(batches), byCategory: breakdown(volume) };
   if (!live) return { mode: 'offline', groups: batches.length, samples: batches.flatMap(b => b.rows).length };
-  const byCategory = Object.fromEntries(categories.map(c => [c, summarize(batches.filter(b => b.category === c))]));
+  const byCategory = breakdown(summarize);
   return { mode: 'live', version, model: config.aiModel, timestamp: new Date().toISOString(), overall: summarize(batches), byCategory, batches };
 }
 
@@ -181,11 +208,16 @@ function compare(before, after) {
 
 async function main(args) {
   if (!args.length) return evaluate();
+  if (args.length === 1 && args[0] === '--profile') return evaluate(null, null, { profile: true });
   if (args.length === 3 && args[0] === '--compare') return compare(...args.slice(1).map(file => JSON.parse(fs.readFileSync(file, 'utf8'))));
-  if (args.length !== 1 || args[0] !== '--live') throw new Error('Use no arguments, --live or --compare before.json after.json');
+  if (args[0] !== '--live' || !(args.length === 1 || (args.length === 3 && args[1] === '--max-requests' && /^\d+$/.test(args[2])))) {
+    throw new Error('Use no arguments, --profile, --live [--max-requests N] or --compare before.json after.json');
+  }
   const { VERSO_API_BASE: aiBase, VERSO_API_KEY: aiKey, VERSO_MODEL: aiModel } = process.env;
   if (!aiBase || !aiKey || !aiModel) throw new Error('Set VERSO_API_BASE, VERSO_API_KEY and VERSO_MODEL.');
-  return evaluate({ aiBase, aiKey, aiModel }, fetch);
+  const maxRequests = args.length === 3 ? Number(args[2]) : Infinity;
+  if (args.length === 3 && !Number.isSafeInteger(maxRequests)) throw new Error('Invalid request limit.');
+  return evaluate({ aiBase, aiKey, aiModel }, fetch, { maxRequests });
 }
 
 module.exports = { corpus, score, summarize, evaluate, compare };

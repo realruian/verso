@@ -74,7 +74,7 @@ Verso defaults to **DeepSeek V4.1 Flash** in AI mode for its balance of Chinese 
 | GPT-5.6 Luna | `gpt-5.6-luna` | Fastest response in this comparison, with consistent translations. |
 | Claude Sonnet 5.5 | `claude-sonnet-5-5` | Nuanced phrasing, longer response times and higher cost. |
 
-This was a small qualitative evaluation. Latency, pricing and model availability vary by provider and network conditions. A separate [300-sample regression suite](../tests/evaluation/README.md) supports future comparisons of translations, terminology consistency, latency and token usage.
+This was a small qualitative evaluation. Latency, pricing and model availability vary by provider and network conditions. The [DeepSeek V4.1 Flash prompt evaluation](../tests/evaluation/2.4.9.md) (in Chinese) compares translations, latency and token usage across a separate [300-sample suite](../tests/evaluation/README.md) and a targeted 60-sample retest.
 
 <details>
 <summary>API configuration, connection tests and glossary rules</summary>
@@ -97,7 +97,7 @@ Verso = KEEP
 - **Translation checks.** Verso checks item counts, inline markup, URLs, placeholders and line breaks locally. It also checks common number, percentage, currency and date formats. Failed items stay out of the cache, and retries preserve completed translations.
 - **Scheduling.** Visible text appears as each batch finishes. During rapid scrolling, Verso prioritizes the area where scrolling stops. Switching languages or closing a tab cancels requests that no other page needs. YouTube captions prioritize the current playback position and adjust prefetch timing to playback speed and response times.
 - **Deduplication and caching.** Repeated fragments with the same configuration and context share pending requests and cached translations. In an [offline regression test](../tests/providers.test.js), eight concurrent inputs contained 32 fragments. Only 10 distinct fragments reached the simulated AI provider.
-- **On-demand loading.** Verso uses Manifest V3 and plain JavaScript. Regular pages load the [content script](../extension/content/content.js) on demand. YouTube loads player controls in advance. Only the background worker and settings page load the glossary of recommended terms. The v2.4.8 ZIP is approximately 380 KiB.
+- **On-demand loading.** Verso uses Manifest V3 and plain JavaScript. Regular pages load the [content script](../extension/content/content.js) on demand. YouTube loads player controls in advance. Only the background worker and settings page load the glossary of recommended terms. The v2.4.9 ZIP is approximately 378 KiB.
 
 ## Data and privacy
 

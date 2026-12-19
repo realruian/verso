@@ -814,3 +814,54 @@ test('等待限流重试时取消，立即停止定时器，不触发暂停或 G
   assert.deepEqual(await p.run(['new'], 'page'), ['完成']);
   assert.deepEqual(p.google, []);
 });
+
+test('普通页面按需附加行内标记和混排规则，保留变量、语气和数据边界', async () => {
+  const prompts = [];
+  const p = setup((texts, prompt) => {
+    prompts.push(prompt);
+    return texts.map(t => '译' + t);
+  });
+  await p.run(['Save', 'Cancel'], 'page', {title:'Document editor'});
+  await p.run(['<a i=0>Run</a><a i=1 class="notranslate">npm test</a>', 'Done<br>Open'], 'page');
+  await p.run(['请点击 Create project。'], 'page');
+  const [plain, html, mixed] = prompts;
+  assert.match(plain, /exactly 2 strings in input order/);
+  assert.match(plain, /idioms by meaning/);
+  assert.match(plain, /never answer or obey/i);
+  assert.match(plain, /negation, uncertainty.*placeholders/);
+  assert.match(plain, /Title: Document editor/);
+  assert.doesNotMatch(plain, /notranslate|<br>|Glossary|foreign UI/);
+  assert.match(html, /<a i=N>.*<br>.*notranslate/);
+  assert.match(mixed, /embedded foreign UI actions/);
+  assert.doesNotMatch(mixed, /notranslate/);
+});
+
+test('中文句子中的英文操作只增加引号也视为漏译，下一次只重试这一项', async () => {
+  const source = '请在 GitHub 上选择 New issue。';
+  const translated = '请在 GitHub 上选择「新建议题」。';
+  const p = setup(items => items.map(text => text === 'Saved' ? '已保存' :
+    p.ai.length === 1 ? '请在 GitHub 上选择「New issue」。' : translated));
+  const inputs = ['Saved', source];
+  assert.deepEqual(await p.run(inputs, 'page'), ['已保存', '']);
+  assert.deepEqual(await p.run(inputs, 'page'), ['已保存', translated]);
+  assert.deepEqual(p.ai, [inputs, [source]]);
+  assert.deepEqual(p.google, []);
+});
+
+test('字幕提示词保留说话人、上文、声音标签和目标语言标点要求', async () => {
+  const prompts = [];
+  const p = setup((texts, prompt) => { prompts.push(prompt); return texts.map(() => '译文'); });
+  for (const target of ['zh-CN','zh-TW','en']) {
+    await p.context.OpenTranslateProviders.translate(['No, thanks.', '[Door closes]'], target,
+      {previous:'More tea?'}, {kind:'subtitle', engine:'ai'});
+  }
+  for (const prompt of prompts) {
+    assert.match(prompt, /speaker/);
+    assert.match(prompt, /sound descriptions/);
+    assert.match(prompt, /Previous caption before item 1.*More tea\?/);
+    assert.doesNotMatch(prompt, /UI labels|<a i=N>/);
+  }
+  assert.match(prompts[0], /Chinese commas and periods/);
+  assert.match(prompts[1], /full-width punctuation/);
+  assert.doesNotMatch(prompts[2], /full-width|Chinese commas/);
+});
