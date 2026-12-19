@@ -5,68 +5,65 @@
   </picture>
 </h1>
 
-<p align="center"><strong>Open-source AI translation for web pages and video captions</strong></p>
+<p align="center"><strong>Open-source AI translation for web pages and video captions in Chrome</strong></p>
 
 <p align="center">
   <a href="https://github.com/realruian/verso/releases/latest"><strong>Download for Chrome</strong></a> ·
   <a href="#quick-start">Installation</a> ·
   <a href="#model-selection">Model selection</a> ·
+  <a href="#performance-and-evaluation">Benchmarks</a> ·
   <a href="PRIVACY.md">Privacy</a> ·
   <a href="../README.md">简体中文</a>
 </p>
 
-Verso displays each translated paragraph alongside the original in Chrome. It supports 17 target languages for web pages and translates existing video captions into Chinese.
+Verso translates web pages into **17 target languages**. Read each translation below the original paragraph or show the translation alone. For video, Verso translates existing captions into Chinese as you watch.
 
-Pages and captions can use different services. Options include Google Translate and models such as **DeepSeek, GPT and Claude** through an endpoint compatible with OpenAI Chat Completions.
+Google Translate works out of the box without an API key. You can choose a different service for each task, such as **DeepSeek** for articles and **Google Translate** for captions. Verso also supports GPT, Claude and custom models through an endpoint compatible with OpenAI Chat Completions.
 
-![Bilingual, translation-only and original views of the same article](assets/page.gif)
+![Switching between bilingual, translation-only and original views of an article](assets/page.gif)
+
+## Key features
+
+- **Context-aware translation.** For short labels, the model can use the page title, description and section context. In the [evaluation samples](../tests/evaluation/2.5.0.md), it translated `Resume` as 继续播放 in a media player, 继续下载 in a download manager and 简历 on a job application.
+- **Terminology.** The [built-in AI glossary for Simplified Chinese](../extension/shared/glossary.js) includes 200 entries across six categories and recognizes common plurals and spelling variants. Your own rules take priority and can keep product names unchanged.
+- **Reading and playback priority.** Verso prioritizes captions over page text. On long pages, it translates visible paragraphs first, preloads nearby text and picks up new comments as they appear.
+- **On-demand loading.** Regular pages load the translation script when you start translating. The YouTube player module loads only on YouTube. The 2.5.1 ZIP is approximately **397 KiB**.
+
+In a [prompt evaluation on 600 public samples](#performance-and-evaluation), 2.5.0 used **23.1% fewer input tokens** than 2.4.12.
 
 ## Quick start
 
-Requires **Chrome 116 or later**. The default service, Google Translate, works without an API key.
+Requires **Chrome 116 or later**.
 
-1. Download and extract `Verso-x.y.z.zip` from [GitHub Releases](https://github.com/realruian/verso/releases/latest).
+1. Download `Verso-x.y.z.zip` from [GitHub Releases](https://github.com/realruian/verso/releases/latest) and extract it.
 2. Open `chrome://extensions` and enable **Developer mode**.
-3. Select **Load unpacked** and choose the directory containing `manifest.json`.
+3. Click **Load unpacked** and choose the folder containing `manifest.json`.
 
-Press <kbd>⌥ W</kbd> on macOS or <kbd>Alt + W</kbd> on Windows or Linux to switch between the translation and the original. Translation is also available from the toolbar popup and the page context menu.
+Open a web page and press <kbd>⌥ W</kbd> on macOS or <kbd>Alt + W</kbd> on Windows or Linux. Press the shortcut again to restore the original. You can also choose **Translate page** in the toolbar popup or use the page context menu.
 
-<details>
-<summary>Updating and installing from source</summary>
-
-To update, extract the new version into the original directory, reload Verso on the extensions page and refresh open tabs. To install from source, clone this repository and load [`extension/`](../extension/) directly. No dependency installation or build step is required.
-
-</details>
-
-## Features
-
-| Feature | Description |
-| --- | --- |
-| Bilingual layout | Translations appear below each paragraph. Menus, buttons and compact cards use in-place translations. A translation-only mode is also available. |
-| Dynamic pages | Scroll mode preloads nearby paragraphs and translates new content such as comments. Full-page translation is also available. |
-| Video captions | YouTube prefetching adapts to playback speed. Pausing limits new requests to the current line. Seeking prioritizes captions at the new position. |
-| Terminology | The [200-entry glossary](../extension/shared/glossary.js) covers six categories and common spelling and plural variants. Custom terms take priority. |
-| Status and recovery | The toolbar shows progress. Completion messages dismiss automatically. Errors include a reason and an option to retry or review settings. |
-
-![Chinese captions synchronized with video playback](assets/captions.gif)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/interface-en-dark.png">
+  <img src="assets/interface-en-light.png" alt="Verso popup with DeepSeek for pages and Google Translate for captions. General settings show the interface language, accent color and toolbar icon options." width="960">
+</picture>
 
 <details>
-<summary>Reading preferences, caption sources and compatibility</summary>
+<summary>Updates, installation from source and keyboard shortcuts</summary>
 
-- **Pages.** Disable **Translate as you scroll** for full-page translation. After a provider, model or glossary change, existing page translations remain visible until the next manual translation. Shortcuts are configurable at `chrome://extensions/shortcuts`.
-- **Captions.** Use the Verso button in the YouTube player or enable **Chinese captions** in the popup. Verso remembers this preference on YouTube. Other supported players require activation per page. Captions use Simplified Chinese unless the page target is set to Traditional Chinese.
-- **Compatibility.** Verso requires an existing caption track or readable caption text. It does not record or transcribe audio. Browser settings, the extension store and the built-in PDF viewer are unsupported. Some cross-origin embeds may be inaccessible.
-- **Preferences.** The interface supports English and Simplified Chinese. Settings exports include preferences, model selection, caption settings and custom terms. Importing and resetting preserve the local API endpoint and key. Resetting clears custom terms.
+- **Updates.** Back up the existing folder, extract the new files into the same folder, reload Verso on the extensions page and refresh open tabs.
+- **Source installation.** Clone the repository and load [`extension/`](../extension/) directly. No dependencies or build step are required.
+- **Shortcuts.** Find Verso at `chrome://extensions/shortcuts` to change the key combination.
 
 </details>
 
 ## AI translation
 
-Save the API base URL and key under **Settings → Services → Manage connection**. Select a preset or enter a custom model ID. Set **Page translation** or **Caption translation** to **AI translation**. Both features share the selected model when AI is enabled for both.
+1. Open **Settings → Services → Manage connection**. Enter your provider’s API base URL and key, then save the connection.
+2. Under **Translation model**, select a preset or enter the model ID supplied by your provider.
+3. Set **Page translation** or **Caption translation** to **AI translation**. If you enable AI for both, they share the selected model.
 
 ### Model selection
 
-Verso defaults to **DeepSeek V4.1 Flash** in AI mode for its balance of Chinese fluency, response time and cost. The comparison below covers **20 passages** translated through AIHubMix in December 2026.
+The default AI model is **DeepSeek V4.1 Flash** for its balance of Chinese fluency, response time and cost. The observations below come from a small comparison of **20 passages** translated through AIHubMix in December 2026. Latency, pricing and model availability vary by provider and network conditions.
 
 | Model | Preset model ID | Observations from the sample |
 | --- | --- | --- |
@@ -74,17 +71,16 @@ Verso defaults to **DeepSeek V4.1 Flash** in AI mode for its balance of Chinese 
 | GPT-5.6 Luna | `gpt-5.6-luna` | Fastest response in this comparison, with consistent translations. |
 | Claude Sonnet 5.5 | `claude-sonnet-5-5` | Nuanced phrasing, longer response times and higher cost. |
 
-This was a small qualitative evaluation. Latency, pricing and model availability vary by provider and network conditions.
-
-Across [600 regression samples](../tests/evaluation/README.md), the final prompts for 2.5.0 used **23.1% fewer input tokens** than 2.4.12 with DeepSeek V4.1 Flash. The total incorporates targeted retests of seven batches. The [2.5.0 report](../tests/evaluation/2.5.0.md) and [earlier 300-sample evaluation](../tests/evaluation/2.4.9.md) cover the methods, translation differences and limitations in Chinese.
+**Connection speed** measures how long each service takes to translate the same English sentence into Simplified Chinese. It leaves your selected model unchanged and excludes page content and personal terms. AI providers may charge for tests.
 
 <details>
-<summary>API configuration, connection tests and glossary rules</summary>
+<summary>API endpoint and glossary examples</summary>
 
-- **API endpoint.** Verso appends `/chat/completions` to the base URL, for example `https://api.example.com/v1`. Remote endpoints require HTTPS. Model IDs must match the provider’s catalog.
-- **Latency.** **Connection speed** measures one complete translation of a fixed English sentence into Simplified Chinese. It bypasses caching, retries and fallback, and leaves the active model unchanged. The result measures that request only. AI providers may charge for tests.
-- **Recommended translations.** Enabled by default for AI translation into Simplified Chinese. For example, `AI Agent` and `AI Agents` share the suggestion “AI 智能体”. Verso matches variants locally and includes each matching entry once per batch. The model applies the suggestion in context.
-- **Custom translations.** Enter one rule per line under **Settings → Glossary**. Custom terms apply to all AI target languages and remain active when recommendations are disabled. Google Translate does not use the glossary.
+**Base URL.** Enter a URL such as `https://api.example.com/v1`. Verso appends `/chat/completions` automatically. Remote endpoints require HTTPS.
+
+**Recommended translations.** Enabled by default for AI translation into Simplified Chinese only. Verso matches terms locally and sends only the entries relevant to each batch. For example, `AI Agent` and `AI Agents` share the suggestion “AI 智能体”.
+
+**Custom translations.** Add one rule per line under **Settings → Glossary**. Your rules apply to all AI target languages, even when recommendations are off. Google Translate does not use the glossary.
 
 ```text
 Release Notes = 版本说明
@@ -93,22 +89,58 @@ Verso = KEEP
 
 </details>
 
-## Implementation
+## Reading and captions
 
-- **System prompts.** [Separate prompts](../extension/background/providers.js) guide page and caption translation. The page prompt uses the title, domain and description to resolve ambiguity. For short English controls, Verso can distinguish sections such as downloads and playback so identical labels on the same page can have different translations. The caption prompt uses adjacent lines to produce concise dialogue. All three presets use `reasoning_effort` to request no extra reasoning.
-- **Translation checks.** Verso checks item counts, inline markup, URLs, placeholders and line breaks locally. It also checks common number, percentage, currency and date formats. Failed items stay out of the cache, and retries preserve completed translations.
-- **Mixed-language controls.** When translating into Simplified Chinese with AI, Verso can isolate an English action label at the end of a Chinese sentence, such as “点击 Save changes”. It restores the surrounding text and quotation marks locally.
-- **Scheduling.** Captions take priority over visible text, followed by offscreen prefetches. Once the first viewport is known, Verso can request stationary text while a sidebar scrolls. In scroll mode, Verso cancels batches entirely outside the prefetch range once scrolling stops. Showing the original, switching languages or closing a tab cancels page requests that no other page needs. When a service rate-limits page requests, they share a cooldown and gradually resume.
-- **Dynamic pages.** As you navigate between articles, AI translation updates its context using the page title, main heading and description. Verso rechecks text and attributes when a list reuses DOM nodes. When a site removes rows in bulk, Verso cleans up only the affected items and keeps translations still in use.
-- **Deduplication and caching.** Repeated fragments with the same configuration and context share pending requests and cached translations. In an [offline regression test](../tests/providers.test.js), eight concurrent inputs contained 32 fragments. Only 10 distinct fragments reached the simulated AI provider.
-- **On-demand loading.** Verso uses Manifest V3 and plain JavaScript. Regular pages load the [content script](../extension/content/content.js) on demand. Only YouTube pages load the [YouTube caption module](../extension/content/youtube.js). Only the background worker and settings page load the glossary of recommended terms. The v2.5.1 ZIP is approximately 397 KiB.
+**Web pages.** Bilingual mode places translations below paragraphs and translates menus, buttons and compact cards in place. Turn off **Translate as you scroll** to translate the entire page. After you change the service, model or glossary, existing translations remain visible until you translate the page again.
+
+**Progress and recovery.** Progress appears at the top of the popup so the main button stays in place. On the page, confirmations allow more reading time for longer messages. Hovering over the status bar or moving keyboard focus into it pauses dismissal. Errors explain what happened and offer a retry or a link to settings when applicable.
+
+**Chinese captions.** Click the Verso icon in the YouTube player or turn on **Chinese captions** in the popup. Verso preloads captions at your playback speed, translates only the current line while paused and prioritizes the new position after a seek. Captions move up when the player controls appear.
+
+![Chinese captions following the playback position](assets/captions.gif)
+
+<details>
+<summary>Caption sources and compatibility</summary>
+
+- Captions are off by default. Verso remembers your choice on YouTube. Other supported players require activation per page. Captions use Simplified Chinese unless the page target is Traditional Chinese.
+- Videos need an existing caption track or readable caption text in the player. Verso does not capture or transcribe audio.
+- Browser settings, the extension store and the built-in PDF viewer are unsupported. Some cross-origin embeds may be inaccessible.
+
+</details>
+
+## Performance and evaluation
+
+The evaluation used DeepSeek V4.1 Flash with Simplified Chinese as the target. The [600 public samples](../tests/evaluation/README.md) cover technical documentation, news, social posts, video dialogue, interface labels and multilingual passages. Verso preserved one item locally and sent 599 to the model per full run. A separate browser test used a simulated provider to measure how quickly Verso updated the visible paragraphs.
+
+| Metric | 2.4.12 | 2.5.0 | Drop |
+| --- | ---: | ---: | ---: |
+| Input tokens | 15,671 | 12,056 | 23.1% |
+| Total tokens | 20,040 | 16,360 | 18.4% |
+| First view (mock, median) | 61.25 ms | 51.40 ms | 16.1% |
+
+- **Token usage.** The 2.5.0 totals combine 62 batches using the final prompts, including targeted retests of seven batches. Token savings do not translate directly into cost savings.
+- **First view.** Each version ran 20 times on a page with 500 paragraphs, 20 initially visible and a simulated 40 ms delay per batch. Timing ran from the translation command until Verso wrote the last visible translation to the DOM. It excludes live model calls and browser paint.
+
+[Full report and translation examples](../tests/evaluation/2.5.0.md) · [Earlier 300-sample evaluation](../tests/evaluation/2.4.9.md) (both in Chinese)
+
+<details>
+<summary>Implementation and offline tests</summary>
+
+- **System prompts.** [Separate prompts](../extension/background/providers.js) guide page and caption translation. Page requests use page metadata and can include a section category for short English controls. Caption requests use nearby dialogue for concise phrasing. All three presets use `reasoning_effort` to request no extra reasoning.
+- **Translation checks.** Verso checks item counts, inline markup, URLs, placeholders, line breaks and common numeric formats locally. Failed items stay out of the cache. Retries preserve completed translations.
+- **Dynamic pages.** The [page script](../extension/content/content.js) updates context as you navigate between articles and rechecks text when a list reuses elements. Once scrolling stops, Verso cancels batches that have moved entirely outside the prefetch range.
+- **Request reuse.** Identical fragments share requests and a session cache when settings and context match. In an [offline test](../tests/providers.test.js), the simulated provider received only 10 distinct fragments from 32 across eight concurrent batches.
+
+</details>
 
 ## Data and privacy
 
-The browser sends text directly to the selected provider. AI requests may include page context and matching glossary entries. API keys are stored locally and sent only to the configured AI endpoint. Settings exports exclude keys but may contain private terms. Google fallback is off by default. See [privacy and permissions](PRIVACY.md).
+Your browser sends text directly to the selected provider. AI requests may include page context and matching glossary entries. Verso stores API keys locally and sends them only to the configured AI endpoint. **Allow Google fallback** is off by default. See [privacy and permissions](PRIVACY.md).
+
+Exported settings include preferences and custom terms but exclude the API endpoint and key. Check for private terms before sharing. Importing or resetting settings preserves the local endpoint and key. Resetting clears custom terms.
 
 ## Development and licensing
 
-The [contributing guide](../.github/CONTRIBUTING.md) covers repository structure, testing and packaging. Demos use original sample content and prepared translations.
+Verso uses Manifest V3 and plain JavaScript. The [contributing guide](../.github/CONTRIBUTING.md) covers repository structure, testing and packaging. Animated demos use original sample content and prepared translations. Interface screenshots use example settings.
 
 [MIT license](../LICENSE) · [Brand guidelines](BRAND.md) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Security](../.github/SECURITY.md)
