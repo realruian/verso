@@ -434,11 +434,20 @@
 
   // 新增或变化的内容：排序、重绘、入队
   function commitTouched() {
+    // 站点可能只更新小标题而复用整组按钮。仅复核曾经使用过区域语境的控件。
+    if (pageEngine === 'ai') for (const { anchor } of touched) {
+      const region = anchor.parentElement;
+      if (!controlRegions.has(region) || region.firstElementChild !== anchor || !anchor.matches(headingSelector)) continue;
+      for (const button of region.querySelectorAll(controlSelector)) {
+        const control = textUnits.get(button);
+        if (control?.state === DONE && control.area !== controlArea(control)) touched.add(control);
+      }
+    }
     sortTouched();
     if (contextDirty) refreshContext();
     for (const unit of touched) {
       // 站内跳转有时复用同一个文本节点。只重新检查被站点改写或挂回的部分。
-      if (unit.state === DONE && unit.topicVersion !== topicVersion) invalidate(unit);
+      if (unit.state === DONE && (unit.topicVersion !== topicVersion || unit.area !== controlArea(unit))) invalidate(unit);
       unit.invalidated = false;
       repaintQueue.add(unit);
       if (!translatable(unit)) {
@@ -487,8 +496,14 @@
   // 两个观察器：near = 视口上下 800px 内（预取），view = 真正在屏幕上（最优先）
   function visibilityObserver(key, margin) {
     return new IntersectionObserver((entries) => {
-      warmup = false;
-      clearTimeout(warmupTimer);
+      // 真正的视口就绪后，下一任务即发出首批，不必再等常规合并窗口。
+      // near 的回调可能先到，不能让预取抢在首屏前面。
+      if (warmup && key === 'view') {
+        warmup = false;
+        clearTimeout(warmupTimer);
+        clearTimeout(pumpTimer);
+        pumpTimer = setTimeout(pump, 0);
+      }
       let moved = false;
       for (const entry of entries) {
         const box = entry.boundingClientRect;
@@ -581,6 +596,33 @@
     return pieces;
   }
 
+  // 仅用已纳入翻译的区块标题在本地判断短按钮所属功能。不读取输入值、额外的
+  // 隐藏文字或整个父节点，也不把标题原文拼进标签。未知场景沿用正常去重。
+  const controlSelector = 'button,label,[role="button"],[role="menuitem"]';
+  const headingSelector = 'h2,h3,h4,h5,h6,legend,summary';
+  const controlRegions = new WeakSet();
+  const controlAreas = [
+    [/\b(?:downloads?|file transfers?)\b/i, 'downloads'],
+    [/\b(?:video|media player|playback|audio player)\b/i, 'playback'],
+    [/\b(?:jobs?|careers?|job applications?)\b/i, 'job application'],
+    [/\b(?:magazine|periodicals?)\b/i, 'magazine'],
+    [/\b(?:issue tracker|bug reports?)\b/i, 'issue tracker']
+  ];
+  function controlArea(unit) {
+    if (pageEngine !== 'ai' || unit.kind !== 'text' || unit.records.length !== 1 ||
+        !/^[a-z]{2,20}$/i.test(unit.records[0].source.trim()) ||
+        !unit.anchor.matches(controlSelector)) return '';
+    const region = unit.anchor.closest('section,fieldset,dialog,details,[role="group"],[role="region"]');
+    if (!region) return '';
+    controlRegions.add(region);
+    const heading = region.firstElementChild;
+    if (!heading?.matches(headingSelector)) return '';
+    const record = textUnits.get(heading)?.records.find(r => !r.keep && r.node.isConnected);
+    if (!record) return '';
+    const title = record.source.slice(0, 80);
+    return controlAreas.find(([pattern]) => pattern.test(title))?.[1] || '';
+  }
+
   // unit -> 若干段落；多文本节点的块用 <a i=N> 标记保留行内结构
   function segmentsOf(unit) {
     dropDisconnected(unit);
@@ -600,10 +642,11 @@
       }
     }
     if (current.length) segments.push(current);
-    return segments.map((group) => ({
-      parts: group,
-      html: group.length === 1 ? escapeHTML(group[0].piece) : group.map((part, index) => `<a i=${index}${part.record.keep ? ' class="notranslate"' : ''}>${escapeHTML(part.piece)}</a>`).join('')
-    }));
+    unit.area = controlArea(unit);
+    return segments.map((group) => {
+      const html = group.length === 1 ? escapeHTML(group[0].piece) : group.map((part, index) => `<a i=${index}${part.record.keep ? ' class="notranslate"' : ''}>${escapeHTML(part.piece)}</a>`).join('');
+      return { parts: group, html, key: unit.area ? unit.area + '\0' + html : html, area: unit.area };
+    });
   }
 
   function takeBatch() {
@@ -623,21 +666,22 @@
         }
         // 服务只接收未命中的唯一片段。重复按钮不挤占首屏名额，长段落仍整段更新。
         const before = unique.length;
-        for (const { html } of segments) {
-          if (seen.has(html)) continue;
-          seen.add(html);
-          const cached = memo.get(html);
+        for (const segment of segments) {
+          const { html, key } = segment;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const cached = memo.get(key);
           if (cached !== undefined) {
-            memo.delete(html); // 命中即移到末尾（LRU）
-            memo.set(html, cached);
-            results.set(html, cached);
+            memo.delete(key); // 命中即移到末尾（LRU）
+            memo.set(key, cached);
+            results.set(key, cached);
             continue;
           }
           if (items.length && (chars + html.length > limit || unique.length >= maxItems)) {
             unique.length = before; // 留给下一批，不能只发送该段落的前几个片段
             return batch;
           }
-          unique.push(html);
+          unique.push(segment);
           chars += html.length;
         }
         set.delete(unit);
@@ -713,13 +757,15 @@
     try {
       if (unique.length) {
         if (results.size) {
-          const ready = batch.items.filter(item => item.segments.every(s => results.has(s.html)));
+          const ready = batch.items.filter(item => item.segments.every(s => results.has(s.key)));
           if (ready.length) {
-            batch.items = batch.items.filter(item => item.segments.some(s => !results.has(s.html)));
+            batch.items = batch.items.filter(item => item.segments.some(s => !results.has(s.key)));
             applyResults(ready, results);
           }
         }
-        const response = await send({ type: 'OT_TRANSLATE_TEXTS', requestId, target, context, texts: unique, prefetch: batch.prefetch });
+        const topic = unique.some(s => s.area) ? { ...context, labels: unique.map(s => s.area) } : context;
+        const response = await send({ type: 'OT_TRANSLATE_TEXTS', requestId, target, context: topic,
+          texts: unique.map(s => s.html), prefetch: batch.prefetch });
         if (!inflight.has(batch)) return;
         flushPageMutations();
         if (!inflight.has(batch)) return;
@@ -731,16 +777,16 @@
           notice = response.notice;
           if (mode === 'translated') toast.show(notice, 'warn', true);
         }
-        unique.forEach((html, index) => {
+        unique.forEach(({ key }, index) => {
           const value = response.translations[index];
           if (typeof value !== 'string' || !value.trim()) {
             lastError = '翻译服务未返回完整译文，请重试';
             return;
           }
-          results.set(html, value);
-          memoChars += html.length + value.length;
-          if (memo.has(html)) memoChars -= html.length + memo.get(html).length;
-          memo.set(html, value);
+          results.set(key, value);
+          memoChars += key.length + value.length;
+          if (memo.has(key)) memoChars -= key.length + memo.get(key).length;
+          memo.set(key, value);
         });
         while (memo.size > 8000 || memoChars > 2000000) {
           const key = memo.keys().next().value;
@@ -760,13 +806,13 @@
     const painted = [];
     for (const { unit, segments, version } of batch) {
       if (!units.has(unit)) continue; // 在途期间已被清理
-      if (unit.version !== version) {
+      if (unit.version !== version || unit.area !== controlArea(unit)) {
         setUnitState(unit, 0);
         if (active()) enqueue(unit);
         continue;
       }
       // 以完整段落为单位显示，缺一段不拖累同批的译文和缓存命中项。
-      if (segments.some(segment => !results.has(segment.html))) {
+      if (segments.some(segment => !results.has(segment.key))) {
         setUnitState(unit, FAILED);
         continue;
       }
@@ -858,7 +904,7 @@
     // 单文本段落和提示语没有行内结构，不分配分段映射或另存一份语序。
     if (unit.records.length === 1 && segments.length === 1) {
       const record = unit.records[0];
-      const value = decodeHTML(results.get(segments[0].html));
+      const value = decodeHTML(results.get(segments[0].key));
       record.translated = value.trim() ? fit(record.source, value) : record.source;
       unit.flow = null;
       return;
@@ -866,7 +912,7 @@
     const pieces = new Map(unit.records.map((record) => [record, []]));
     const flow = [];
     for (const segment of segments) {
-      const result = results.get(segment.html) ?? memo.get(segment.html) ?? '';
+      const result = results.get(segment.key) ?? memo.get(segment.key) ?? '';
       if (segment.parts.length === 1) {
         const value = decodeHTML(result);
         pieces.get(segment.parts[0].record)?.push(value);

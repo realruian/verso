@@ -958,3 +958,43 @@ test('字幕提示词保留说话人、上文、声音标签和目标语言标�
   assert.match(prompts[1], /full-width punctuation/);
   assert.doesNotMatch(prompts[2], /full-width|Chinese commas/);
 });
+
+test('同页同名控件按功能分开缓存，本地保留项和缓存命中不打乱提示编号', async () => {
+  const prompts = [];
+  const p = setup((inputs, prompt) => {
+    prompts.push(prompt);
+    return inputs.map((_, i) => prompt.includes('UI ' + (i + 1) + ': downloads') ? '继续下载' : '继续播放');
+  });
+  const text = '在 VS Code 里打开这个文件。';
+  const run = (input, labels) => p.run(input, 'page', { title: 'Dashboard', labels });
+  assert.deepEqual(await run([text, 'Resume', 'Resume', 'Resume'], ['', 'downloads', 'playback', 'downloads']),
+    [text, '继续下载', '继续播放', '继续下载']);
+  assert.deepEqual(await run(['Resume', 'Start'], ['playback', 'downloads']), ['继续播放', '继续下载']);
+  assert.deepEqual(await run(['Resume'], ['downloads']), ['继续下载']);
+  assert.deepEqual(p.ai, [['Resume','Resume'], ['Start']]);
+  assert.match(prompts[0], /UI 1: downloads\nUI 2: playback/);
+  assert.match(prompts[1], /UI 1: downloads/);
+  assert.doesNotMatch(prompts[1], /UI [0-9]+: playback/);
+});
+
+test('控件语境随返回条数异常后的二分重试重新编号', async () => {
+  const p = setup((texts, prompt) => {
+    if (texts.length > 1) return [];
+    assert.doesNotMatch(prompt, /UI 2:/);
+    return [prompt.includes('UI 1: downloads') ? '继续下载' : '继续播放'];
+  });
+  assert.deepEqual(await p.run(['Resume','Resume'], 'page', {labels:['playback','downloads']}), ['继续播放','继续下载']);
+  assert.equal(p.ai.length, 3);
+});
+
+test('仅在相关批次加强语气、归因和字幕价格约束', async () => {
+  const prompts = [];
+  const p = setup((texts, prompt) => { prompts.push(prompt); return texts.map(t => '译文' + t); });
+  await p.run(['Really? 🤯', 'It is unclear whether this was planned.'], 'page');
+  await p.run(['Only $12!'], 'subtitle');
+  await p.run(['Tomorrow morning.'], 'page');
+  assert.match(prompts[0], /emoji.*tone/i);
+  assert.match(prompts[0], /correlation, causation and attribution/);
+  assert.match(prompts[1], /price verbatim/);
+  assert.doesNotMatch(prompts[2], /emoji|attribution|price verbatim|standalone controls/);
+});

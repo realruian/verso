@@ -1,7 +1,7 @@
 <!doctype html>
 <meta charset="utf-8">
 <title></title>
-<!-- 在浏览器中单独打开，?suite 逐页运行全部场景。可单测 ?latency、?bench、?lazy、?fling、?late、?recycle、?empty、?fields、?dynamic、?repeated、?topics、?interrupt、?churn、?retry、?reading、?viewport、?services、?toast、?speed、?position、?memory。翻译接口仅用本地替身。 -->
+<!-- 在浏览器中单独打开，?suite 逐页运行全部场景。可单测 ?latency、?bench、?lazy、?fling、?late、?recycle、?empty、?fields、?dynamic、?repeated、?areas、?topics、?interrupt、?churn、?retry、?reading、?viewport、?services、?toast、?speed、?position、?memory。翻译接口仅用本地替身。 -->
 <pre id="log" data-opentranslate-ignore></pre>
 <main id="fixture"></main>
 <script>
@@ -370,6 +370,39 @@
     mode('original');
     check('重复按钮均能独立还原', fixture.textContent === original);
     return { messages };
+  }
+  async function areas() {
+    fixture.innerHTML = '<section><h2>Downloads</h2><button>Resume</button><button>Resume</button></section>' +
+      '<section><h2>Video player</h2><button>Resume</button></section>' +
+      '<section><h2 contenteditable>Private job application</h2><button>Resume</button></section>';
+    const buttons = [...fixture.querySelectorAll('button')];
+    const original = fixture.textContent;
+    chrome.runtime.sendMessage = async req => {
+      if (req.type !== 'OT_TRANSLATE_TEXTS') return;
+      calls.push(req);
+      return { translations:req.texts.map((t,i) => ({downloads:'继续下载',playback:'继续播放'})[req.context.labels?.[i]] || '译文') };
+    };
+    message('OT_TRANSLATE', {target:'zh-CN', display:'replace', scope:'full', engine:'ai'});
+    await until(() => buttons.every(b => b.textContent !== 'Resume'));
+    check('同词跨区域区分语境', buttons.map(b => b.textContent).join(' ') === '继续下载 继续下载 继续播放 译文');
+    check('同一区域仍去重，编辑区不参与判断', calls.flatMap(c => c.texts).filter(t => t === 'Resume').length === 3 &&
+      !JSON.stringify(calls).includes('Private') && !JSON.stringify(calls).includes('job application'));
+    fixture.children[1].append(buttons[0]);
+    await until(() => buttons[0].textContent === '继续播放');
+    check('按钮移到另一区域复用正确的译文', calls.length === 1);
+    fixture.firstChild.append(buttons[0]);
+    await until(() => buttons[0].textContent === '继续下载');
+    const heading = fixture.firstChild.firstChild;
+    heading.firstChild.data = 'Video player';
+    await until(() => buttons[1].textContent === '继续播放');
+    heading.firstChild.data = 'Downloads';
+    await until(() => buttons[1].textContent === '继续下载');
+    check('只改小标题时重新匹配仍在原位的按钮', buttons[0].textContent === '继续下载');
+    mode('original');
+    check('移动节点仍能还原', fixture.textContent === original);
+    message('OT_TRANSLATE', {target:'zh-CN', display:'replace', scope:'full', engine:'google'});
+    await until(() => calls.length > 1);
+    check('Google 不传区域提示', !calls[1].context.labels && calls[1].texts.filter(t => t === 'Resume').length === 1);
   }
   async function topics() {
     const meta = document.createElement('meta');
@@ -817,7 +850,7 @@
     return { count, scanMs: +scan.toFixed(1), switchProbeMs: +switchMs.toFixed(1), requests: calls.length, statusMs: +statusMs.toFixed(2) };
   }
   (async () => {
-    const scenarios = { regression, latency, bench: benchmark, lazy, fling, late, recycle, empty, fields, dynamic, repeated, topics, interrupt, churn, retry, reading, viewport, services, toast, speed, position, memory };
+    const scenarios = { regression, latency, bench: benchmark, lazy, fling, late, recycle, empty, fields, dynamic, repeated, areas, topics, interrupt, churn, retry, reading, viewport, services, toast, speed, position, memory };
     // 导航到新文档，使每个场景独占顶层视口，避免滚动位置、脚本单例和计时器串扰。
     const suite = new URLSearchParams(location.search).get('suite');
     const key = 'verso-test-results';
