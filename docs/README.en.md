@@ -74,7 +74,9 @@ Verso defaults to **DeepSeek V4.1 Flash** in AI mode for its balance of Chinese 
 | GPT-5.6 Luna | `gpt-5.6-luna` | Fastest response in this comparison, with consistent translations. |
 | Claude Sonnet 5.5 | `claude-sonnet-5-5` | Nuanced phrasing, longer response times and higher cost. |
 
-This was a small qualitative evaluation. Latency, pricing and model availability vary by provider and network conditions. The [DeepSeek V4.1 Flash prompt evaluation](../tests/evaluation/2.4.9.md) (in Chinese) compares translations, latency and token usage across a separate [300-sample suite](../tests/evaluation/README.md) and a targeted 60-sample retest.
+This was a small qualitative evaluation. Latency, pricing and model availability vary by provider and network conditions.
+
+Across [600 regression samples](../tests/evaluation/README.md), the final prompts for 2.5.0 used **23.1% fewer input tokens** than 2.4.12 with DeepSeek V4.1 Flash. The total incorporates targeted retests of seven batches. The [2.5.0 report](../tests/evaluation/2.5.0.md) and [earlier 300-sample evaluation](../tests/evaluation/2.4.9.md) cover the methods, translation differences and limitations in Chinese.
 
 <details>
 <summary>API configuration, connection tests and glossary rules</summary>
@@ -93,13 +95,13 @@ Verso = KEEP
 
 ## Implementation
 
-- **System prompts.** [Separate prompts](../extension/background/providers.js) guide page and caption translation. The page prompt uses the title, domain and description to resolve ambiguity. The caption prompt uses adjacent lines to produce concise dialogue. All three presets use `reasoning_effort` to request no extra reasoning.
+- **System prompts.** [Separate prompts](../extension/background/providers.js) guide page and caption translation. The page prompt uses the title, domain and description to resolve ambiguity. For short English controls, Verso can distinguish sections such as downloads and playback so identical labels on the same page can have different translations. The caption prompt uses adjacent lines to produce concise dialogue. All three presets use `reasoning_effort` to request no extra reasoning.
 - **Translation checks.** Verso checks item counts, inline markup, URLs, placeholders and line breaks locally. It also checks common number, percentage, currency and date formats. Failed items stay out of the cache, and retries preserve completed translations.
 - **Mixed-language controls.** When translating into Simplified Chinese with AI, Verso can isolate an English action label at the end of a Chinese sentence, such as “点击 Save changes”. It restores the surrounding text and quotation marks locally.
-- **Scheduling.** Captions take priority over visible text, followed by offscreen prefetches. In scroll mode, Verso cancels batches entirely outside the prefetch range once scrolling stops. Showing the original, switching languages or closing a tab cancels page requests that no other page needs. When a service rate-limits page requests, they share a cooldown and gradually resume.
+- **Scheduling.** Captions take priority over visible text, followed by offscreen prefetches. Once the first viewport is known, Verso can request stationary text while a sidebar scrolls. In scroll mode, Verso cancels batches entirely outside the prefetch range once scrolling stops. Showing the original, switching languages or closing a tab cancels page requests that no other page needs. When a service rate-limits page requests, they share a cooldown and gradually resume.
 - **Dynamic pages.** As you navigate between articles, AI translation updates its context using the page title, main heading and description. Verso rechecks text and attributes when a list reuses DOM nodes. When a site removes rows in bulk, Verso cleans up only the affected items and keeps translations still in use.
 - **Deduplication and caching.** Repeated fragments with the same configuration and context share pending requests and cached translations. In an [offline regression test](../tests/providers.test.js), eight concurrent inputs contained 32 fragments. Only 10 distinct fragments reached the simulated AI provider.
-- **On-demand loading.** Verso uses Manifest V3 and plain JavaScript. Regular pages load the [content script](../extension/content/content.js) on demand. YouTube loads player controls in advance. Only the background worker and settings page load the glossary of recommended terms. The v2.4.12 ZIP is approximately 389 KiB.
+- **On-demand loading.** Verso uses Manifest V3 and plain JavaScript. Regular pages load the [content script](../extension/content/content.js) on demand. Only YouTube pages load the [YouTube caption module](../extension/content/youtube.js). Only the background worker and settings page load the glossary of recommended terms. The v2.5.0 ZIP is approximately 395 KiB.
 
 ## Data and privacy
 
