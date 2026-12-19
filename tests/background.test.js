@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');
 const { setImmediate: settle } = require('node:timers/promises');
-const manifest = require('../manifest.json');
+const manifest = require('../extension/manifest.json');
 
 function event() {
   const listeners = [];
@@ -42,7 +42,7 @@ function extension() {
   };
   const context = { chrome, importScripts() {} };
   vm.createContext(context);
-  for (const file of ['languages.js', 'background.js']) vm.runInContext(fs.readFileSync(require.resolve('../' + file), 'utf8'), context);
+  for (const file of ['shared/languages.js', 'background/background.js']) vm.runInContext(fs.readFileSync(require.resolve('../extension/' + file), 'utf8'), context);
   const send = (request, frameId = 0) => new Promise(resolve => receive(request, { tab: { id: 17 }, frameId }, resolve));
   return { send, calls, settings, installed, clicked, command, menus, statuses, injected };
 }
@@ -50,7 +50,7 @@ function extension() {
 test('按需注入与 YouTube 预加载的文件一致，单开字幕不触发网页翻译', async () => {
   const { send, calls } = extension();
   assert.equal((await send({ type: 'OT_SET_SUBTITLES', tabId: 17, enabled: true })).ok, true);
-  assert.deepEqual(calls[0], ['languages.js', 'ui-icons.js', 'appearance.js', 'video-tracks.js', 'content.js']);
+  assert.deepEqual(calls[0], ['shared/languages.js', 'shared/ui-icons.js', 'shared/appearance.js', 'content/video-tracks.js', 'content/content.js']);
   assert.equal(calls[1].message.type, 'OT_SUBTITLES');
   assert.equal(calls[1].message.enabled, true);
   assert.equal(calls[1].message.subtitleEngine, 'google');

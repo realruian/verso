@@ -5,9 +5,9 @@ const vm = require('node:vm');
 const { setImmediate: settle } = require('node:timers/promises');
 
 // 跟 youtube.test.js 一样只执行被测闭包。模拟控制栏的节点移动，不模拟浏览器排版。
-const source = fs.readFileSync(require.resolve('../content.js'), 'utf8');
+const source = fs.readFileSync(require.resolve('../extension/content/content.js'), 'utf8');
 const switchCode = source.match(/const youtubeSwitch = \(\(\) => \{[\s\S]*?\n  \}\)\(\);/)[0];
-const icons = fs.readFileSync(require.resolve('../ui-icons.js'), 'utf8');
+const icons = fs.readFileSync(require.resolve('../extension/shared/ui-icons.js'), 'utf8');
 
 class Element extends EventTarget {
   children = [];

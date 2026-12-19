@@ -30,8 +30,8 @@ function setup(reply, { failGoogle = false, googleFallback = false } = {}) {
   };
   context.self = context;
   vm.createContext(context);
-  for (const file of ['languages.js', 'providers.js']) {
-    vm.runInContext(fs.readFileSync(require.resolve('../' + file), 'utf8'), context, { filename: file });
+  for (const file of ['shared/languages.js', 'background/providers.js']) {
+    vm.runInContext(fs.readFileSync(require.resolve('../extension/' + file), 'utf8'), context, { filename: file });
   }
   return {
     ai, google, context, session,

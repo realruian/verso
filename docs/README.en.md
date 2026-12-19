@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/wordmark-dark.png">
-    <img src="docs/assets/wordmark.png" alt="Verso" width="224">
+    <source media="(prefers-color-scheme: dark)" srcset="assets/wordmark-dark.png">
+    <img src="assets/wordmark.png" alt="Verso" width="224">
   </picture>
 </p>
 
@@ -10,10 +10,10 @@
 <p align="center">
   <a href="https://github.com/realruian/verso/releases/latest">Download</a> ·
   <a href="PRIVACY.md">Privacy</a> ·
-  <a href="README.md">简体中文</a>
+  <a href="../README.md">简体中文</a>
 </p>
 
-![Verso switching between bilingual, translated and original text on a sample article](docs/assets/page.gif)
+![Verso switching between bilingual, translated and original text on a sample article](assets/page.gif)
 
 ## Install
 
@@ -23,7 +23,9 @@ Verso supports Chrome 116 and later. The interface is in Simplified Chinese. Cho
 2. Open `chrome://extensions` and enable **Developer mode**.
 3. Click **Load unpacked** and choose the folder that directly contains `manifest.json`.
 
-You can also load the repository root directly. There are no dependencies to install. To update, extract the new version to the same folder, reload Verso on the extensions page and refresh your tabs.
+**Updates** • Extract the new release to the same folder, reload Verso on the extensions page and refresh your tabs.
+
+**From source** • Clone the repository and load the [`extension/`](../extension/) folder directly. No dependencies or build step are required.
 
 ## Read a page
 
@@ -37,7 +39,7 @@ Browser settings, the extension store and the built-in PDF viewer are unsupporte
 
 ## Watch a video
 
-![Chinese captions following the demo video](docs/assets/captions.gif)
+![Chinese captions following the demo video](assets/captions.gif)
 
 Click the Verso symbol in the YouTube player or turn on **中文字幕** in the popup. Verso remembers this choice on YouTube. Enable it per page for other supported players.
 
@@ -55,6 +57,6 @@ Open **设置 → 翻译服务**. You can choose different providers for pages a
 
 ## Contribute
 
-Reproducible reports and improvements are welcome. See the [contributing guide](CONTRIBUTING.md) for development, testing and packaging. The demos use original illustrations, sample text and prepared translations.
+Reproducible reports and improvements are welcome. See the [contributing guide](../.github/CONTRIBUTING.md) for development, testing and packaging. The demos use original illustrations, sample text and prepared translations.
 
-[MIT license](LICENSE) · [Brand guidelines](BRAND.md) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Security](SECURITY.md)
+[MIT license](../LICENSE) · [Brand guidelines](BRAND.md) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Security](../.github/SECURITY.md)

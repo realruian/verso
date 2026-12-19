@@ -21,11 +21,11 @@
     "http://*/*"
   ],
   "background": {
-    "service_worker": "background.js"
+    "service_worker": "background/background.js"
   },
   "action": {
     "default_title": "Verso",
-    "default_popup": "popup.html",
+    "default_popup": "popup/popup.html",
     "default_icon": {
       "16": "icons/icon-16.png",
       "32": "icons/icon-32.png",
@@ -39,7 +39,7 @@
     "48": "icons/icon-48.png",
     "128": "icons/icon-128.png"
   },
-  "options_page": "options.html",
+  "options_page": "options/options.html",
   "commands": {
     "toggle-translation": {
       "suggested_key": {
@@ -56,11 +56,11 @@
         "https://m.youtube.com/*"
       ],
       "js": [
-        "languages.js",
-        "ui-icons.js",
-        "appearance.js",
-        "video-tracks.js",
-        "content.js"
+        "shared/languages.js",
+        "shared/ui-icons.js",
+        "shared/appearance.js",
+        "content/video-tracks.js",
+        "content/content.js"
       ],
       "run_at": "document_start"
     }

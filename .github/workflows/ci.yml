@@ -26,7 +26,7 @@ jobs:
           package-manager-cache: false
       - name: Test the extension
         run: |
-          for file in *.js; do node --check "$file"; done
+          find extension -name '*.js' -type f -print0 | xargs -0 -n1 node --check
           node --test tests/*.test.js
       - name: Build and verify the installation ZIP
         run: |

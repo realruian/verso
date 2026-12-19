@@ -57,8 +57,8 @@ async function setup(request = async () => true, duringRead) {
   };
   context.self = context;
   vm.createContext(context);
-  for (const file of ['languages.js', 'options.js']) {
-    vm.runInContext(fs.readFileSync(require.resolve('../' + file), 'utf8'), context, { filename: file });
+  for (const file of ['shared/languages.js', 'options/options.js']) {
+    vm.runInContext(fs.readFileSync(require.resolve('../extension/' + file), 'utf8'), context, { filename: file });
   }
   await settle();
   async function fire(selector, event = 'click', value) {

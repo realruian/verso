@@ -2,7 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');
-const script = fs.readFileSync(require.resolve('../video-tracks.js'), 'utf8');
+const script = fs.readFileSync(require.resolve('../extension/content/video-tracks.js'), 'utf8');
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 const cue = (text, startTime = 0) => ({ text, startTime, endTime: startTime + 2 });
 

@@ -31,4 +31,4 @@ Thumbs.db
 __pycache__/
 *.py[cod]
 node_modules/
-/_metadata/
+_metadata/

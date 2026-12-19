@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const { setImmediate: settle } = require('node:timers/promises');
-const manifest = require('../manifest.json');
+const manifest = require('../extension/manifest.json');
 
 class Control extends EventTarget {
   classList = { toggle() {} };
@@ -25,7 +25,7 @@ test('默认翻译服务为 Google，AI 与补译只沿用用户保存的选项'
   const chrome = { storage: { local: { get: async keys => Object.fromEntries(
     keys.filter(key => key in stored).map(key => [key, stored[key]])
   ) } } };
-  const api = vm.runInNewContext(fs.readFileSync(require.resolve('../languages.js'), 'utf8') + '\nOpenTranslate', { chrome, URL });
+  const api = vm.runInNewContext(fs.readFileSync(require.resolve('../extension/shared/languages.js'), 'utf8') + '\nOpenTranslate', { chrome, URL });
   const defaults = await api.settings();
   assert.equal(defaults.engine, 'google');
   assert.equal(defaults.subtitleEngine, 'google');
@@ -38,7 +38,7 @@ test('默认翻译服务为 Google，AI 与补译只沿用用户保存的选项'
 });
 
 test('服务地址仅允许 HTTPS 或本机 HTTP，不接受凭证、查询或片段', () => {
-  const serviceURL = vm.runInNewContext(fs.readFileSync(require.resolve('../languages.js'), 'utf8') + '\nOpenTranslate.serviceURL', { chrome: {}, URL });
+  const serviceURL = vm.runInNewContext(fs.readFileSync(require.resolve('../extension/shared/languages.js'), 'utf8') + '\nOpenTranslate.serviceURL', { chrome: {}, URL });
   for (const address of ['https://example.org/v1', 'http://localhost:8080/', 'http://127.0.0.1/v1', 'http://[::1]/']) {
     assert.equal(serviceURL(' ' + address + ' ').href, address);
   }
@@ -88,8 +88,8 @@ async function popup({
     updateServiceIcons() { p.icons++; },
     document: { querySelector: $, documentElement: { classList: { remove() { p.visible = true; } } } }
   });
-  for (const file of ['languages.js', 'popup.js']) {
-    vm.runInContext(fs.readFileSync(require.resolve('../' + file), 'utf8'), context, { filename: file });
+  for (const file of ['shared/languages.js', 'popup/popup.js']) {
+    vm.runInContext(fs.readFileSync(require.resolve('../extension/' + file), 'utf8'), context, { filename: file });
   }
   await settle();
   return p;

@@ -33,7 +33,7 @@ async function toolbar(settings = {}) {
       id: 'verso', getURL,
       onStartup: { addListener(fn) { startup = fn; } },
       onMessage: { addListener(fn) { receive = fn; } },
-      getContexts: async () => watching ? [{ documentUrl: getURL('scheme.html') }] : [],
+      getContexts: async () => watching ? [{ documentUrl: getURL('offscreen/scheme.html') }] : [],
       sendMessage: async message => message.type === 'OT_READ_SCHEME' && watching && dark
     },
     offscreen: {
@@ -46,8 +46,8 @@ async function toolbar(settings = {}) {
     fetch: async url => ({ blob: async () => url }),
     createImageBitmap: async data => data
   });
-  for (const file of ['ui-icons.js', 'appearance.js', 'toolbar.js']) {
-    vm.runInContext(fs.readFileSync(require.resolve('../' + file), 'utf8'), worker, { filename: file });
+  for (const file of ['shared/ui-icons.js', 'shared/appearance.js', 'background/toolbar.js']) {
+    vm.runInContext(fs.readFileSync(require.resolve('../extension/' + file), 'utf8'), worker, { filename: file });
   }
   await settle();
   return {
@@ -64,7 +64,7 @@ async function toolbar(settings = {}) {
     },
     async scheme(value) {
       dark = value;
-      receive({ type: 'OT_SCHEME_CHANGED' }, { id: 'verso', url: getURL('scheme.html') }, () => {});
+      receive({ type: 'OT_SCHEME_CHANGED' }, { id: 'verso', url: getURL('offscreen/scheme.html') }, () => {});
       await settle();
     }
   };
@@ -95,7 +95,7 @@ test('透明图标跟随明暗变化，复用监听页，恢复底色后停止�
   await t.scheme(false);
   assert.deepEqual(t.icons.at(-1), [undefined, '#000000']);
   assert.equal(t.opened.length, 1);
-  assert.equal(t.opened[0].url, 'scheme.html');
+  assert.equal(t.opened[0].url, 'offscreen/scheme.html');
   assert.ok(t.opened[0].reasons.includes('MATCH_MEDIA'));
   await t.set('toolbarBackground', true);
   assert.deepEqual(t.icons.at(-1), ['#51708E', '#ffffff']);

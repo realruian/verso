@@ -4,7 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const source = fs.readFileSync(require.resolve('../content.js'), 'utf8');
+const source = fs.readFileSync(require.resolve('../extension/content/content.js'), 'utf8');
 const moduleCode = source.match(/const subtitles = \(\(\) => \{[\s\S]*?\n  \}\)\(\);/)[0];
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 const cue = (tStartMs, utf8, dDurationMs) => ({ tStartMs, segs: [{ utf8 }], dDurationMs });

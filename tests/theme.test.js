@@ -16,8 +16,8 @@ test('浅深模式切换和实时换色时，默认蓝底用白字，白底用�
       onChanged: { addListener(fn) { changed = fn; } }
     } }
   });
-  for (const file of ['appearance.js', 'theme.js']) {
-    vm.runInContext(fs.readFileSync(require.resolve('../' + file), 'utf8'), context, { filename: file });
+  for (const file of ['shared/appearance.js', 'shared/theme.js']) {
+    vm.runInContext(fs.readFileSync(require.resolve('../extension/' + file), 'utf8'), context, { filename: file });
   }
   await settle();
   const colors = () => [style.get('--brand'), style.get('--on-action')];

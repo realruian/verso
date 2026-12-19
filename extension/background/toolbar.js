@@ -1,6 +1,6 @@
 (() => {
   const { keys, normalize, draw } = VersoAppearance;
-  const url = 'scheme.html';
+  const url = 'offscreen/scheme.html';
   const documentUrl = chrome.runtime.getURL(url);
 
   async function paint(settings, dark, tabId) {

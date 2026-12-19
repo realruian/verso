@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+EXTENSION = ROOT / "extension"
 
 PRIVATE_NAME = re.compile(
     r"config\.local(?:\..*)?|.*\.local\.js|\.env(?:\..*)?|\.pack|\.npmrc|\.netrc|"
@@ -36,7 +37,7 @@ def check():
             if not entry.is_file():
                 raise SystemExit(f"Expected a regular file: {relative!r}")
             data = entry.read_bytes()
-            if entry.parent == ROOT and entry.suffix in (".js", ".html"):
+            if EXTENSION in entry.parents and entry.suffix in (".js", ".html"):
                 if b"config.local.js" in data or b"OpenTranslateLocal" in data:
                     raise SystemExit(f"Local configuration reference: {relative!r}")
             for label, pattern in SECRETS.items():

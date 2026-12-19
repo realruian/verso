@@ -9,8 +9,8 @@
 
 <p align="center">
   <a href="https://github.com/realruian/verso/releases/latest">下载扩展</a> ·
-  <a href="PRIVACY.md">隐私说明</a> ·
-  <a href="README.en.md">English</a>
+  <a href="docs/PRIVACY.md">隐私说明</a> ·
+  <a href="docs/README.en.md">English</a>
 </p>
 
 ![Verso 在同一篇文章上切换双语对照、仅译文和原文](docs/assets/page.gif)
@@ -23,7 +23,9 @@
 2. 在 Chrome 地址栏打开 `chrome://extensions`，开启「开发者模式」。
 3. 点击「加载已解压的扩展程序」，选择直接包含 `manifest.json` 的文件夹。
 
-也可以直接加载本仓库根目录，无需安装依赖。更新时将新版解压到原来的位置，在扩展管理页重新加载 Verso，再刷新要翻译的网页。
+**更新扩展**　将新版解压到原来的位置，在扩展管理页重新加载 Verso，再刷新要翻译的网页。
+
+**从源码安装**　克隆仓库后，直接加载 [`extension/`](extension/) 文件夹，无需安装依赖或构建。
 
 ## 阅读网页
 
@@ -51,10 +53,10 @@
 2. 选择服务商支持的模型，或用「自定义模型」填入实际的模型 ID。可在「管理连接」中测试连接。
 3. 将「网页翻译」或「字幕翻译」切换为「AI 翻译」。需要固定译法时，在「术语表」里每行填一条，如 `Milky Way = 银河系`。
 
-> 翻译时，所选服务会收到待译文字。AI 还可能收到页面上下文和命中的术语。「允许 Google 补译」默认关闭。请避免翻译敏感内容，并留意服务商的费用和使用限制。详见[隐私说明](PRIVACY.md)。
+> 翻译时，所选服务会收到待译文字。AI 还可能收到页面上下文和命中的术语。「允许 Google 补译」默认关闭。请避免翻译敏感内容，并留意服务商的费用和使用限制。详见[隐私说明](docs/PRIVACY.md)。
 
 ## 参与项目
 
-欢迎提交可复现的问题或改进。开发、测试和打包方式见[贡献指南](CONTRIBUTING.md)。演示使用原创示例文章、插画和预设译文。
+欢迎提交可复现的问题或改进。开发、测试和打包方式见[贡献指南](.github/CONTRIBUTING.md)。演示使用原创示例文章、插画和预设译文。
 
-[MIT 许可](LICENSE) · [品牌使用说明](BRAND.md) · [第三方声明](THIRD_PARTY_NOTICES.md) · [安全反馈](SECURITY.md)
+[MIT 许可](LICENSE) · [品牌使用说明](docs/BRAND.md) · [第三方声明](docs/THIRD_PARTY_NOTICES.md) · [安全反馈](.github/SECURITY.md)

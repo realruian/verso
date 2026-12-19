@@ -9,27 +9,30 @@ import sys
 import zipfile
 
 sys.dont_write_bytecode = True
-from check import ROOT, check
+from check import EXTENSION, ROOT, check
 
 
 # Never add files by walking the source tree. New runtime resources require review.
-FILES = """
+RUNTIME = """
 manifest.json
-background.js content.js languages.js providers.js video-tracks.js
-app.css appearance.js appearance-options.js preferences.js theme.js toolbar.js ui-icons.js
-popup.css popup.html popup.js options.css options.html options.js scheme.html scheme.js
+background/background.js background/providers.js background/toolbar.js
+content/content.js content/video-tracks.js
+offscreen/scheme.html offscreen/scheme.js
+options/options.css options/options.html options/options.js options/appearance-options.js
+popup/popup.css popup/popup.html popup/popup.js
+shared/app.css shared/appearance.js shared/languages.js shared/preferences.js shared/theme.js shared/ui-icons.js
 icons/icon-16.png icons/icon-32.png icons/icon-48.png icons/icon-128.png
 icons/icon.svg icons/mark.svg icons/verso-tab-three.png
 vendor/allura/allura.woff2 vendor/allura/LICENSE.txt
 vendor/arc/components.css vendor/arc/foundation.css vendor/arc/LICENSE.txt vendor/arc/NOTICE.md
 vendor/hugeicons/LICENSE.md vendor/hugeicons/README.md
-LICENSE BRAND.md PRIVACY.md THIRD_PARTY_NOTICES.md
 """.split()
+DOCUMENTS = ("LICENSE", "docs/BRAND.md", "docs/PRIVACY.md", "docs/THIRD_PARTY_NOTICES.md")
 
 
 def build(tag):
     check()
-    manifest = json.loads((ROOT / "manifest.json").read_bytes())
+    manifest = json.loads((EXTENSION / "manifest.json").read_bytes())
     version = manifest.get("version")
     number = r"(?:0|[1-9][0-9]{0,4})"
     if (not isinstance(version, str) or not re.fullmatch(rf"{number}\.{number}\.{number}", version)
@@ -42,14 +45,18 @@ def build(tag):
     # Stored entries avoid differences between zlib versions. ZipInfo starts at
     # 1980-01-01, independent of the checkout time, host OS, timezone and umask.
     with zipfile.ZipFile(output, "w") as archive:
-        for name in sorted(FILES):
-            path = ROOT / name
+        for name in sorted([*RUNTIME, *DOCUMENTS]):
+            path = (ROOT if name in DOCUMENTS else EXTENSION) / name
             if not path.is_file() or path.is_symlink() or path.stat().st_size == 0:
                 raise SystemExit(f"Missing or invalid public file: {name}")
             info = zipfile.ZipInfo(name)
             info.create_system = 3
             info.external_attr = 0o100644 << 16
-            archive.writestr(info, path.read_bytes())
+            data = path.read_bytes()
+            if name in DOCUMENTS:
+                # The extension directory itself becomes the root of the ZIP.
+                data = data.replace(b"](../extension/", b"](../")
+            archive.writestr(info, data)
     return f"Verso-{version}.zip", output.getvalue()
 
 
