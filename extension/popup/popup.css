@@ -12,7 +12,7 @@ body { width: 344px; padding: 12px 18px 8px; background: var(--panel); font-size
 #settings svg { width: 18px; height: 18px; }
 #settings:hover { color: var(--foreground); }
 
-.langs { justify-content: center; gap: 13px; margin: 12px 0; font-size: 15px; }
+.langs { justify-content: center; gap: 12px; margin: 12px 0; font-size: 15px; }
 .from { white-space: nowrap; color: var(--text-secondary); }
 .arrow { color: var(--quiet); }
 .destination { font-weight: 550; margin-inline: -8px; }
@@ -29,11 +29,23 @@ body { width: 344px; padding: 12px 18px 8px; background: var(--panel); font-size
 .primary[aria-busy="true"] .key { display: none; }
 #action { grid-column: 2; }
 .key { grid-column: 3; justify-self: end; font: 400 12px/20px var(--font-body); }
-.status {
-  color: var(--quiet); margin-top: 8px; text-align: center; overflow-wrap: anywhere;
-  font-size: 12px; font-variant-numeric: tabular-nums;
+.feedback { margin-top: 10px; text-align: center; }
+.status { color: var(--quiet); overflow-wrap: anywhere; font-size: 12px; line-height: 18px; font-variant-numeric: tabular-nums; }
+.feedback:has(.error), .feedback:has(.resolve:not([hidden])), #primary[hidden] + .feedback {
+  padding: 10px 12px; border-radius: var(--radius-control); background: var(--hover); text-align: left;
 }
+#primary[hidden] + .feedback { margin: 12px 0 8px; }
+.resolve {
+  font: inherit; font-size: 12px; font-weight: 550; color: var(--foreground);
+  min-height: 28px; margin: 2px -6px -4px; padding: 0 6px; border: 0; border-radius: var(--radius-small);
+  background: transparent; cursor: pointer; text-decoration: underline; text-underline-offset: 3px;
+}
+.resolve:hover { background: var(--active); }
 .status.error { color: var(--danger); }
+@media (prefers-reduced-motion: no-preference) {
+  .feedback:not([hidden]), .video:not([hidden]) { animation: reveal var(--duration-fast) ease-out; }
+}
+@keyframes reveal { from { opacity: 0; transform: translateY(-2px); } }
 
 .rows { margin-top: 8px; }
 .row { min-height: 42px; padding-block: 4px; }
@@ -41,10 +53,13 @@ body { width: 344px; padding: 12px 18px 8px; background: var(--panel); font-size
 .rows .row-title:not(.feature-label) { padding-inline-start: 26px; }
 .row > .choice:last-child { margin-right: -6px; }
 .video { gap: 8px; border-top: 1px solid var(--hairline); }
-.video .row-title { display: flex; flex: 1; align-items: center; min-height: 32px; white-space: nowrap; cursor: pointer; }
-.video:has(#captions:checked) #caption-hint,
-.video:has(#subtitle option[value="ai"]:checked) .to-google,
-.video:not(:has(#subtitle option[value="ai"]:checked)) .to-ai { display: none; }
+.video .row-title { display: flex; flex: 1 0 auto; align-items: center; min-height: 32px; cursor: pointer; }
+.video:not(:has(#captions:checked)) .row-title { flex: 1; padding-block: 4px; }
+.video:has(#captions:checked) #caption-hint { display: none; }
+.video:lang(en):has(#captions:checked) { flex-wrap: wrap; gap: 0 8px; padding-block: 6px; }
+.video:lang(en) #subtitle-choice { order: 1; flex-basis: 100%; justify-content: flex-end; margin: 0 -6px 0 auto; }
+.video:lang(en) #subtitle-choice .service-icon { left: auto; position: relative; margin-right: -21px; }
+.video .arc-switch { flex: none; }
 .video .service-icon { left: 3px; }
 .video select { white-space: nowrap; }
 @supports (field-sizing: content) {

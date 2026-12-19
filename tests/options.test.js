@@ -7,8 +7,19 @@ const { setImmediate: settle } = require('node:timers/promises');
 // 仅模拟设置页需要的事件和弹窗生命周期，不访问网络。
 class Control extends EventTarget {
   value = '';
+  dataset = {};
+  children = [];
   classList = { add() {}, remove() {}, toggle() {} };
-  append() {}
+  append(...args) {
+    this.children.push(...args);
+    for (const child of args) if (child instanceof Control) child.parentElement = this;
+  }
+  focus() {}
+  remove() {
+    const { children } = this.parentElement;
+    children.splice(children.indexOf(this), 1);
+  }
+  click() { this.dispatchEvent(new Event('click')); }
   replaceChildren() {}
   setAttribute() {}
   showModal() { this.open = true; }
@@ -50,14 +61,20 @@ async function setup(request = async () => true, duringRead) {
     },
     runtime: { async sendMessage(message) { tests.push(message); return { ms: 100 }; } }
   };
+  let reloads = 0, exported;
   const context = {
-    chrome, URL, updateServiceIcons() { iconUpdates++; }, Option: class {},
-    document: Object.assign(new EventTarget(), { querySelector: $ }),
+    chrome, Blob, URL: class extends URL {
+      static createObjectURL(blob) { exported = blob; return 'blob:mock'; }
+    },
+    updateServiceIcons() { iconUpdates++; }, serviceIcon: id => id, VersoIcon: () => new Control(),
+    Option: class {}, location: { reload() { reloads++; } },
+    document: Object.assign(new EventTarget(), { querySelector: $, createElement: () => new Control() }),
     setTimeout() {}, clearTimeout() {}
   };
   context.self = context;
   vm.createContext(context);
-  for (const file of ['shared/languages.js', 'options/options.js']) {
+  for (const file of ['shared/languages.js', 'shared/appearance.js', 'options/options-i18n.js',
+    'options/options.js', 'options/config.js', 'options/speed.js']) {
     vm.runInContext(fs.readFileSync(require.resolve('../extension/' + file), 'utf8'), context, { filename: file });
   }
   await settle();
@@ -66,8 +83,17 @@ async function setup(request = async () => true, duringRead) {
     $(selector).dispatchEvent(new Event(event, { cancelable: true }));
     await settle();
   }
+  async function exportSettings() {
+    await fire('#export-settings');
+    return JSON.parse(await exported.text());
+  }
+  async function importSettings(data) {
+    $('#config-file').files = [new Blob([JSON.stringify(data)])];
+    await fire('#config-file', 'change');
+  }
   return { $, fire, storage, tests, change, writes, icons: () => iconUpdates, settings: context.OpenTranslate.settings,
-    local: chrome.storage.local };
+    local: chrome.storage.local, runtime: chrome.runtime, languages: context.OpenTranslate,
+    exportSettings, importSettings, reloads: () => reloads };
 }
 
 test('Google 补译默认关闭，只保存用户选择，外部变更同步，保存失败恢复原状态', async () => {
@@ -258,4 +284,207 @@ test('更换端口会清空原服务密钥，重新粘贴旧密钥也不会提�
   }
   assert.equal(tests.length, 0);
   assert.equal(writes.length, 0);
+});
+
+test('配置只导出偏好，确认导入前明确字幕和补译范围，保留本机连接', async () => {
+  const { $, storage, exportSettings, importSettings, fire, writes, reloads } = await setup();
+  Object.assign(storage, { aiKey: 'fake-key', aiBase: 'https://example.invalid/api', other: 'private',
+    uiLanguage: 'en', googleFallback: true, subtitleOn: true, scope: 'full', aiModel: 'acme/abc:v3',
+    themeColor: '#123456', toolbarBackground: false, glossary: 'a = b' });
+  const data = await exportSettings();
+  assert.doesNotMatch(JSON.stringify(data), /fake-key|example.invalid|private|aiKey|aiBase/);
+  assert.equal(data.preferences.glossary, 'a = b');
+  assert.equal(data.preferences.aiModel, 'acme/abc:v3');
+  Object.assign(storage, { aiKey: 'new-key', glossary: '', uiLanguage: 'zh-CN' });
+  await importSettings(data);
+  assert.equal($('#confirm-config').open, true);
+  assert.match($('#confirm-description').textContent, /YouTube.*[\s\S]+Google/);
+  await fire('#cancel-config');
+  await fire('#apply-config');
+  assert.equal(writes.length, 0);
+  await importSettings(data);
+  await fire('#apply-config');
+  assert.equal(writes.length, 1);
+  assert.deepEqual({ ...writes[0] }, data.preferences);
+  assert.equal(storage.aiKey, 'new-key');
+  assert.equal(storage.glossary, 'a = b');
+  assert.equal(storage.uiLanguage, 'en');
+  assert.equal(reloads(), 1);
+});
+
+test('拒绝未知字段、注入地址或密钥、无效枚举、版本和过大配置，始终不写入', async () => {
+  const { $, exportSettings, importSettings, fire, writes } = await setup();
+  const config = await exportSettings();
+  const { preferences } = config;
+  const invalid = [null, [], {}, { ...config, version: 2 }, { ...config, extra: true },
+    ...[{ aiKey: 'test' }, { aiBase: 'https://example.invalid' }, { uiLanguage: 'fr' },
+      { scope: true }, { glossary: null }, { subtitleOn: 1 }, { googleFallback: 'false' },
+      { themeColor: 'orange' }, { aiModel: '  ' }, { target: 'test' }, { engine: 'custom' },
+      { toolbarTone: 'blue' }, { ['__proto__']: { value: true } }, { display: undefined }]
+      .map(changes => ({ ...config, preferences: { ...preferences, ...changes } }))];
+  for (const data of invalid) {
+    await importSettings(data);
+    assert.equal($('#config-result').hidden, false);
+    assert.ok(!$('#confirm-config').open);
+  }
+  $('#config-file').files = [{ size: 11 * 1024 * 1024 }];
+  await fire('#config-file', 'change');
+  assert.match($('#config-result').textContent, /10 MB/);
+  assert.equal(writes.length, 0);
+});
+
+test('恢复默认先确认，失败可以重试，重置偏好和术语，保留本机连接和其他数据', async () => {
+  const { $, storage, local, fire, writes, reloads } = await setup();
+  Object.assign(storage, { aiBase: 'https://example.invalid', aiKey: 'fake', engine: 'ai',
+    other: 'local', glossary: 'x = y', toolbarTone: 'light', themeColor: '#222222', subtitleOn: true });
+  await fire('#reset-settings');
+  assert.equal(writes.length, 0);
+  const set = local.set;
+  local.set = async () => { throw new Error('quota'); };
+  await fire('#apply-config');
+  assert.equal($('#confirm-error').hidden, false);
+  assert.equal($('#confirm-config').open, true);
+  assert.equal(reloads(), 0);
+  local.set = set;
+  await fire('#apply-config');
+  assert.equal(storage.engine, 'google');
+  assert.equal(storage.toolbarTone, 'auto');
+  assert.equal(storage.themeColor, '#0285FF');
+  assert.equal(storage.subtitleOn, false);
+  assert.equal(storage.glossary, '');
+  assert.equal(storage.aiKey, 'fake');
+  assert.equal(storage.aiBase, 'https://example.invalid');
+  assert.equal(storage.other, 'local');
+  assert.equal(reloads(), 1);
+});
+
+test('手动测速支持 Google、所有预设和自定义模型，不切换模型或发送术语', async () => {
+  const { $, storage, tests, writes, languages, fire } = await setup();
+  const rows = $('#speed-list').children;
+  assert.equal(rows.length, 1 + languages.models.length);
+  assert.equal(tests.length, 0);
+  Object.assign(storage, { aiKey: 'test-key', glossary: 'test = 测试' });
+  for (const row of rows) {
+    row.children[2].click();
+    await settle();
+    assert.equal(row.children[1].textContent, '100 ms');
+  }
+  assert.deepEqual({ ...tests[0] }, { type: 'OT_TEST_GOOGLE' });
+  assert.deepEqual(tests.slice(1).map(item => item.config.aiModel), Array.from(languages.models, m => m.id));
+  assert.ok(tests.slice(1).every(item => item.type === 'OT_TEST_AI' && !('glossary' in item.config)));
+  await fire('#model-options', 'change', '__custom__');
+  await fire('#ai-custom', 'input', 'another/model');
+  rows.at(-1).children[2].click();
+  await settle();
+  assert.equal(tests.at(-1).config.aiModel, 'another/model');
+  assert.equal(writes.length, 0);
+});
+
+test('连接变化后清空 AI 测速结果，不显示旧服务的迟到响应和凭据', async () => {
+  const { $, storage, tests, runtime, change } = await setup();
+  const [, result, button] = $('#speed-list').children[1].children;
+  button.click();
+  await settle();
+  assert.equal(tests.length, 0);
+  assert.match(result.textContent, /API Key/);
+  storage.aiKey = 'fake-key';
+  runtime.sendMessage = async () => ({ error: '401 fake-key' });
+  button.click();
+  await settle();
+  assert.match(result.textContent, /401/);
+  assert.doesNotMatch(result.textContent, /fake-key/);
+  let release;
+  runtime.sendMessage = () => new Promise(resolve => { release = resolve; });
+  button.click();
+  await settle();
+  assert.equal(button.disabled, true);
+  change({ aiKey: 'replacement' });
+  release({ ms: 20 });
+  await settle();
+  assert.equal(result.textContent, '');
+  assert.equal(button.disabled, false);
+});
+
+test('界面语言单独保存，英文版的设置页面和动态文案有英译', async () => {
+  const { $, fire, languages, storage, reloads } = await setup();
+  await fire('#ui-language', 'change', 'en');
+  assert.deepEqual(storage, { uiLanguage: 'en' });
+  assert.equal(reloads(), 1);
+  languages.setLocale('en');
+  await fire('#manage');
+  await fire('#test');
+  assert.match($('#test-result').textContent, /Enter an API key/);
+  const html = fs.readFileSync(require.resolve('../extension/options/options.html'), 'utf8');
+  const labels = [...html.matchAll(/>([^<>]*)<|(?:aria-label|placeholder|title)="([^"]+)"/g)];
+  for (const match of labels) {
+    const text = (match[1] || match[2] || '').trim().replaceAll('&#10;', '\n');
+    if (/[\u3400-\u9fff]/.test(text) && text !== '简体中文') assert.notEqual(languages.t(text), text);
+  }
+});
+
+test('跨标签同步语言、术语、模型、测速行与服务摘要，不回写或重复刷新', async () => {
+  const { $, change, writes, reloads, languages } = await setup();
+  const rows = $('#speed-list').children;
+  change({ uiLanguage: 'en', glossary: 'a = b', aiModel: 'foo/custom', aiBase: 'https://one.invalid/v1', aiKey: 'mock' });
+  assert.equal($('#ui-language').value, 'en');
+  assert.equal($('#glossary').value, 'a = b');
+  assert.equal($('#model-options').value, '__custom__');
+  assert.equal($('#ai-custom').value, 'foo/custom');
+  assert.equal(rows.at(-1).children[0].children[1], 'foo/custom');
+  assert.equal($('#provider-name').textContent, 'one.invalid');
+  assert.equal($('#connection-state').textContent, '已配置');
+  assert.equal($('#ai-key').value, '');
+  change({ uiLanguage: 'en', aiBase: 'https://two.invalid/v1' });
+  assert.equal(reloads(), 1);
+  assert.equal($('#provider-name').textContent, 'two.invalid');
+  assert.equal($('#connection-state').textContent, '已配置');
+  change({ glossary: undefined, aiModel: undefined, aiBase: undefined, aiKey: undefined });
+  assert.equal($('#glossary').value, '');
+  assert.equal($('#model-options').value, languages.models[0].id);
+  assert.equal(rows.length, 1 + languages.models.length);
+  assert.equal($('#provider-name').textContent, 'aihubmix');
+  assert.match($('#connection-state').textContent, /API Key/);
+  assert.equal(writes.length, 0);
+});
+
+test('其他页面修改服务后清空旧密钥、废止待授权请求，重开时只用新连接', async () => {
+  let grant;
+  const { $, fire, change, writes, tests, reloads } = await setup(() => new Promise(resolve => { grant = resolve; }));
+  change({ aiBase: 'https://one.invalid/v1', aiKey: 'old' });
+  await fire('#manage');
+  await fire('#reveal');
+  await fire('#test');
+  change({ aiBase: 'https://two.invalid/v1', aiKey: 'new', uiLanguage: 'en' });
+  assert.equal(reloads(), 0);
+  assert.equal($('#ai-key').type, 'password');
+  assert.equal($('#ai-key').value, '');
+  assert.equal($('#provider-name').textContent, 'two.invalid');
+  assert.equal($('#save-connection').disabled, true);
+  assert.match($('#test-result').textContent, /重新打开/);
+  grant(true);
+  await settle();
+  await fire('#save-connection');
+  assert.equal(tests.length, 0);
+  assert.equal(writes.length, 0);
+  await fire('#cancel-connection');
+  assert.equal(reloads(), 1);
+  await fire('#manage');
+  assert.equal($('#ai-base').value, 'https://two.invalid/v1');
+  assert.equal($('#ai-key').value, 'new');
+  assert.equal($('#save-connection').disabled, false);
+});
+
+test('初始化时的跨标签变更覆盖旧快照，未编辑的语言变更只刷新一次', async () => {
+  const { $, change, reloads } = await setup(undefined, notify => notify({
+    glossary: 'x = y', aiModel: 'other/model', aiBase: 'https://example.invalid/v1', aiKey: 'fake'
+  }));
+  assert.equal($('#glossary').value, 'x = y');
+  assert.equal($('#ai-custom').value, 'other/model');
+  assert.equal($('#provider-name').textContent, 'example.invalid');
+  assert.equal($('#connection-state').textContent, '已配置');
+  change({ uiLanguage: 'auto' });
+  assert.equal(reloads(), 0);
+  change({ uiLanguage: 'en' });
+  change({ uiLanguage: 'en' });
+  assert.equal(reloads(), 1);
 });

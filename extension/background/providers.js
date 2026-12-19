@@ -48,26 +48,33 @@
     return (h2 >>> 0).toString(36) + (h1 >>> 0).toString(36);
   }
 
-  async function fetchJSON(url, init, label, realtime = false, allowed) {
+  async function fetchJSON(url, init, label, kind, allowed) {
+    const retry = kind === 'page';
     let delay = 800;
     for (let attempt = 0; ; attempt += 1) {
       // 用户在排队或等待重试时可能已关闭补译。
       if (allowed && !allowed()) throw new Error('已关闭 Google 补译');
       let response;
       try {
-        response = await fetch(url, { ...init, signal: AbortSignal.timeout(realtime ? 6000 : 20000) });
-      } catch {
-        if (realtime || attempt >= 2) throw new Error(`${label}连接失败，请检查网络或代理`);
+        response = await fetch(url, { ...init, signal: AbortSignal.timeout(kind === 'subtitle' ? 6000 : 20000) });
+      } catch (error) {
+        if (!retry || attempt >= 2) {
+          if (error?.name === 'TimeoutError') throw new Error(`${label}响应超时`);
+          throw new Error(`${label}连接失败，请检查网络或代理`);
+        }
         await sleep(delay);
         delay *= 2;
         continue;
       }
       if (response.ok) {
         try { return await response.json(); }
-        catch { throw new Error(`${label}返回的数据格式有误`); }
+        catch (error) {
+          if (error?.name === 'TimeoutError') throw new Error(`${label}响应超时`);
+          throw new Error(`${label}返回的数据格式有误`);
+        }
       }
       const retryable = response.status === 429 || response.status === 408 || response.status >= 500;
-      if (realtime || !retryable || attempt >= 3) {
+      if (!retry || !retryable || attempt >= 3) {
         if (response.status === 429) throw new Error(`${label}请求过于频繁，请稍后重试`);
         if (response.status === 401 || response.status === 403) throw new Error(`${label}拒绝访问（${response.status}），请检查密钥`);
         throw new Error(`${label}暂时不可用（${response.status}）`);
@@ -106,14 +113,14 @@
   }
 
   // Google：一次请求翻译整批，format=html 保留 <a i=N> 行内标记
-  async function googleBatch(texts, target, realtime, allowed) {
+  async function googleBatch(texts, target, kind, allowed) {
     const body = new URLSearchParams();
     for (const text of texts) body.append('q', text);
     const data = await fetchJSON(`${GOOGLE_URL}?client=gtx&sl=auto&tl=${encodeURIComponent(target)}&format=html`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
       body
-    }, 'Google 翻译', realtime, allowed);
+    }, 'Google 翻译', kind, allowed);
     let list = Array.isArray(data) ? data : [data];
     if (texts.length === 1 && typeof list[0] === 'string') list = [list[0]];
     if (list.length !== texts.length) throw new Error('Google 翻译返回的条数不一致');
@@ -122,8 +129,8 @@
     return values.map(value => validText(value) ? value : '');
   }
 
-  function google(texts, target, realtime, allowed) {
-    return runBatches(texts, 8000, 128, batch => googleGate(() => googleBatch(batch, target, realtime, allowed), realtime));
+  function google(texts, target, kind, allowed) {
+    return runBatches(texts, 8000, 128, batch => googleGate(() => googleBatch(batch, target, kind, allowed), kind === 'subtitle'));
   }
 
   // AI（OpenAI 兼容接口，如 aihubmix）：JSON 数组进出；条数不一致时对半拆分重试
@@ -236,20 +243,25 @@
       redirect: 'error',
       headers: { Authorization: `Bearer ${config.aiKey}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ model: config.aiModel, temperature: 0.2, messages, ...OpenTranslate.modelOptions(config.aiModel) })
-    }, 'AI 翻译', kind === 'subtitle');
+    }, 'AI 翻译', kind);
     // 服务端错误详情可能回显凭据，不能把原始消息带到网页状态栏。
     if (data?.error) throw new Error('AI 服务返回错误，请在设置中检查连接和模型');
     return data?.choices?.[0]?.message?.content || '';
   }
 
-  async function aiBatch(texts, target, config, about, kind, maySplit = true) {
-    // 按实际请求限流，拆包重试前先释放当前名额。
-    const content = await aiGate(() => aiRequest([
+  async function requestBatch(texts, target, config, about, kind) {
+    const content = await aiRequest([
       { role: 'system', content: aiPrompt(target, texts.length, about, matchTerms(texts, glossary(config.glossary)), kind) },
       { role: 'user', content: JSON.stringify(texts) }
-    ], config, kind), kind === 'subtitle');
+    ], config, kind);
     const values = parseArray(content);
     if (!values) throw new Error('AI 翻译返回的数据格式有误');
+    return values;
+  }
+
+  async function aiBatch(texts, target, config, about, kind, maySplit = true) {
+    // 按实际请求限流，拆包重试前先释放当前名额。
+    const values = await aiGate(() => requestBatch(texts, target, config, about, kind), kind === 'subtitle');
     if (values.length === texts.length) return values.map(value => validText(value) ? value : '');
     // 字幕直接回退。网页只对条数不匹配的批次二分一次，绝不把原始响应作为译文。
     if (kind === 'subtitle' || !maySplit || texts.length === 1) throw new Error('AI 翻译返回的条数不一致');
@@ -269,12 +281,25 @@
     return runBatches(texts, maxChars, maxItems, batch => aiBatch(batch, target, config, about, kind));
   }
 
-  // 设置页“测试连接”：返回耗时与样例译文
+  // A speed test uses a fixed phrase. Bypass cache, automatic retries and fallback.
+  const testPhrase = 'The quick brown fox jumps over the lazy dog.';
+  async function testGoogle() {
+    return googleGate(async () => {
+      const started = Date.now();
+      await googleBatch([testPhrase], 'zh-CN', 'test');
+      return { ms: Date.now() - started };
+    });
+  }
+
   async function testAI(config) {
-    const started = Date.now();
-    const [sample] = await aiBatch(['The quick brown fox jumps over the lazy dog.'], 'zh-CN', aiConfig(config), '');
-    if (!sample) throw new Error('AI 翻译返回了空白或非文本结果');
-    return { ms: Date.now() - started, sample };
+    const service = aiConfig({ ...config, glossary: '' });
+    return aiGate(async () => {
+      const started = Date.now();
+      const result = await requestBatch([testPhrase], 'zh-CN', service, '', 'test');
+      if (result.length !== 1) throw new Error('AI 翻译返回的条数不一致');
+      if (!validText(result[0])) throw new Error('AI 翻译返回了空白或非文本结果');
+      return { ms: Date.now() - started };
+    });
   }
 
   // Google 网页和字幕共享已完成的译文。两者超时策略不同，不共用正在下载的请求。
@@ -337,7 +362,7 @@
     const engine = options.engine === 'google' || options.engine === 'ai' ? options.engine : config.engine;
     const allowFallback = () => config.googleFallback === true && revision === fallbackRevision;
     const viaGoogle = (items = texts) => cached(items, `g|${target}|`, googlePending[kind],
-      pending => google(pending, target, kind === 'subtitle', engine === 'ai' ? allowFallback : undefined));
+      pending => google(pending, target, kind, engine === 'ai' ? allowFallback : undefined));
     if (engine !== 'ai') return { translations: await viaGoogle() };
     const aiPause = current.pauses.get(kind);
     if (aiPause && allowFallback() && Date.now() < aiPause.until) return { translations: await viaGoogle(), notice: aiPause.reason };
@@ -371,5 +396,5 @@
     return { translations };
   }
 
-  self.OpenTranslateProviders = { translate, testAI };
+  self.OpenTranslateProviders = { translate, testAI, testGoogle };
 })();

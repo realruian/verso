@@ -5,6 +5,36 @@
   if (previous?.alive?.(VERSION)) return;
   try { previous?.shutdown?.(); } catch {}
 
+  // 多次注入共享脚本时保留当前页的语言和词典。
+  const ui = OpenTranslate;
+  const reducedMotion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
+  ui.addMessages({
+    '翻译中': 'Translating',
+    '正在重试…': 'Retrying…',
+    '翻译完成': 'Translation complete',
+    '可见内容已翻译': 'Visible text translated',
+    '无需翻译': 'No translation needed',
+    '已翻译': 'Translated',
+    '已翻译 {done} / {total} 段': 'Translated {done} of {total} sections',
+    '已显示原文': 'Showing original',
+    '已显示译文': 'Showing translation',
+    '翻译为': 'Translate to',
+    '收起提示（翻译会继续）': 'Dismiss and keep translating',
+    '收起翻译状态栏': 'Dismiss translation status',
+    '切换语言失败，请重试': 'Could not change the language. Try again.',
+    '重试': 'Retry',
+    '刷新页面': 'Reload page',
+    '检查翻译服务': 'Check services',
+    '无法打开设置，请从 Verso 弹窗进入翻译服务。': 'Open Services from the Verso popup.',
+    '{count} 段未完成。{reason}': '{count} segments could not be translated. {reason}',
+    '字幕翻译失败。{reason}': 'Caption translation failed. {reason}',
+    '已开启中文字幕': 'Chinese captions on',
+    '已关闭中文字幕': 'Chinese captions off',
+    'Verso 中文字幕': 'Verso Chinese captions',
+    'Verso · 中文字幕已开启': 'Verso · Chinese captions on',
+    'Verso · 中文字幕已关闭': 'Verso · Chinese captions off'
+  });
+
   // ---------- 规则 ----------
   const BLOCK = new Set(['body', 'title', 'address', 'article', 'aside', 'blockquote', 'button', 'caption', 'dd', 'details', 'dialog', 'div', 'dl', 'dt', 'fieldset', 'figcaption', 'figure', 'footer', 'form', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'hgroup', 'label', 'legend', 'li', 'main', 'menu', 'nav', 'ol', 'p', 'section', 'summary', 'table', 'td', 'th', 'tr', 'ul']);
   const SKIP = new Set(['script', 'style', 'noscript', 'template', 'pre', 'textarea', 'input', 'select', 'option', 'svg', 'math', 'canvas', 'video', 'audio', 'iframe', 'object', 'embed', 'head', 'ot-tr', 'ot-toast', 'ot-subtitles']);
@@ -58,6 +88,7 @@
   const subtitleTarget = () => target === 'zh-TW' ? 'zh-TW' : 'zh-CN';
   const cjkTarget = () => /^(zh|ja|ko)/.test(target);
   const active = () => mode === 'translating' || mode === 'translated' || mode === 'error';
+  const backgroundBusy = () => !stale && mode === 'translated' && inflight > 0;
 
   // ---------- 与后台通信 ----------
   function send(payload) {
@@ -82,18 +113,24 @@
 
   function state() {
     recount();
-    return { mode: stale ? 'stale' : mode, total, completed, failed, target, display, scope, message, blockedFrames, captions: youtubeSwitch ? subtitles.isVisible() : videoActive };
+    return {
+      mode: stale ? 'stale' : mode, total, completed, failed, target, display, scope, message, blockedFrames,
+      error: !stale && mode === 'error' ? lastError : '', notice: stale ? '' : notice,
+      reducedMotion: !!reducedMotion?.matches, backgroundBusy: backgroundBusy(),
+      captions: youtubeSwitch ? subtitles.isVisible() : videoActive
+    };
   }
 
-  // 节流：最多每 200ms 上报一次，状态取发送时的最新值
-  function report(text) {
+  // 起止状态立即通知工具栏；中途进度最多每 200ms 上报一次。
+  function report(text, immediate = false) {
     if (text !== undefined) message = text;
-    if (reportTimer) return;
+    if (immediate) clearTimeout(reportTimer);
+    else if (reportTimer) return;
     reportTimer = setTimeout(() => {
       reportTimer = 0;
       send({ type: 'OT_PROGRESS', state: state() })?.catch(() => {});
       toast.update();
-    }, mode === 'translating' ? 200 : 0);
+    }, !immediate && (mode === 'translating' || backgroundBusy()) ? 200 : 0);
   }
 
   // ---------- 扫描 ----------
@@ -500,6 +537,8 @@
       const batch = takeBatch();
       if (!batch.length) break;
       inflight += 1;
+      // 滚动补译只更新工具栏，不再弹出进度提示。
+      if (inflight === 1 && backgroundBusy()) report(undefined, true);
       const session = run;
       translateBatch(batch, session).finally(() => {
         if (session !== run) return;
@@ -513,20 +552,21 @@
   function finish() {
     recount();
     const first = mode === 'translating';
+    const recovered = mode === 'error' && !failed;
     const newError = failed && mode !== 'error';
     if (!total) {
       mode = 'translated';
-      report('页面已是目标语言');
-      if (first) toast.show('无需翻译', 'done', true);
+      report('页面已是目标语言', true);
+      if (first || recovered) toast.show('无需翻译', 'done', true);
       return;
     }
     mode = failed ? 'error' : 'translated';
     const pendingScroll = scope !== 'full' && cold.size;
     const text = failed ? `${failed} 段未完成：${lastError || '请重试'}`
       : notice || (blockedFrames ? `已完成，${blockedFrames} 个嵌入框架无法访问` : pendingScroll ? '已翻译可见内容，滚动时自动继续' : '整页翻译完成');
-    report(text);
-    if (first || newError) {
-      toast.show(failed ? text : notice || (pendingScroll ? '可见内容已翻译' : '翻译完成'), failed ? 'error' : notice ? 'warn' : 'success', true);
+    report(text, true);
+    if (first || newError || recovered) {
+      toast.show(failed ? lastError : notice || (pendingScroll ? '可见内容已翻译' : '翻译完成'), failed ? 'error' : notice ? 'warn' : 'success', true);
     }
   }
 
@@ -556,6 +596,7 @@
         }
         if (response.notice && !notice) {
           notice = response.notice;
+          if (mode === 'translated') toast.show(notice, 'warn', true);
         }
         unique.forEach((html, index) => {
           const value = response.translations[index];
@@ -882,7 +923,8 @@
 
   // 顶部状态栏只在主框架出现。收起不取消翻译，也不在每次滚动后重新弹出。
   const toast = (() => {
-    let host, box, face, badge, label, select, current, announce, timer, busyTimer;
+    let host, box, face, badge, label, select, current, announce, fix, close, timer, busyTimer;
+    let view, queuedCaption;
     let dismissed = false;
     const defaultColor = VersoAppearance.normalize({}).themeColor;
     let themeColor;
@@ -892,14 +934,26 @@
     }
     function applyTheme() {
       if (!box || !themeColor) return;
-      // 仅在原色与白色或 #2b2c32 面板对比不足 3:1 时，按线性亮度混入黑或白。
+      // 仅在原色与浅色或深色面板对比不足 3:1 时，按线性亮度混入黑或白。
       const y = VersoAppearance.luminance(themeColor);
       box.style.setProperty('--brand-light', y > .30 ? `color-mix(in srgb-linear, ${themeColor} ${29 / y}%, black)` : themeColor);
       box.style.setProperty('--brand-dark', y < .18 ? `color-mix(in srgb-linear, ${themeColor} ${82 / (1 - y)}%, white)` : themeColor);
     }
+    let languageLoaded = false;
+    function setLanguage(value) {
+      languageLoaded = true;
+      ui.setLocale(value);
+      if (select) {
+        for (const option of select.options) option.firstChild.data = ui.languageLabel(option.value);
+        current.textContent = select.title = ui.languageLabel(select.value);
+      }
+      youtubeSwitch?.render();
+      if (view) copy();
+    }
     if (window === top) {
-      chrome.storage.local.get('themeColor').then(stored => {
+      chrome.storage.local.get(['themeColor', 'uiLanguage']).then(stored => {
         if (!themeColor) setThemeColor(stored.themeColor); // 后到的初始读取不能覆盖新的设置
+        if (!languageLoaded) setLanguage(stored.uiLanguage);
       }).catch(() => {});
     }
     const customPicker = globalThis.CSS?.supports?.('(appearance: base-select) and selector(select::picker(select))');
@@ -909,9 +963,9 @@
         left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 16px); pointer-events: none; }
       .bar {
         --brand-light: ${defaultColor}; --brand-dark: ${defaultColor}; --brand: var(--brand-light);
-        --ink: #24252b; --muted: #60636d; --panel: #fff; --hover: #f1f2f5;
+        --ink: #1d1d1f; --muted: #68686d; --panel: #fff; --hover: #f3f3f4; --danger: #b02528;
         --out: cubic-bezier(.23,1,.32,1);
-        font: 500 13px/1.4 -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", system-ui, sans-serif;
+        font: 500 13px/1.45 -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
         position: relative; color: var(--ink); color-scheme: light dark; direction: ltr;
         filter: drop-shadow(0 1px 2px #10131821) drop-shadow(0 3px 9px #10131812);
         visibility: hidden; opacity: 0; transform: translateY(-5px);
@@ -936,13 +990,16 @@
       .badge, button { display: grid; place-items: center; flex: none; color: var(--brand); }
       .badge path, .to path { stroke-width: 2; }
       .on.busy .badge { animation: spin .9s linear infinite; }
-      .warn .badge, .error .badge { color: light-dark(#b53428, #ffaca5); }
-      .warn, .error { max-width: 380px; }
+      .warn .badge, .error .badge { color: var(--danger); }
+      .warn, .error { max-width: min(420px, 100vw - 16px); }
+      :is(.warn, .error)::before { clip-path: inset(0 0 round 14px); }
+      :is(.warn, .error) .face { padding: 6px 6px 6px 12px; gap: 8px; }
+      :is(.warn, .error) .status { padding-block: 2px; font-weight: 400; }
       .status { min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
       .busy .status { flex: none; min-width: 3em; text-align: center; }
       .to { display: flex; align-items: center; position: relative; gap: 3px; min-width: 0; height: 26px;
         padding: 0 4px; color: var(--muted); border-radius: 7px; font-weight: 400; }
-      .to[hidden] { display: none; }
+      .to[hidden], button[hidden] { display: none; }
       .to > svg { flex: none; }
       .to span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
       select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; font: inherit; }
@@ -956,11 +1013,12 @@
           position-try-fallbacks: flip-inline;
           box-sizing: border-box; width: min(192px, 100vw - 16px); min-width: 0; max-height: min(352px, 100dvh - 80px);
           overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; margin: 9px 0 5px; padding: 5px;
-          border: 1px solid light-dark(#e4e5e7, #494a4e); border-radius: 12px; background: var(--panel);
-          color: var(--ink); font: inherit; box-shadow: 0 6px 24px #10131818, 0 1px 4px #1013180d;
+          border: 1px solid color-mix(in srgb, var(--ink) 11%, var(--panel)); border-radius: 14px; background: var(--panel);
+          color: var(--ink); font: inherit; font-size: 14px; line-height: 1.4;
+          box-shadow: 0 6px 24px #1013181a, 0 1px 4px #1013180a;
         }
         option { display: flex; align-items: center; justify-content: space-between; gap: 8px; box-sizing: border-box;
-          height: 34px; padding: 0 10px; border-radius: 7px; background: transparent; color: var(--ink);
+          min-height: 35px; padding: 6px 10px; border-radius: 7px; background: transparent; color: var(--ink);
           font: inherit; font-weight: 400; cursor: pointer; white-space: nowrap; outline: none; }
         option:hover, option:focus-visible { background: var(--hover); }
         option:checked { font-weight: 500; }
@@ -968,18 +1026,21 @@
         option:not(:checked) svg { visibility: hidden; }
       }
       button { border: 0; width: 26px; height: 26px; border-radius: 50%; background: transparent;
-        color: var(--muted); cursor: pointer; padding: 0; }
+        color: var(--muted); cursor: pointer; padding: 0; transition: background 120ms ease, color 120ms ease; }
+      .fix { width: auto; padding-inline: 9px; border-radius: 7px; color: var(--ink);
+        font: inherit; white-space: nowrap; background: var(--hover); }
       @media (hover: hover) and (pointer: fine) {
         button:hover, .to:hover { background: var(--hover); color: var(--ink); }
+        .fix:hover { background: color-mix(in srgb, var(--ink) 11%, var(--panel)); }
       }
       .to:has(select:focus-visible), button:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
       @keyframes spin { to { transform: rotate(360deg); } }
       @media (prefers-color-scheme: dark) {
-        .bar { --ink: #f6f6f7; --muted: #c2c4ce; --brand: var(--brand-dark); --hover: #414248; --panel: #2b2c32; }
+        .bar { --ink: #f6f6f7; --muted: #babac0; --brand: var(--brand-dark); --hover: #ffffff0d; --panel: #2a2a2d; --danger: #ff9a98; }
       }
       @media (prefers-reduced-motion: reduce) {
         .bar, .bar.on, .bar .check { transform: none; transition-property: opacity, visibility; }
-        .bar::before, .face { transition: none; }
+        .bar::before, .face, button { transition: none; }
         .on.busy .badge { animation: none; }
       }`;
 
@@ -1000,7 +1061,6 @@
       root.adoptedStyleSheets = [sheet];
       box = make('div', 'bar', root);
       applyTheme();
-      box.lang = 'zh-CN';
       announce = make('span', 'announce', box);
       announce.setAttribute('role', 'status');
       announce.setAttribute('aria-atomic', 'true');
@@ -1016,8 +1076,7 @@
       current.setAttribute('aria-hidden', 'true');
       to.append(VersoIcon('down', 12));
       select = make('select', '', to);
-      select.setAttribute('aria-label', '翻译为');
-      OpenTranslate.fillSelect(select);
+      ui.fillSelect(select);
       if (customPicker) {
         for (const option of select.options) option.append(VersoIcon('tick', 16));
       }
@@ -1030,26 +1089,25 @@
           if (picker === select && !pickerOpen()) picker.blur();
         });
         if (code === target) return;
-        current.textContent = select.title = OpenTranslate.language(code).label;
+        current.textContent = select.title = ui.languageLabel(code);
         const result = await send({ type: 'OT_CHANGE_TARGET', target: code }).catch(() => null);
-        if (!result?.ok) {
+        if (!result?.ok && select === picker && select.value === code) {
           select.value = target;
-          current.textContent = select.title = OpenTranslate.language(target).label;
-          show(result?.error || '切换语言失败，请重试', 'error', true);
+          current.textContent = select.title = ui.languageLabel(target);
+          show('切换语言失败，请重试', 'language', true);
         }
       });
-      const close = make('button', '', face);
+      fix = make('button', 'fix', face);
+      fix.type = 'button';
+      fix.addEventListener('click', recover);
+      close = make('button', '', face);
       close.type = 'button';
-      close.title = '收起提示（翻译会继续）';
-      close.setAttribute('aria-label', '收起翻译状态栏');
       close.append(VersoIcon('close', 14));
       close.addEventListener('click', dismiss);
       box.addEventListener('keydown', (event) => {
         event.stopPropagation();
         if (event.key === 'Escape' && !pickerOpen() && event.target.localName !== 'option') dismiss();
       });
-      box.addEventListener('pointerenter', () => clearTimeout(timer));
-      box.addEventListener('pointerleave', scheduleHide);
       box.addEventListener('focusin', () => clearTimeout(timer));
       box.addEventListener('focusout', () => queueMicrotask(scheduleHide));
       flushPageMutations();
@@ -1059,25 +1117,71 @@
 
     function scheduleHide() {
       clearTimeout(timer);
-      if (!box?.classList.contains('on') || box.classList.contains('busy') ||
-          box.matches(':hover, :focus-within') || pickerOpen()) return;
-      // Keep the target picker usable if the translation finishes during a selection.
-      const compact = box.classList.contains('success');
-      if (compact) {
+      if (!view || !['success', 'done'].includes(view.kind) || box.matches(':focus-within') || pickerOpen()) return;
+      // 鼠标恰好停在状态栏上也应收起。键盘操作或选择语言时则等焦点离开。
+      if (view.kind === 'success') {
         face.inert = true;
         box.classList.add('compact');
       }
       timer = setTimeout(() => {
-        if (!pickerOpen() && !box?.matches(':hover, :focus-within')) hide();
-      }, compact ? 850 : box.classList.contains('done') ? 1450 : 5000);
+        if (!pickerOpen() && !box?.matches(':focus-within')) hide();
+      }, view.kind === 'success' ? 850 : 1450);
+    }
+
+    function copy() {
+      const { kind, page, text, count } = view;
+      box.lang = ui.locale();
+      close.title = ui.t(kind === 'busy' ? '收起提示（翻译会继续）' : '收起翻译状态栏');
+      close.setAttribute('aria-label', ui.t('收起翻译状态栏'));
+      select.setAttribute('aria-label', ui.t('翻译为'));
+      let description = ui.t(text);
+      if (kind === 'error' || kind === 'warn') {
+        const problem = ui.problem(text);
+        const reason = problem.message;
+        description = kind === 'warn' ? reason : page
+          ? ui.t('{count} 段未完成。{reason}', { count, reason })
+          : ui.t('字幕翻译失败。{reason}', { reason });
+        // 字幕已按退避时间自动重试。提供服务设置入口，避免清空整段字幕缓存。
+        view.action = problem.action === 'reload' ? 'reload'
+          : page && kind === 'error' && problem.action !== 'services' && problem.action !== 'access' ? 'retry' : 'services';
+      }
+      fix.hidden = !view.action;
+      if (view.action) fix.textContent = ui.t({ retry: '重试', services: '检查翻译服务', reload: '刷新页面' }[view.action]);
+      announce.textContent = label.title = description;
+      label.textContent = kind === 'success' ? ui.t('已翻译') : description;
+      update();
+    }
+
+    async function recover() {
+      if (view?.action === 'retry') {
+        if (mode === 'error' && !stale) retry();
+      } else if (view?.action === 'reload') {
+        location.reload();
+      } else if (view?.action === 'services') {
+        const clicked = view;
+        const result = await send({ type: 'OT_OPEN_SETTINGS' }).catch(() => null);
+        if (clicked === view && !result?.ok) {
+          announce.textContent = label.textContent = ui.t('无法打开设置，请从 Verso 弹窗进入翻译服务。');
+        }
+      }
     }
 
     function show(text, kind, page = false) {
       if (window !== top) return;
-      if (kind === 'busy') dismissed = false;
-      else if (page && dismissed) return;
+      if (kind === 'busy') {
+        dismissed = false;
+        queuedCaption = null;
+      } else if (page && dismissed) return;
       // 字幕或服务切换提示不抢走整页翻译的进度。
-      if (!page && mode === 'translating' && (busyTimer || box?.classList.contains('busy'))) return;
+      if (!page && mode === 'translating' && (busyTimer || view?.kind === 'busy')) {
+        queuedCaption = kind === 'done' ? null : { text, kind };
+        return;
+      }
+      if (page && queuedCaption && (kind === 'success' || kind === 'done')) {
+        ({ text, kind } = queuedCaption);
+        page = false;
+      }
+      queuedCaption = null;
       clearTimeout(busyTimer);
       busyTimer = 0;
       // 快速命中缓存时直接显示结果，避免进度条一闪而过。
@@ -1093,42 +1197,45 @@
 
     function present(text, kind, page) {
       build();
-      const success = kind === 'success';
+      view = { text, kind, page, count: failed };
       const to = select.parentElement;
       if (!pickerOpen()) {
-        to.hidden = !page || (kind !== 'busy' && !success);
+        to.hidden = !page || !['busy', 'success', 'language'].includes(kind);
         if (!to.hidden) {
-          current.textContent = OpenTranslate.language(target).label;
+          current.textContent = ui.languageLabel(target);
           select.title = current.textContent;
           select.value = target;
         }
       }
-      box.className = `bar on ${kind}`;
+      box.className = `bar on ${kind === 'language' ? 'error' : kind}`;
       box.inert = face.inert = false;
-      announce.textContent = text;
+      const badgeIcon = kind === 'busy' ? 'spin' : kind === 'success' || kind === 'done' ? 'tick' : 'alert';
+      badge.replaceChildren(VersoIcon(badgeIcon, 16));
+      copy();
       scheduleHide();
-      // Fade the existing row unchanged while its background folds into the check.
-      if (box.classList.contains('compact')) return;
-      badge.replaceChildren(VersoIcon(kind === 'busy' ? 'spin' : success || kind === 'done' ? 'tick' : 'alert', 16));
-      label.textContent = success ? '已翻译' : text;
-      label.title = text;
-      update();
     }
 
     function update() {
       if (!box?.matches('.on.busy') || mode !== 'translating') return;
       const full = scope === 'full' && total;
-      const value = full && completed ? Math.floor(100 * completed / total) + '%' : '翻译中';
+      const value = full && completed ? Math.floor(100 * completed / total) + '%'
+        : ui.t(view.text === '正在重试…' ? view.text : '翻译中');
       if (label.textContent !== value) label.textContent = value;
-      if (full) label.title = `已翻译 ${completed} / ${total} 段`;
+      if (full) label.title = ui.t('已翻译 {done} / {total} 段', { done: completed, total });
     }
 
     function dismiss() {
-      if (mode === 'translating') dismissed = true;
+      if (view?.page && mode === 'translating') dismissed = true;
       hide();
     }
 
+    function clearCaption(reset = false) {
+      if (reset || queuedCaption?.kind === 'error') queuedCaption = null;
+      if (view && !view.page && (view.kind === 'error' || (reset && view.kind === 'warn'))) hide();
+    }
+
     function hide() {
+      view = queuedCaption = null;
       clearTimeout(busyTimer);
       busyTimer = 0;
       clearTimeout(timer);
@@ -1144,7 +1251,7 @@
       host = box = null;
     }
 
-    return { show, update, hide, destroy, setThemeColor };
+    return { show, update, hide, destroy, setThemeColor, setLanguage, clearCaption };
   })();
 
   // ---------- 视频字幕：YouTube 中文字幕 ----------
@@ -1177,6 +1284,7 @@
     let attempted = null;          // 每次播放器请求最多跟进一次，即使重试时地址相同也能恢复
     let loading = null;
     let warned = false;
+    let captionError = false;
     let live = null;               // 退回模式：读屏幕上的字幕
     let resources = null;          // 监听页面资源请求（字幕轨地址）
     let look = null;               // 从原生字幕取到的样式
@@ -1367,6 +1475,21 @@
       translateChunk(track, cues.slice(first, end));
     }
 
+    function notify(error, notice) {
+      if (!visible) return;
+      if (error) {
+        if (!captionError) toast.show(error, 'error');
+        captionError = true;
+      } else {
+        if (captionError) toast.clearCaption();
+        captionError = false;
+        if (notice && !warned) {
+          warned = true;
+          toast.show(notice, 'warn');
+        }
+      }
+    }
+
     function translateChunk(current, part) {
       const run = generation;
       for (const cue of part) cue.pending = true;
@@ -1377,19 +1500,13 @@
           if (run !== generation) return;
           if (response?.translations?.length !== part.length) throw new Error('翻译服务连接中断');
           part.forEach((cue, index) => { cue.tr = polish(decodeHTML(response.translations[index] || '')); });
-          if (visible && response.notice && !warned) {
-            warned = true;
-            toast.show(response.notice, 'warn');
-          }
+          notify(part.some(cue => cue.tr) ? '' : '翻译服务未返回完整译文，请重试', response.notice);
         })
         .catch((error) => {
           if (run !== generation) return;
           current.prefetchAfter = Date.now() + 5000;
           for (const cue of part) cue.retryAt = current.prefetchAfter;
-          if (visible && !warned) {
-            warned = true;
-            toast.show(`字幕翻译失败：${error.message}`, 'error');
-          }
+          notify(error.message);
         })
         .finally(() => {
           for (const cue of part) cue.pending = false;
@@ -1422,18 +1539,17 @@
         const tr = polish(decodeHTML(response?.translations?.[0] || ''));
         if (!tr) {
           state.nextRequest = Date.now() + 1500;
+          notify('翻译服务未返回完整译文，请重试');
           return;
         }
+        notify('', response.notice);
         state.cache.set(text, tr);
         if (!state.latest || requestedAt > state.latest.requestedAt) state.latest = { text, tr, requestedAt };
         while (state.cache.size > 400) state.cache.delete(state.cache.keys().next().value);
       } catch (error) {
         if (live !== state) return;
         state.nextRequest = Date.now() + 3000;
-        if (visible && !warned) {
-          warned = true;
-          toast.show(`字幕翻译失败：${error.message}`, 'error');
-        }
+        notify(error.message);
       } finally {
         state.pending.delete(text);
       }
@@ -1540,7 +1656,8 @@
       const bottom = Math.min(height * .8, offsets[controls] ?? Math.round(height * 0.02) + (controls ? 61 : 0));
       const before = parseFloat(wrap.style.bottom) || 0;
       if (bottom !== before) {
-        wrap.style.transition = bottom > before ? 'bottom .25s cubic-bezier(0, 0, .2, 1)' : 'bottom .1s cubic-bezier(.4, 0, 1, 1)';
+        wrap.style.transition = reducedMotion?.matches ? 'none'
+          : bottom > before ? 'bottom .25s cubic-bezier(0, 0, .2, 1)' : 'bottom .1s cubic-bezier(.4, 0, 1, 1)';
         wrap.style.bottom = `${bottom}px`;
       }
     }
@@ -1608,6 +1725,8 @@
       generation += 1;
       language = subtitleTarget();
       aiStale = false;
+      if (warned || captionError) toast.clearCaption(true);
+      captionError = false;
       warned = false;
       loading?.abort();
       loading = null;
@@ -1681,20 +1800,23 @@
   let videoEngine = 'google';
   let videoLanguage = '';
   let videoWarned = false;
+  let videoGeneration = 0;
   const videoTracks = /(^|\.)youtube\.com$/.test(location.hostname) ? null : OTVideoTracks({
     async translate(texts) {
+      const generation = videoGeneration;
       const result = await send({
         type: 'OT_TRANSLATE_TEXTS', kind: 'subtitle', engine: videoEngine, target: videoLanguage,
         context: { host: location.hostname }, texts: texts.map(escapeHTML)
       });
       if (result?.error || result?.translations?.length !== texts.length) throw new Error(result?.error || '翻译服务连接中断');
-      if (result.notice && !videoWarned && videoActive) {
+      if (result.notice && generation === videoGeneration && !videoWarned && videoActive) {
         videoWarned = true;
         toast.show(result.notice, 'warn');
       }
       return result.translations.map((value) => decodeHTML(value || '').trim());
     },
-    warn: (message) => toast.show(message, 'warn')
+    warn: (message) => toast.show(message.replace(/^字幕翻译失败：/, ''), 'error'),
+    recovered: () => toast.clearCaption()
   });
 
   function setVideo(active, engine = videoEngine) {
@@ -1704,13 +1826,13 @@
     videoLanguage = subtitleTarget();
     if (!active && !videoActive) return;
     videoActive = active;
-    if (!active) {
+    if (!active || reset) {
+      videoGeneration += 1;
       videoTracks.hide();
+      toast.clearCaption(true);
       videoWarned = false;
-    } else {
-      if (reset) videoTracks.hide();
-      videoTracks.start();
     }
+    if (active) videoTracks.start();
   }
 
   // ---------- 模式 ----------
@@ -1787,7 +1909,7 @@
     }
     schedulePump();
     if (!firstScan) paintAll();
-    report('正在翻译可见内容');
+    report('正在翻译可见内容', true);
     toast.show('翻译中', 'busy', true);
     youtubeSwitch?.resume(options);
     setVideo(videoAllowed, options.subtitleEngine);
@@ -1798,7 +1920,7 @@
     lastError = '';
     for (const unit of units) if (unit.state === FAILED) enqueue(unit);
     schedulePump();
-    report('正在重试未完成的段落');
+    report('正在重试未完成的段落', true);
     toast.show('正在重试…', 'busy', true);
   }
 
@@ -1808,7 +1930,7 @@
     paintAll();
     youtubeSwitch?.pause();
     setVideo(false);
-    report('已显示原文');
+    report('已显示原文', true);
     toast.show('已显示原文', 'done');
   }
 
@@ -1820,7 +1942,7 @@
     youtubeSwitch?.resume();
     setVideo(videoAllowed);
     for (const unit of units) if (unit.state === 0 || unit.state === FAILED) enqueue(unit);
-    report('已显示译文');
+    report('已显示译文', true);
     toast.show('已显示译文', 'busy', true);
     schedulePump();
   }
@@ -2055,6 +2177,7 @@
   function onStorage(changes, area) {
     if (area !== 'local') return;
     if (changes.themeColor && window === top) toast.setThemeColor(changes.themeColor.newValue);
+    if (changes.uiLanguage && window === top) toast.setLanguage(changes.uiLanguage.newValue);
     const aiChanged = ['aiModel', 'aiBase', 'aiKey', 'glossary', 'googleFallback'].some(key => key in changes);
     const engine = changes.engine ? changes.engine.newValue || 'google' : pageEngine;
     // 保留现有视图，停止旧队列。只有下次主动翻译，才把网页发给新服务。
@@ -2063,7 +2186,7 @@
       run += 1;
       inflight = 0;
       toast.hide();
-      report('翻译设置已更改');
+      report('翻译设置已更改', true);
     }
     pageEngine = engine;
     if (mode === 'idle' && changes.target?.newValue) target = changes.target.newValue;
@@ -2152,9 +2275,11 @@
     function render() {
       if (!button) return;
       const visible = subtitles.isVisible();
+      button.setAttribute('aria-label', ui.t('Verso 中文字幕'));
       button.setAttribute('aria-pressed', String(visible));
-      button.title = visible ? 'Verso · 中文字幕已开启' : 'Verso · 中文字幕已关闭';
+      button.title = ui.t(visible ? 'Verso · 中文字幕已开启' : 'Verso · 中文字幕已关闭');
       icon.style.opacity = visible ? '1' : '.62';
+      icon.style.transition = reducedMotion?.matches ? 'none' : 'opacity 150ms ease';
     }
 
     function build() {
@@ -2163,9 +2288,9 @@
       button.className = 'ytp-button';
       button.setAttribute('data-opentranslate-ignore', '');
       button.setAttribute('translate', 'no');
-      button.setAttribute('aria-label', 'Verso 中文字幕');
+      button.setAttribute('data-verso-captions', '');
       icon = VersoIcon.mark(26, VersoIcon.markPNG);
-      icon.style.cssText = 'display:block;width:26px;height:26px;margin:0;padding:0;pointer-events:none;filter:brightness(0) invert(1);transition:opacity 150ms ease';
+      icon.style.cssText = 'display:block;width:26px;height:26px;margin:0;padding:0;pointer-events:none;filter:brightness(0) invert(1)';
       const holder = document.createElement('div'); // 结构同原生按钮：button > div > svg
       holder.style.cssText = 'display:grid;place-items:center;height:100%';
       holder.append(icon);
@@ -2186,7 +2311,8 @@
       if (button.isConnected && button.nextElementSibling === cc) return;
       // 更早的版本可能反复把旧按钮放回 CC 前。让它保持隐藏，避免两个脚本争抢位置。
       const previous = [...cc.parentElement.children].filter(node => node !== button &&
-        node.getAttribute('data-opentranslate-ignore') != null && node.getAttribute('aria-label') === 'Verso 中文字幕');
+        node.getAttribute('data-opentranslate-ignore') != null &&
+        (node.getAttribute('data-verso-captions') != null || node.getAttribute('aria-label') === 'Verso 中文字幕'));
       for (const node of previous) node.style.display = 'none';
       const before = previous[0] || cc;
       if (button.nextElementSibling === before) return;
@@ -2253,6 +2379,7 @@
 
     return {
       set,
+      render,
       pause() {
         if (pending) pending.paused = true;
         subtitles.pause();

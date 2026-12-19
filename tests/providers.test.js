@@ -338,3 +338,53 @@ test('缓存写入失败保留已有译文及其他会话数据，照常返回�
   assert.deepEqual(ai, [['A'], ['B'], ['B']]);
   assert.deepEqual(google, []);
 });
+
+test('连接测速实际请求固定短句，不使用正文、术语、缓存、自动重试或 Google 补译', async () => {
+  const { context, ai, google } = setup((texts, prompt) => {
+    assert.doesNotMatch(prompt, /PRIVATE/);
+    return ['测试'];
+  }, { googleFallback: true });
+  const { testAI, testGoogle } = context.OpenTranslateProviders;
+  const config = { ...await context.OpenTranslate.settings(), glossary: 'quick = PRIVATE' };
+  for (const id of ['first', 'second']) {
+    assert.ok((await testAI({ ...config, aiModel: id })).ms >= 0);
+    assert.ok((await testGoogle()).ms >= 0);
+  }
+  assert.equal(ai.length, 2);
+  assert.deepEqual(ai, google);
+  let calls = 0;
+  context.fetch = async () => { calls++; throw Object.assign(new Error(), { name: 'TimeoutError' }); };
+  await assert.rejects(testAI(config), /超时/);
+  assert.equal(calls, 1);
+  await assert.rejects(testGoogle(), /超时/);
+  assert.equal(calls, 2);
+});
+
+test('测速不计入队列等待时间，网络超时与网页一致', async () => {
+  for (const [kind, size] of [['google', 4], ['ai', 16]]) {
+    const { context } = setup(() => ['译文']);
+    const provider = context.OpenTranslateProviders;
+    const config = await context.OpenTranslate.settings();
+    let unblock;
+    const waiting = new Promise(resolve => { unblock = resolve; });
+    const fetch = context.fetch;
+    let calls = 0, now = 0;
+    const limits = [];
+    context.Date = { now: () => now };
+    context.AbortSignal = { timeout(ms) { limits.push(ms); } };
+    context.fetch = async (...args) => {
+      if (++calls <= size) await waiting;
+      else now += 85;
+      return fetch(...args);
+    };
+    const test = () => kind === 'ai' ? provider.testAI(config) : provider.testGoogle();
+    const initial = Array.from({ length: size }, test);
+    const extra = test();
+    assert.equal(calls, size);
+    now = 12700;
+    unblock();
+    await Promise.all(initial);
+    assert.equal((await extra).ms, 85);
+    assert.equal(limits.at(-1), 20000);
+  }
+});

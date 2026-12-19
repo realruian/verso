@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const { setImmediate: settle } = require('node:timers/promises');
 
-// 只记录底板和 Logo 的实际绘制色，图标与配色逻辑使用扩展源码。
+// 记录底板、前景色，并提供三个可检查的图标采样点。
 class Canvas {
   constructor(width) { this.width = width; }
   getContext() { return this; }
@@ -15,23 +15,40 @@ class Canvas {
   }
   fillRect() { this.ink = this.fillStyle; }
   fill() { this.tile = this.fillStyle; }
-  getImageData() { return [this.tile, this.ink]; }
+  getImageData() {
+    const rgba = color => [...color.slice(1).match(/../g).map(value => parseInt(value, 16)), 255];
+    const data = new Uint8ClampedArray(this.width ** 2 * 4);
+    if (this.width === 32) {
+      for (const offset of [9 * 32 + 9, 9 * 32 + 23, 21 * 32 + 16]) data.set(rgba(this.ink), offset * 4);
+    }
+    if (this.tile) data.set(rgba(this.tile), 4);
+    return { tile: this.tile, ink: this.ink, data };
+  }
 }
 
-async function toolbar(settings = {}) {
-  const icons = [], tabIcons = [], opened = [], loads = [];
+async function toolbar(settings = {}, session = {}) {
+  const icons = [], tabIcons = [], opened = [], loads = [], samples = [], writes = [];
   const getURL = path => 'chrome-extension://verso/' + path;
   let changed, receive, startup, dark = false, watching = false;
   const chrome = {
     storage: {
       local: { get: async () => ({ ...settings }) },
+      session: {
+        async get() { return session; },
+        async set(values) { writes.push(values); Object.assign(session, structuredClone(values)); }
+      },
       onChanged: { addListener(fn) { changed = fn; } }
     },
     action: {
       async setIcon({ tabId, imageData }) {
         assert.deepEqual(Object.keys(imageData), ['16', '20', '24', '32', '48']);
-        if (tabId === undefined) icons.push(imageData[32]);
-        else tabIcons.push([tabId, ...imageData[32]]);
+        const { tile, ink, data } = imageData[32];
+        if (tabId === undefined) icons.push([tile, ink]);
+        else {
+          tabIcons.push([tabId, tile, ink]);
+          const pixel = (x, y) => [...data.slice((y * 32 + x) * 4, (y * 32 + x + 1) * 4)];
+          samples.push({ tabId, rays: [pixel(9, 9), pixel(23, 9), pixel(16, 21)], background: pixel(1, 0) });
+        }
       }
     },
     runtime: {
@@ -47,7 +64,7 @@ async function toolbar(settings = {}) {
     }
   };
   const worker = vm.createContext({
-    chrome, URL, OffscreenCanvas: Canvas,
+    chrome, URL, OffscreenCanvas: Canvas, structuredClone,
     fetch: async url => { loads.push(url); return { blob: async () => url }; },
     createImageBitmap: async data => data
   });
@@ -56,7 +73,7 @@ async function toolbar(settings = {}) {
   }
   await settle();
   return {
-    icons, tabIcons, opened, loads, startup, watching: () => watching,
+    ...worker.VersoToolbar, icons, tabIcons, opened, loads, startup, samples, writes, watching: () => watching,
     async surface(dark, overrides = {}) {
       const sender = { tab: { id: 17 }, frameId: 0, url: 'https://www.youtube.com/watch?v=example', ...overrides };
       receive({ type: 'OT_TOOLBAR_SURFACE', dark }, sender, () => {});
@@ -157,4 +174,87 @@ test('忽略子框架和非 YouTube 页面发送的工具栏明暗提示', async
   await t.surface(true, { url: 'https://www.youtube.com.example.org/' });
   assert.deepEqual(t.tabIcons, []);
   assert.equal(t.icons.length, 1);
+});
+
+test('按真实进度分段点亮三向标志，底色固定，重复进度不触发储存或绘制', async () => {
+  const t = await toolbar();
+  for (let completed = 0; completed < 100; completed++) {
+    await t.busy(17, true, { completed, total: 100 });
+  }
+  await t.busy(17, false);
+  await t.busy(17, false);
+  assert.equal(t.samples.length, 8);
+  assert.equal(t.icons.length, 1);
+  assert.equal(t.loads.length, 4);
+  assert.equal(t.writes.length, 1);
+  const light = t.samples.map(sample => sample.rays.map(([red]) => red));
+  assert.ok(light[0][0] > light[0][1]);
+  assert.ok(light[2][1] > light[2][2]);
+  for (const [index, sample] of t.samples.entries()) {
+    assert.deepEqual(sample.background, [2, 133, 255, 255]);
+    assert.ok(sample.rays.every(([, , , alpha]) => alpha === 255));
+    if (index) assert.ok(light[index].some((red, ray) => red > light[index - 1][ray]));
+  }
+  assert.deepEqual(light.at(-1), [255, 255, 255]);
+});
+
+test('透明图标在不同标签页保留各自的明暗与进度，取消后立即恢复并继续跟随偏好', async () => {
+  const t = await toolbar({ toolbarBackground: false });
+  await t.busy(17, true);
+  await t.busy(42, true);
+  await t.surface(true);
+  const rays = id => t.samples.findLast(item => item.tabId === id).rays;
+  assert.ok(rays(17).every(([red, , , alpha]) => red === 171 && alpha < 255));
+  assert.ok(rays(42).every(([red, , , alpha]) => red === 0 && alpha < 255));
+  await t.busy(42, false);
+  await t.scheme(true);
+  assert.ok(rays(42).every(([red, , , alpha]) => red === 171 && alpha === 255));
+  assert.ok(rays(17).every(([, , , alpha]) => alpha < 255));
+  await t.scheme(false);
+  assert.ok(rays(42).every(([red]) => red === 0));
+  await t.busy(17, false);
+  assert.ok(rays(17).every(([red, , , alpha]) => red === 171 && alpha === 255));
+  await t.set('toolbarTone', 'dark');
+  assert.ok(rays(17).every(([red]) => red === 0));
+});
+
+test('减少动态效果时不启动进度效果，翻译中途启用也能立即恢复', async () => {
+  const t = await toolbar({ toolbarBackground: false });
+  await t.busy(17, true, { reducedMotion: true });
+  await t.busy(17, false);
+  assert.equal(t.tabIcons.length, 0);
+  assert.equal(t.writes.length, 0);
+  await t.busy(17, true);
+  await t.busy(17, true, { reducedMotion: true });
+  assert.equal(t.tabIcons.length, 2);
+  assert.ok(t.samples.at(-1).rays.every(([, , , alpha]) => alpha === 255));
+});
+
+test('快速启动停止或导航可取消排队的绘制，后续更新不再触及已离开的标签', async () => {
+  const session = {};
+  const t = await toolbar({ toolbarBackground: false }, session);
+  await Promise.all([t.busy(17, true), t.busy(17, false)]);
+  assert.ok(t.samples.every(sample => sample.rays.every(([, , , alpha]) => alpha === 255)));
+  const count = t.samples.length;
+  await Promise.all([t.busy(17, true), t.forget(17)]);
+  await t.set('toolbarTone', 'light');
+  assert.equal(t.samples.length, count);
+  assert.deepEqual(session.toolbarTabs, []);
+});
+
+test('后台休眠后继续更新已覆盖的标签图标，标签关闭后清理会话', async () => {
+  const session = {};
+  const t = await toolbar({ toolbarBackground: false }, session);
+  await t.surface(true);
+  await t.busy(42, true);
+  assert.deepEqual(session.toolbarTabs, [[17, true], [42, null]]);
+  const restarted = await toolbar({ toolbarBackground: false }, session);
+  await restarted.busy(42, false);
+  assert.equal(restarted.samples.length, 1);
+  assert.ok(restarted.samples[0].rays.every(([, , , alpha]) => alpha === 255));
+  await restarted.scheme(false);
+  assert.deepEqual(restarted.tabIcons.slice(-2).sort(([a], [b]) => a - b), [[17, undefined, '#ababab'], [42, undefined, '#000000']]);
+  await restarted.forget(17);
+  await restarted.forget(42);
+  assert.deepEqual(session.toolbarTabs, []);
 });

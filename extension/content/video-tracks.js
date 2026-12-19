@@ -1,13 +1,13 @@
 // 读取播放器提供的 TextTrack 和字幕容器，不下载视频或访问站点私有接口。
-globalThis.OTVideoTracks = function ({ translate, warn }) {
+globalThis.OTVideoTracks = function ({ translate, warn, recovered }) {
   const sessions = new Map();
+  const failures = new Set();
   const videos = document.getElementsByTagName('video');
   const english = (track) => /^(?:en|eng)(?:[-_]|$)/i.test(track.language)
     || (!track.language && /\b(?:English|en|eng)\b|英文|英语/i.test(track.label));
   const unknown = (track) => !track.language || /^(?:und|mul)$/i.test(track.language);
   let timer = 0;
   let enabled = false;
-  let warned = false;
   let cueStyle;
   const looksEnglish = text => /[a-z]{2}/i.test(text) && !/[\p{Script=Han}\p{Script=Kana}\p{Script=Hangul}]/u.test(text);
   const fromDOM = { mode: 'hidden' };
@@ -93,9 +93,15 @@ globalThis.OTVideoTracks = function ({ translate, warn }) {
     session.host = null;
   }
 
+  // 只有出错的播放器恢复或离场时才清除提示，其他视频的成功请求不算恢复。
+  function clearFailure(session) {
+    if (failures.delete(session) && !failures.size) recovered?.();
+  }
+
   function release(session) {
     const { video, track } = session;
     sessions.delete(video);
+    clearFailure(session);
     track.removeEventListener?.('cuechange', session.update);
     session.observer?.disconnect();
     video.removeEventListener('seeked', session.update);
@@ -146,14 +152,15 @@ globalThis.OTVideoTracks = function ({ translate, warn }) {
       });
       while (session.cache.size > 300) session.cache.delete(session.cache.keys().next().value);
       if (texts.some((text) => !session.cache.has(text))) throw new Error('没有收到完整的译文');
-      if (session.retry <= Date.now()) session.retry = 0;
+      if (session.retry && session.retry <= Date.now()) {
+        session.retry = 0;
+        clearFailure(session);
+      }
     } catch (error) {
       if (sessions.get(session.video) !== session) return;
       session.retry = Date.now() + 5000;
-      if (!warned) {
-        warned = true;
-        warn?.(`字幕翻译失败：${error.message}`);
-      }
+      if (!failures.size) warn?.(`字幕翻译失败：${error.message}`);
+      failures.add(session);
     } finally {
       texts.forEach((text) => session.pending.delete(text));
     }
@@ -313,7 +320,6 @@ globalThis.OTVideoTracks = function ({ translate, warn }) {
       document.adoptedStyleSheets = document.adoptedStyleSheets.filter(sheet => sheet !== cueStyle);
       cueStyle = null;
     }
-    warned = false;
   }
 
   return { start, hide, destroy: hide };

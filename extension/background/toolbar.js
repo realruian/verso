@@ -3,12 +3,95 @@
   const url = 'offscreen/scheme.html';
   const documentUrl = chrome.runtime.getURL(url);
 
-  async function paint(settings, dark, tabId) {
-    const sizes = [16, 20, 24, 32, 48];
-    const entries = await Promise.all(sizes.map(async size => [size, await draw(size, settings, dark)]));
-    const imageData = Object.fromEntries(entries);
-    return chrome.action.setIcon(tabId == null ? { imageData } : { tabId, imageData });
+  const sizes = [16, 20, 24, 32, 48];
+  const frames = new Map();
+  const tabs = new Map();
+  let settings = normalize({});
+  let systemIsDark = false;
+
+  // Chrome keeps a per-tab override after the worker sleeps. Remember only its
+  // tab ID and optional theater tone, so future theme changes reach it too.
+  const restored = (async () => {
+    const saved = await chrome.storage.session?.get('toolbarTabs');
+    for (const [id, dark] of saved?.toolbarTabs || []) tabs.set(id, { dark, step: null });
+  })().catch(() => {});
+
+  function remember() {
+    const toolbarTabs = Array.from(tabs, ([id, state]) => [id, state.dark]);
+    chrome.storage.session?.set({ toolbarTabs }).catch(() => {});
   }
+
+  // Light the three rays in reading order as real batches finish. Only the
+  // foreground changes, so the rounded tile stays solid at every scale.
+  function illuminate(base, step, appearance) {
+    const result = structuredClone(base);
+    const tile = appearance.toolbarBackground && appearance.themeColor.slice(1).match(/../g).map(v => parseInt(v, 16));
+    const levels = [0, 1, 2].map(ray => .52 + .16 * Math.max(0, Math.min(3, step + 1 - ray * 3)));
+    for (const size of sizes) {
+      const { data } = result[size];
+      // The optical center of the three rays is 3% above the canvas center.
+      const lower = Math.round(size * .47);
+      for (let row = 0; row < size; row++) {
+        for (let x = 0; x < size; x++) {
+          const i = (row * size + x) * 4;
+          if (!data[i + 3]) continue;
+          const amount = levels[row >= lower ? 2 : x < size / 2 ? 0 : 1];
+          if (tile) {
+            for (let c = 0; c < 3; c++) data[i + c] = tile[c] + amount * (data[i + c] - tile[c]);
+          } else data[i + 3] *= amount;
+        }
+      }
+    }
+    return result;
+  }
+
+  function frame(dark, step) {
+    const key = step + (dark ? 8 : 0);
+    if (!frames.has(key)) {
+      const appearance = settings;
+      const image = step ? frame(dark, 0).then(base => illuminate(base, step, appearance))
+        : Promise.all(sizes.map(async size => [size, await draw(size, appearance, dark)])).then(Object.fromEntries);
+      frames.set(key, image.catch(error => {
+        if (settings === appearance) frames.delete(key);
+        throw error;
+      }));
+    }
+    return frames.get(key);
+  }
+
+  async function paint(tabId, state) {
+    const appearance = settings;
+    const dark = !settings.toolbarBackground && settings.toolbarTone === 'auto' && (state?.dark ?? systemIsDark);
+    const imageData = await frame(dark, state?.step || 0);
+    if (settings !== appearance || (state && tabs.get(tabId) !== state)) return;
+    return chrome.action.setIcon(state ? { tabId, imageData } : { imageData });
+  }
+
+  async function update(tabId, changes) {
+    await restored;
+    const last = tabs.get(tabId);
+    if (!last && !changes.step && changes.dark == null) return;
+    const state = { dark: null, step: 0, ...last, ...changes };
+    if (last?.dark === state.dark && last.step === state.step) return;
+    tabs.set(tabId, state);
+    if (last?.dark !== state.dark) remember();
+    await pending;
+    if (tabs.get(tabId) === state) await paint(tabId, state).catch(() => {}); // The tab can close during rendering.
+  }
+
+  globalThis.VersoToolbar = {
+    busy(tabId, active, { total, completed = 0, failed = 0, reducedMotion } = {}) {
+      // Seven static progress states plus the original mark. No animation
+      // timer, redraw on duplicate reports, or background work between batches.
+      const progress = total > 0 ? (completed + failed) / total : 0;
+      const step = active && !reducedMotion ? 1 + Math.min(6, Math.floor(progress * 7)) : 0;
+      return update(tabId, { step });
+    },
+    async forget(tabId) {
+      await restored;
+      if (tabs.delete(tabId)) remember();
+    }
+  };
 
   // A worker has no matchMedia. Only keep a listener while the icon needs it.
   async function systemDark(watch) {
@@ -28,16 +111,22 @@
 
   // Serialize document creation/closure and discard superseded color changes.
   let revision = 0;
-  let pending = Promise.resolve();
-  function refresh() {
+  let pending = restored;
+  function refresh(repaintTabs = true) {
     const id = ++revision;
     pending = pending.then(async () => {
       if (id !== revision) return;
-      const settings = normalize(await chrome.storage.local.get(keys));
-      const watch = !settings.toolbarBackground && settings.toolbarTone === 'auto';
+      const next = normalize(await chrome.storage.local.get(keys));
+      const watch = !next.toolbarBackground && next.toolbarTone === 'auto';
       const dark = await systemDark(watch).catch(() => false);
       if (id !== revision) return;
-      await paint(settings, dark);
+      settings = next;
+      systemIsDark = dark;
+      frames.clear();
+      await paint();
+      if (repaintTabs && id === revision) {
+        await Promise.all(Array.from(tabs, ([id, state]) => paint(id, state).catch(() => {})));
+      }
     }).catch(error => console.warn('Verso 工具栏图标更新失败', error.message));
     return pending;
   }
@@ -51,11 +140,8 @@
     if (message?.type !== 'OT_TOOLBAR_SURFACE' || typeof message.dark !== 'boolean' ||
         sender.frameId !== 0 || sender.tab?.id == null ||
         !/^https:\/\/(www|m)\.youtube\.com\//.test(sender.url)) return;
-    pending = pending.then(async () => {
-      const settings = normalize(await chrome.storage.local.get(keys));
-      await paint(settings, message.dark, sender.tab.id);
-    }).catch(() => {}); // A tab can close while the worker is waking up.
+    update(sender.tab.id, { dark: message.dark });
   });
   chrome.runtime.onStartup.addListener(refresh);
-  refresh();
+  refresh(false);
 })();

@@ -1,5 +1,22 @@
 // Style the browser's picker without replacing select semantics or keyboard navigation.
 VersoIcon.mount();
+// Translate only extension-owned markup. Never walk a host page or re-create controls.
+OpenTranslate.localize = doc => {
+  doc.documentElement.lang = OpenTranslate.locale();
+  if (OpenTranslate.locale() !== 'en') return;
+  const translate = text => text.replace(/\S[\s\S]*\S|\S/, value => OpenTranslate.t(value));
+  const nodes = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+  while (nodes.nextNode()) {
+    const node = nodes.currentNode;
+    if (!node.parentElement.closest('svg,script,style,textarea,[lang="en"]:not(html)') && /[\u3400-\u9fff]/.test(node.data)) {
+      node.data = translate(node.data);
+    }
+  }
+  for (const attr of ['aria-label', 'title', 'placeholder']) {
+    for (const el of doc.querySelectorAll('[' + attr + ']')) el.setAttribute(attr, translate(el.getAttribute(attr)));
+  }
+  doc.title = translate(doc.title);
+};
 const supportsPicker = CSS.supports('(appearance: base-select) and selector(select::picker(select))');
 function serviceIcon(value, currentModel) {
   if (value === 'google') return 'google';
@@ -47,10 +64,14 @@ if (settingsNav) {
       else link.removeAttribute('aria-current');
     }
     document.querySelector('#heading').textContent = active.textContent;
-    document.title = active.textContent + ' · Verso 设置';
+    document.title = active.textContent + (OpenTranslate.locale() === 'en' ? ' · Verso Settings' : ' · Verso 设置');
     window.scrollTo(0, 0);
   }
   addEventListener('hashchange', navigate);
   document.addEventListener('change', () => updateServiceIcons());
-  navigate();
+  OpenTranslate.ready = chrome.storage.local.get('uiLanguage').catch(() => ({})).then(({ uiLanguage }) => {
+    OpenTranslate.setLocale(uiLanguage);
+    OpenTranslate.localize(document);
+    navigate();
+  });
 }

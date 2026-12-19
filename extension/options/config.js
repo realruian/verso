@@ -1,0 +1,133 @@
+// Only portable preferences. In particular never read, import or reset the local endpoint/key pair.
+(() => {
+  const maxBytes = 10 * 1024 * 1024;
+  const oneOf = (...choices) => value => choices.includes(value);
+  const flag = value => typeof value === 'boolean';
+  const fields = {
+    uiLanguage: oneOf('auto', 'zh-CN', 'en'),
+    target: oneOf(...OpenTranslate.languages.map(item => item.code)),
+    scope: oneOf('lazy', 'full'),
+    display: oneOf('replace', 'bilingual'),
+    engine: oneOf('google', 'ai'),
+    subtitleEngine: oneOf('google', 'ai'),
+    googleFallback: flag,
+    subtitleOn: flag,
+    aiModel: validModelId,
+    glossary: text => typeof text === 'string',
+    themeColor: color => typeof color === 'string' && /^#[a-f\d]{6}$/i.test(color),
+    toolbarBackground: flag,
+    toolbarTone: oneOf('auto', 'light', 'dark')
+  };
+  const keys = Object.keys(fields);
+  const defaults = { ...VersoAppearance.normalize({}), subtitleOn: false };
+  function snapshot(values = {}) {
+    return Object.fromEntries(keys.map(key => [
+      key, values[key] ?? defaults[key] ?? OpenTranslate.defaults[key]
+    ]));
+  }
+  function validate(data) {
+    const prefs = data?.preferences;
+    if (data?.type !== 'verso-settings' || data.version !== 1 || Object.keys(data).length !== 3 ||
+        !prefs || Object.keys(prefs).length !== keys.length ||
+        !keys.every(key => Object.hasOwn(prefs, key) && fields[key](prefs[key]))) {
+      throw new Error('Invalid Verso settings');
+    }
+    return snapshot(prefs);
+  }
+
+  const file = $('#config-file');
+  const importButton = $('#import-settings');
+  const resetButton = $('#reset-settings');
+  const result = $('#config-result');
+  const confirm = $('#confirm-config');
+  const apply = $('#apply-config');
+  const cancel = $('#cancel-config');
+  const error = $('#confirm-error');
+  let pending;
+
+  function report(text, failed = false) {
+    result.classList.toggle('error', failed);
+    result.textContent = text;
+    result.hidden = !text;
+  }
+  $('#export-settings').addEventListener('click', async () => {
+    report('');
+    try {
+      if (glossaryTimer && !await saveGlossary()) throw new Error();
+      const preferences = snapshot(await chrome.storage.local.get(keys));
+      const data = { type: 'verso-settings', version: 1, preferences };
+      validate(data);
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      if (blob.size > maxBytes) return report(tr('配置超过 10 MB，请缩减术语表。'), true);
+      const link = document.createElement('a');
+      link.download = 'Verso-settings.json';
+      link.href = URL.createObjectURL(blob);
+      try { link.click(); } finally { setTimeout(() => URL.revokeObjectURL(link.href), 1000); }
+    } catch {
+      report(tr('导出失败，请检查偏好设置后重试。'), true);
+    }
+  });
+
+  function review(preferences, reset = false) {
+    report('');
+    pending = preferences;
+    error.hidden = true;
+    $('#confirm-title').textContent = tr(reset ? '恢复默认设置？' : '导入配置？');
+    const details = [tr(reset
+      ? '将重置所有偏好并清空术语表。保留本机的 API 地址和密钥。'
+      : '将覆盖当前偏好和术语表。保留本机的 API 地址和密钥。')];
+    if (!reset) {
+      const engineName = value => value === 'ai' ? tr('AI 翻译') : tr('Google 翻译');
+      details.push(tr('网页使用 {page}，字幕使用 {video}。', {
+        page: engineName(preferences.engine), video: engineName(preferences.subtitleEngine)
+      }));
+      if (preferences.subtitleOn) details.push(tr('会开启 YouTube 中文字幕并将字幕发送给所选服务。'));
+      if (preferences.googleFallback) details.push(tr('会将 AI 未译出的内容发送给 Google 补译。'));
+    }
+    $('#confirm-description').textContent = details.join('\n');
+    apply.textContent = tr(reset ? '恢复默认' : '导入');
+    confirm.showModal();
+  }
+
+  importButton.addEventListener('click', () => file.click());
+  file.addEventListener('change', async () => {
+    const selected = file.files[0];
+    file.value = '';
+    if (!selected || importButton.disabled || confirm.open) return;
+    if (selected.size > maxBytes) return report(tr('请选择小于 10 MB 的配置文件。'), true);
+    importButton.disabled = resetButton.disabled = true;
+    try {
+      const data = JSON.parse(await selected.text());
+      review(validate(data));
+    } catch {
+      report(tr('文件无效或版本不兼容。请选择 Verso 导出的 JSON 文件。'), true);
+    } finally {
+      importButton.disabled = resetButton.disabled = false;
+    }
+  });
+  resetButton.addEventListener('click', () => review(snapshot(), true));
+  cancel.addEventListener('click', () => confirm.close());
+  confirm.addEventListener('cancel', event => { if (apply.disabled) event.preventDefault(); });
+  confirm.addEventListener('close', () => {
+    if (!confirm.open) pending = null;
+    applyPendingLanguage();
+  });
+  apply.addEventListener('click', async () => {
+    if (!pending || !confirm.open || apply.disabled) return;
+    apply.disabled = cancel.disabled = true;
+    error.hidden = true;
+    try {
+      // Prevent a late glossary save from overwriting the new preferences.
+      clearTimeout(glossaryTimer);
+      glossaryTimer = null;
+      await chrome.storage.local.set(pending);
+      confirm.close();
+      reloadOptions();
+    } catch {
+      error.textContent = tr('未能应用配置，请检查本机存储空间后重试。');
+      error.hidden = false;
+    } finally {
+      apply.disabled = cancel.disabled = false;
+    }
+  });
+})();

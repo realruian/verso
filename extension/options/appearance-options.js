@@ -14,17 +14,20 @@
   let current;
   let tabColor;
 
-  for (const [name, color] of presets) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.value = color;
-    button.title = name + ' ' + color;
-    button.setAttribute('aria-label', name);
-    button.style.setProperty('--swatch', color);
-    button.append(VersoIcon('tick', 14));
-    button.addEventListener('click', () => save({ themeColor: color }));
-    colors.append(button);
-  }
+  optionsReady.then(() => {
+    for (const [name, color] of presets) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.value = color;
+      button.title = tr(name) + ' ' + color;
+      button.setAttribute('aria-label', tr(name));
+      button.setAttribute('aria-pressed', String(color === current.themeColor));
+      button.style.setProperty('--swatch', color);
+      button.append(VersoIcon('tick', 14));
+      button.addEventListener('click', () => save({ themeColor: color }));
+      colors.append(button);
+    }
+  });
 
   VersoTheme.subscribe(async (settings, dark) => {
     current = settings;
@@ -65,7 +68,7 @@
     const color = hex.value.trim().replace(/^#/, '').toUpperCase();
     if (!/^[0-9A-F]{6}$/.test(color)) {
       hex.value = current.themeColor;
-      feedback('请输入六位色值，例如 #0285FF', true);
+      feedback(tr('请输入六位色值，例如 #0285FF'), true);
       return;
     }
     hex.value = '#' + color;

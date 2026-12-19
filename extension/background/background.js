@@ -17,11 +17,18 @@ function merged(tabId) {
     : states.some((state) => state.mode === 'error' && state.failed) ? 'error'
     : main.mode;
   const message = mode === main.mode ? main.message : (states.find((state) => state.mode === mode)?.message || main.message);
-  return { ...main, mode, message, total: sum('total'), completed: sum('completed'), failed: sum('failed') };
+  return { ...main, mode, message, backgroundBusy: states.some(state => state.backgroundBusy),
+    total: sum('total'), completed: sum('completed'), failed: sum('failed') };
 }
 
 function forget(tabId) {
   tabFrames.delete(tabId);
+  VersoToolbar.forget(tabId);
+}
+
+function updateToolbar(tabId) {
+  const state = merged(tabId);
+  VersoToolbar.busy(tabId, state.mode === 'translating' || !!state.backgroundBusy, state);
 }
 
 function mainFrameStatus(tabId) {
@@ -78,6 +85,7 @@ async function toggle(tabId) {
 
 function fail(tabId, error) {
   tabFrames.set(tabId, new Map([[0, { ...idle(), mode: 'error', message: error.message }]]));
+  updateToolbar(tabId);
 }
 
 // 工具栏弹窗要显示的本页状态：直接问页面（上报有节流，可能慢一拍）；页面里没有脚本时用记下的状态（如注入失败的原因）
@@ -107,10 +115,26 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId === toggleId) return toggleFromTab(tab);
 });
 
+function menuTitle(language) {
+  OpenTranslate.setLocale(language);
+  return OpenTranslate.locale() === 'en' ? 'Translate this page with Verso' : '用 Verso 翻译此页';
+}
+
+function updateMenu(language) {
+  chrome.contextMenus.update(toggleId, { title: menuTitle(language) }, () => {
+    // A freshly installed extension may still be registering the menu.
+    void chrome.runtime.lastError;
+  });
+}
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.uiLanguage) updateMenu(changes.uiLanguage.newValue);
+});
+chrome.runtime.onStartup.addListener(async () => updateMenu((await chrome.storage.local.get('uiLanguage')).uiLanguage));
 chrome.runtime.onInstalled.addListener(async ({ reason }) => {
+  const { uiLanguage } = await chrome.storage.local.get('uiLanguage');
   chrome.contextMenus.create({
     id: toggleId,
-    title: '用 Verso 翻译此页',
+    title: menuTitle(uiLanguage),
     contexts: ['page', 'frame', 'selection', 'link', 'image', 'video', 'audio'],
     documentUrlPatterns: ['https://*/*', 'http://*/*', 'file:///*']
   });
@@ -133,6 +157,21 @@ async function setSubtitles(tabId, enabled) {
   await chrome.tabs.sendMessage(tabId, { type: 'OT_SUBTITLES', enabled, subtitleEngine: settings.subtitleEngine, target: settings.target });
 }
 
+async function openServices() {
+  const base = chrome.runtime.getURL('options/options.html');
+  const url = base + '#services';
+  const views = await chrome.runtime.getContexts({ contextTypes: ['TAB'] });
+  const existing = views.find(view => view.documentUrl?.split('#')[0] === base && view.tabId >= 0);
+  if (existing) {
+    try {
+      await chrome.tabs.update(existing.tabId, { active: true, url });
+      if (existing.windowId >= 0) await chrome.windows.update(existing.windowId, { focused: true });
+      return;
+    } catch {} // The settings tab may have closed since the lookup.
+  }
+  await chrome.tabs.create({ url });
+}
+
 const actions = {
   OT_SET_SUBTITLES: (message) => setSubtitles(message.tabId, message.enabled),
   OT_START: (message) => startTranslation(message.tabId, message.target),
@@ -152,17 +191,27 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       OpenTranslateProviders.testAI(message.config)
         .then(reply, (error) => reply({ error: error.message }));
       return true;
+    case 'OT_TEST_GOOGLE':
+      OpenTranslateProviders.testGoogle()
+        .then(reply, (error) => reply({ error: error.message }));
+      return true;
+    case 'OT_OPEN_SETTINGS':
+      openServices()
+        .then(() => reply({ ok: true }), () => reply({ ok: false }));
+      return true;
     case 'OT_PROGRESS': {
       const tabId = sender.tab?.id;
       if (tabId == null) return false;
       if (message.state.mode === 'idle') {
         const frames = tabFrames.get(tabId);
         frames?.delete(sender.frameId || 0);
-        if (!frames?.size) forget(tabId);
+        if (!frames?.size) tabFrames.delete(tabId);
+        updateToolbar(tabId);
         return false;
       }
       if (!tabFrames.has(tabId)) tabFrames.set(tabId, new Map());
       tabFrames.get(tabId).set(sender.frameId || 0, message.state);
+      updateToolbar(tabId);
       return false;
     }
     case 'OT_CHANGE_TARGET':

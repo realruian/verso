@@ -1,0 +1,8 @@
+{
+  "description": {
+    "message": "一键翻译网页，支持双语对照、随滚动翻译和自定义术语。可将 YouTube 等播放器的英文字幕译为中文。"
+  },
+  "toggleTranslation": {
+    "message": "翻译当前页面 / 显示原文"
+  }
+}

@@ -8,6 +8,8 @@ const { setImmediate: settle } = require('node:timers/promises');
 const source = fs.readFileSync(require.resolve('../extension/content/content.js'), 'utf8');
 const switchCode = source.match(/const youtubeSwitch = \(\(\) => \{[\s\S]*?\n  \}\)\(\);/)[0];
 const icons = fs.readFileSync(require.resolve('../extension/shared/ui-icons.js'), 'utf8');
+const languages = fs.readFileSync(require.resolve('../extension/shared/languages.js'), 'utf8');
+const pageStrings = source.match(/const ui = OpenTranslate;[\s\S]*?ui\.addMessages\(\{[\s\S]*?\n  \}\);/)[0];
 
 class Element extends EventTarget {
   children = [];
@@ -79,6 +81,8 @@ function setup(settings = {}) {
     }
   });
   vm.runInContext(icons, context);
+  vm.runInContext(languages + '\n' + pageStrings, context);
+  state.localize = value => { context.OpenTranslate.setLocale(value); state.api.render(); };
   const mark = context.VersoIcon.mark;
   context.VersoIcon.mark = (...args) => (state.logo = mark(...args));
   state.api = vm.runInContext(switchCode + '\nyoutubeSwitch', context);
@@ -111,6 +115,22 @@ test('全新安装不启动字幕，主动开启后沿用偏好，清除偏好�
   assert.deepEqual(next.actions, ['google', 'hide']);
   assert.equal(next.controls.children[0].getAttribute('aria-pressed'), 'false');
   next.api.destroy();
+});
+
+test('切换界面语言更新已有 YouTube 按钮，不改变字幕开关和当前播放状态', async () => {
+  const p = setup({ subtitleOn: true });
+  p.rebuild();
+  await settle();
+  const [button] = p.controls.children;
+  p.localize('en');
+  assert.equal(button.getAttribute('aria-label'), 'Verso Chinese captions');
+  assert.equal(button.title, 'Verso · Chinese captions on');
+  p.localize('zh-CN');
+  assert.equal(button.title, 'Verso · 中文字幕已开启');
+  assert.equal(button.getAttribute('aria-pressed'), 'true');
+  assert.deepEqual(p.actions, ['google']);
+  assert.deepEqual(p.writes, []);
+  p.api.destroy();
 });
 
 test('扩展重载后隐藏旧版残留的播放器按钮，失联的脚本不再抢占 CC 位置', async () => {
@@ -271,11 +291,11 @@ test('普通视频站翻译网页不启动字幕，仅在本页主动开启后�
   // 模拟空的嵌入式视频页，经过实际消息入口及模式切换，记录字幕模块发给后台的请求。
   const requests = [];
   let receive;
-  vm.runInNewContext(source, {
+  vm.runInNewContext(languages + '\n' + source, {
     window: {}, top: {}, location: new URL('https://video.example/'),
     document: { title: 'Video', documentElement: {}, querySelector() {} },
     MutationObserver: class { observe() {} takeRecords() { return []; } },
-    IntersectionObserver: class {}, addEventListener() {}, setTimeout() {},
+    IntersectionObserver: class {}, addEventListener() {}, setTimeout() {}, clearTimeout() {},
     VersoAppearance: { normalize: () => ({}) },
     OTVideoTracks: ({ translate }) => ({ start: () => translate(['Hello']), hide() {} }),
     chrome: {

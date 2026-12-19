@@ -50,7 +50,7 @@ test('服务地址仅允许 HTTPS 或本机 HTTP，不接受凭证、查询或�
 
 // 独立调度后台状态、视频探测和字幕偏好，不依赖真实网络或计时器。
 async function popup({
-  url = 'https://example.org/', status = () => ({ mode: 'idle' }), script = [], subtitles = {}
+  url = 'https://example.org/', status = () => ({ mode: 'idle' }), script = [], subtitles = {}, language = 'auto'
 } = {}) {
   const controls = new Map();
   const $ = key => {
@@ -60,13 +60,21 @@ async function popup({
   $('#subtitle-row').hidden = true;
   let receive;
   const p = {
-    $, visible: false, icons: 0, scripts: [], commands: [], storage: {},
+    $, visible: false, icons: 0, scripts: [], commands: [], storage: { uiLanguage: language }, timers: new Set(),
+    expire() {
+      for (const fn of [...p.timers]) {
+        p.timers.delete(fn);
+        fn();
+      }
+    },
     progress(state, id = 7, frameId = 0) {
       receive({ type: 'OT_PROGRESS', state }, { tab: { id }, frameId });
     }
   };
   const chrome = {
-    tabs: { query: async () => [{ id: 7, url }] },
+    tabs: { query: async () => [{ id: 7, url }], reload: async id => { p.reloaded = id; },
+      create: async data => { p.opened = data.url; } },
+    extension: { isAllowedFileSchemeAccess: fn => fn(false) },
     commands: { getAll: async () => [] },
     scripting: { async executeScript(request) { p.scripts.push(request); return script; } },
     storage: { local: {
@@ -74,6 +82,7 @@ async function popup({
       set: async values => Object.assign(p.storage, values)
     } },
     runtime: {
+      id: 'verso',
       getManifest: () => manifest,
       onMessage: { addListener(fn) { receive = fn; } },
       async sendMessage(message) {
@@ -84,11 +93,13 @@ async function popup({
     }
   };
   const context = vm.createContext({
-    chrome, URL, window: { close() { p.closed = true; } }, Option: class {}, requestAnimationFrame: fn => fn(),
+    chrome, URL, setTimeout(fn) { p.timers.add(fn); return fn; }, clearTimeout(fn) { p.timers.delete(fn); },
+    window: { close() { p.closed = true; } }, Option: class {}, requestAnimationFrame: fn => fn(),
     updateServiceIcons() { p.icons++; },
     document: { querySelector: $, documentElement: { classList: { remove() { p.visible = true; } } } }
   });
   for (const file of ['shared/languages.js', 'popup/popup.js']) {
+    if (file === 'popup/popup.js') context.OpenTranslate.localize = () => {};
     vm.runInContext(fs.readFileSync(require.resolve('../extension/' + file), 'utf8'), context, { filename: file });
   }
   await settle();
@@ -198,4 +209,70 @@ test('YouTube 读取本地字幕设置时收到的更新，优先于旧偏好', 
   assert.equal(p.visible, true);
   assert.equal(p.$('#captions').checked, false);
   assert.equal(p.scripts.length, 0);
+});
+
+test('受限页面只展示原因，文件页面允许跳转到当前扩展的访问设置', async () => {
+  for (const [url, pattern] of [['chrome://settings/', /浏览器内部/], ['https://chromewebstore.google.com/detail/a', /商店/],
+    ['https://example.org/doc.PDF?q=1', /PDF/], ['file:///tmp/page.html', /文件网址/]]) {
+    const p = await popup({ url });
+    for (const id of ['#primary', '#page-options', '#languages', '#subtitle-row']) assert.equal(p.$(id).hidden, true);
+    assert.match(p.$('#status').textContent, pattern);
+    assert.equal(p.scripts.length, url.includes('.PDF') ? 1 : 0);
+    if (url.startsWith('file:')) {
+      p.$('#resolve').dispatchEvent(new Event('click'));
+      await settle();
+      assert.equal(p.opened, 'chrome://extensions/?id=verso');
+    }
+  }
+});
+
+test('分辨视频、纯媒体和普通网页，预览列表不自动展示字幕控制', async () => {
+  for (const [url, result, page, video] of [
+    ['https://www.youtube.com/', '', true, false], ['https://m.youtube.com/shorts/clip', '', true, true],
+    ['https://x.com/', '', true, false], ['https://x.com/a', 'video', true, true],
+    ['https://example.org/file', 'video-only', false, true], ['https://example.org/photo', 'media', false, false],
+    ['https://example.org/path?link=file.pdf', '', true, false], ['https://example.org/embedded', 'pdf', false, false],
+    ['https://example.org/blob/main/paper.pdf', '', true, false]
+  ]) {
+    const p = await popup({ url, script: [{ frameId: 0, result }] });
+    assert.equal(p.$('#primary').hidden, !page, url);
+    assert.equal(p.$('#subtitle-row').hidden, !video, url);
+  }
+});
+
+test('成功提示自动消失，不在滚动和再次打开时重播，重试或服务降级提示不受旧定时器影响', async () => {
+  const state = { mode: 'translated', message: '整页翻译完成' };
+  const p = await popup({ status: () => state });
+  assert.equal(p.$('#feedback').hidden, true);
+  p.progress({ mode: 'translating' });
+  p.progress(state);
+  assert.equal(p.$('#status').textContent, '翻译完成');
+  p.expire();
+  p.progress({ ...state, backgroundBusy: true });
+  assert.equal(p.$('#feedback').hidden, true);
+  p.progress({ mode: 'translating' });
+  p.progress(state);
+  p.progress({ mode: 'error', error: 'AI 翻译请求过于频繁' });
+  p.expire();
+  assert.match(p.$('#status').textContent, /频繁/);
+  p.progress({ ...state, notice: '请先填写 API Key，已临时改用 Google 翻译' });
+  p.expire();
+  assert.match(p.$('#status').textContent, /Google/);
+  assert.equal(p.$('#resolve').textContent, '检查翻译服务');
+});
+
+test('英文模式下失败可打开服务或刷新对应页面，不展示未知响应内容', async () => {
+  const p = await popup({ language: 'en' });
+  assert.equal(p.$('#action').textContent, 'Translate page');
+  p.progress({ mode: 'error', failed: 2, error: '401 secret' });
+  assert.match(p.$('#status').textContent, /401/);
+  assert.doesNotMatch(p.$('#status').textContent, /secret/);
+  assert.equal(p.$('#resolve').textContent, 'Check services');
+  p.$('#resolve').dispatchEvent(new Event('click'));
+  await settle();
+  assert.equal(p.commands[0].type, 'OT_OPEN_SETTINGS');
+  p.progress({ mode: 'error', error: 'Extension context invalidated' });
+  p.$('#resolve').dispatchEvent(new Event('click'));
+  await settle();
+  assert.equal(p.reloaded, 7);
 });

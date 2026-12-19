@@ -8,10 +8,21 @@ const baseField = $('#ai-base');
 const testButton = $('#test');
 const saveButton = $('#save-connection');
 const googleFallback = $('#google-fallback');
+const uiLanguage = $('#ui-language');
+const tr = (key, params) => OpenTranslate.t(key, params);
+const drafts = new Set();
+let reloading = false;
+let languagePending = false;
+function reloadOptions() {
+  if (reloading) return;
+  reloading = true;
+  location.reload();
+}
+function applyPendingLanguage() {
+  if (languagePending && !drafts.size && !dialog.open && !$('#confirm-config').open) reloadOptions();
+}
 
-OpenTranslate.fillSelect($('#target'));
 for (const { id, label } of OpenTranslate.models) model.append(new Option(label, id));
-model.append(new Option('自定义模型', CUSTOM));
 
 let savedTimer;
 function feedback(text, error = false) {
@@ -29,10 +40,10 @@ function feedback(text, error = false) {
 async function save(values) {
   try {
     await chrome.storage.local.set(values);
-    feedback('已保存');
+    feedback(tr('已保存'));
     return true;
   } catch {
-    feedback('保存失败，请重试', true);
+    feedback(tr('保存失败，请重试'), true);
     return false;
   }
 }
@@ -43,6 +54,14 @@ for (const [key, selector] of Object.entries(preferences)) {
   $(selector).addEventListener('change', event => save({ [key]: event.target.value }));
 }
 $('#lazy').addEventListener('change', event => save({ scope: event.target.checked ? 'lazy' : 'full' }));
+uiLanguage.addEventListener('change', async () => {
+  uiLanguage.disabled = true;
+  if (await save({ uiLanguage: uiLanguage.value })) reloadOptions();
+  else {
+    uiLanguage.value = uiLanguage.dataset.saved;
+    uiLanguage.disabled = false;
+  }
+});
 googleFallback.addEventListener('change', async () => {
   const enabled = googleFallback.checked;
   googleFallback.disabled = true;
@@ -50,16 +69,34 @@ googleFallback.addEventListener('change', async () => {
   googleFallback.disabled = false;
 });
 
-// 弹窗和页内语言菜单也会修改阅读偏好。只同步即选即存的字段，保留正在编辑的草稿。
-const preferenceKeys = [...Object.keys(preferences), 'scope', 'googleFallback'];
-let changedDuringLoad = new Set();
+// 同步其他标签页的修改，保留正在编辑的草稿。连接摘要只需要知道是否有密钥。
+const preferenceKeys = [...Object.keys(preferences), 'scope', 'googleFallback', 'glossary', 'aiModel', 'uiLanguage', 'aiBase', 'aiKey'];
+let changedDuringLoad = new Map();
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') return;
   let servicesChanged = false;
   for (const key of preferenceKeys) {
     if (!(key in changes)) continue;
-    changedDuringLoad?.add(key);
     const value = changes[key].newValue ?? OpenTranslate.defaults[key];
+    changedDuringLoad?.set(key, value);
+    if (key === 'aiBase' || key === 'aiKey' || drafts.has(key)) continue;
+    if (key === 'uiLanguage') {
+      if (uiLanguage.dataset.saved !== value && !uiLanguage.disabled) languagePending = true;
+      uiLanguage.value = uiLanguage.dataset.saved = value;
+      continue;
+    }
+    if (key === 'glossary') {
+      $('#glossary').value = value;
+      continue;
+    }
+    if (key === 'aiModel') {
+      if (selectedModel() !== value) {
+        renderModel(value);
+        servicesChanged = true;
+        if (dialog.open && !savingConnection) resetResult();
+      }
+      continue;
+    }
     if (key === 'googleFallback') {
       googleFallback.checked = value === true;
       continue;
@@ -73,44 +110,63 @@ chrome.storage.onChanged.addListener((changes, area) => {
     select.value = value;
     if (key === 'engine' || key === 'subtitleEngine') servicesChanged = true;
   }
+  if (changes.aiBase || changes.aiKey) syncConnection(changes);
   if (servicesChanged) updateServiceIcons();
+  applyPendingLanguage();
 });
 
 function selectedModel() {
   return model.value === CUSTOM ? custom.value.trim() : model.value;
 }
-function saveModel() {
+function validModelId(id) {
+  return typeof id === 'string' && id.length > 0 && id.length <= 512 && id === id.trim() &&
+    id !== CUSTOM && !/[\x00-\x1f\x7f]/.test(id);
+}
+async function saveModel() {
   const id = selectedModel();
-  if (id) save({ aiModel: id });
-  else feedback('请填写模型 ID', true);
+  if (!validModelId(id)) return feedback(tr('请填写有效的模型 ID'), true);
+  if (await save({ aiModel: id }) && selectedModel() === id) {
+    drafts.delete('aiModel');
+    applyPendingLanguage();
+  }
 }
 model.addEventListener('change', () => {
+  drafts.add('aiModel');
   $('#custom-row').hidden = model.value !== CUSTOM;
   if (model.value === CUSTOM && !custom.value.trim()) custom.focus();
   else saveModel();
 });
+custom.addEventListener('input', () => drafts.add('aiModel'));
 custom.addEventListener('change', saveModel);
 
 let glossaryTimer;
-function saveGlossary() {
+async function saveGlossary() {
   clearTimeout(glossaryTimer);
   glossaryTimer = null;
-  save({ glossary: $('#glossary').value });
+  const glossary = $('#glossary').value;
+  if (!await save({ glossary })) return false;
+  if ($('#glossary').value === glossary) {
+    drafts.delete('glossary');
+    applyPendingLanguage();
+  }
+  return true;
 }
 $('#glossary').addEventListener('input', () => {
+  drafts.add('glossary');
   clearTimeout(glossaryTimer);
   glossaryTimer = setTimeout(saveGlossary, 600);
 });
 $('#glossary').addEventListener('change', () => { if (glossaryTimer) saveGlossary(); });
 
 function renderConnection({ aiKey, aiBase }) {
-  $('#connection-state').textContent = aiKey?.trim() ? '已配置' : '请在「管理连接」中填写 API Key';
+  if (aiKey !== undefined) $('#connection-state').textContent = tr(aiKey?.trim() ? '已配置' : '请在「管理连接」中填写 API Key');
+  if (aiBase === undefined) return;
   let name;
   try {
     const url = new URL(aiBase);
     name = url.host === 'aihubmix.com' ? 'aihubmix' : url.host;
   } catch {}
-  $('#provider-name').textContent = name || '自定义服务';
+  $('#provider-name').textContent = name || tr('自定义服务');
 }
 
 function setResult(text, kind = '') {
@@ -122,38 +178,63 @@ function reveal(visible) {
   const button = $('#reveal');
   keyField.type = visible ? 'text' : 'password';
   button.setAttribute('aria-pressed', String(visible));
-  button.setAttribute('aria-label', visible ? '隐藏 API Key' : '显示 API Key');
-  button.title = visible ? '隐藏 API Key' : '显示 API Key';
+  button.title = tr(visible ? '隐藏 API Key' : '显示 API Key');
+  button.setAttribute('aria-label', button.title);
 }
 
 async function ensureAccess(url) {
   if (url.protocol === 'https:' && /(^|\.)aihubmix\.com$/.test(url.hostname)) return;
   const origins = [`${url.origin}/*`];
   if (await chrome.permissions.contains({ origins })) return;
-  if (!(await chrome.permissions.request({ origins }))) throw new Error('未获得访问权限，请允许访问该站点后重试。');
+  if (!(await chrome.permissions.request({ origins }))) throw new Error(tr('未获得访问权限，请允许访问该站点后重试。'));
+}
+
+async function measureConnection(config) {
+  const message = config ? { type: 'OT_TEST_AI', config } : { type: 'OT_TEST_GOOGLE' };
+  const response = await chrome.runtime.sendMessage(message).catch(() => null);
+  if (response?.error) throw new Error(OpenTranslate.problem(response.error).message);
+  if (!Number.isFinite(response?.ms) || response.ms < 0) throw new Error(tr('未收到测试结果，请重试。'));
+  return Math.round(response.ms);
 }
 
 // 切换协议、主机或端口时不把原服务的凭据带过去。输入路径变化时保留同站点的密钥。
 let original = null;
 let revision = 0;
+let savingConnection;
+let connectionRevision = 0;
+function syncConnection(changes) {
+  connectionRevision++;
+  const values = {};
+  for (const key of ['aiBase', 'aiKey']) {
+    if (changes[key]) values[key] = changes[key].newValue ?? OpenTranslate.defaults[key];
+  }
+  renderConnection(values);
+  if (!dialog.open || !original || (savingConnection &&
+      Object.keys(values).every(key => savingConnection[key] === values[key]))) return;
+  // A new endpoint must never inherit a stale key or a pending permission grant.
+  if (keyField.value.trim() === original.key) keyField.value = '';
+  original = { stale: true };
+  reveal(false);
+  resetResult();
+}
 function resetResult() {
   revision += 1;
-  testButton.disabled = false;
-  saveButton.disabled = false;
-  setResult('');
+  testButton.disabled = saveButton.disabled = !!original?.stale;
+  if (original?.stale) setResult(tr('其他标签页已更改连接。请取消并重新打开「管理连接」。'), 'error');
+  else setResult('');
 }
 
 function clearOldKey(url) {
   if (!url || !original?.key || original.origin === url.origin || keyField.value.trim() !== original.key) return false;
   keyField.value = '';
   reveal(false);
-  setResult('服务地址已更改，请填写新服务的 API Key。');
+  setResult(tr('服务地址已更改，请填写新服务的 API Key。'));
   return true;
 }
 
 function clearDialog() {
-  resetResult();
   original = null;
+  resetResult();
   keyField.value = '';
   baseField.value = '';
   reveal(false);
@@ -168,7 +249,9 @@ $('#manage').addEventListener('click', async () => {
   const manage = $('#manage');
   manage.disabled = true;
   try {
+    const before = connectionRevision;
     const { aiBase, aiKey } = await OpenTranslate.settings();
+    if (connectionRevision !== before) throw new Error();
     clearDialog();
     manage.disabled = false;
     dialog.showModal();
@@ -176,7 +259,7 @@ $('#manage').addEventListener('click', async () => {
     baseField.value = aiBase;
     keyField.value = aiKey;
   } catch {
-    feedback('未能打开连接设置，请重试', true);
+    feedback(tr('未能打开连接设置，请重试'), true);
   } finally {
     manage.disabled = false;
   }
@@ -186,7 +269,10 @@ dialog.addEventListener('cancel', event => {
   event.preventDefault();
   closeDialog();
 });
-dialog.addEventListener('close', () => { if (!dialog.open) clearDialog(); });
+dialog.addEventListener('close', () => {
+  if (!dialog.open) clearDialog();
+  applyPendingLanguage();
+});
 $('#reveal').addEventListener('click', () => reveal(keyField.type === 'password'));
 keyField.addEventListener('input', resetResult);
 baseField.addEventListener('input', () => {
@@ -195,39 +281,37 @@ baseField.addEventListener('input', () => {
 });
 
 async function applyConnection(testOnly) {
-  if (!dialog.open || !original) return;
+  if (!dialog.open || !original || original.stale) return;
   const url = OpenTranslate.serviceURL(baseField.value);
-  if (!url) return setResult('请填写不含账号、密码、查询参数或片段的 HTTPS 地址。本机服务可用 HTTP。', 'error');
+  if (!url) return setResult(tr('请填写不含账号、密码、查询参数或片段的 HTTPS 地址。本机服务可用 HTTP。'), 'error');
   if (clearOldKey(url)) return;
   const config = { aiBase: url.href.replace(/\/+$/, ''), aiKey: keyField.value.trim() };
-  if (testOnly && !config.aiKey) return setResult('请先填写 API Key。', 'error');
-  if (testOnly && !selectedModel()) return setResult('请先在设置页填写模型 ID。', 'error');
+  if (testOnly && !config.aiKey) return setResult(tr('请先填写 API Key。'), 'error');
+  if (testOnly && !validModelId(selectedModel())) return setResult(tr('请先在设置页填写模型 ID。'), 'error');
   const run = ++revision;
   testButton.disabled = true;
   saveButton.disabled = true;
-  setResult(testOnly ? '正在连接…' : '正在保存…', 'busy');
+  setResult(tr(testOnly ? '正在连接…' : '正在保存…'), 'busy');
   try {
     await ensureAccess(url);
     if (run !== revision || !dialog.open) return;
     if (!testOnly) {
       // 地址和密钥一起写入。留空保存时清除旧密钥。
-      await chrome.storage.local.set(config);
+      savingConnection = config;
+      try { await chrome.storage.local.set(config); }
+      finally { if (savingConnection === config) savingConnection = null; }
       if (run !== revision) return;
       renderConnection(config);
       closeDialog();
-      feedback('已保存');
+      feedback(tr('已保存'));
       return;
     }
-    const response = await chrome.runtime.sendMessage({
-      type: 'OT_TEST_AI', config: { ...config, aiModel: selectedModel() }
-    });
+    const ms = await measureConnection({ ...config, aiModel: selectedModel() });
     if (run !== revision) return;
-    if (response?.error) throw new Error(response.error);
-    if (!Number.isFinite(response?.ms)) throw new Error('未收到测试结果，请重试。');
-    setResult(`已连接，用时 ${(response.ms / 1000).toFixed(1)} 秒`, 'ok');
+    setResult(tr('已连接，用时 {ms} 毫秒', { ms }), 'ok');
   } catch (error) {
     if (run === revision) {
-      const message = error.message || '操作失败，请重试。';
+      const message = error.message || tr('操作失败，请重试。');
       setResult(config.aiKey ? message.replaceAll(config.aiKey, '••••') : message, 'error');
     }
   } finally {
@@ -246,7 +330,7 @@ async function renderShortcut() {
   const container = $('#shortcut');
   container.replaceChildren();
   if (!shortcut) {
-    container.textContent = '未设置';
+    container.textContent = tr('未设置');
     return;
   }
   const parts = shortcut.includes('+') ? shortcut.split('+') : shortcut.match(/[⌘⌥⇧⌃]|[^⌘⌥⇧⌃\s]+/gu);
@@ -265,22 +349,30 @@ document.addEventListener('visibilitychange', () => {
   } else renderShortcut();
 });
 
+function renderModel(id) {
+  const known = OpenTranslate.models.some(item => item.id === id);
+  model.value = known ? id : CUSTOM;
+  $('#custom-row').hidden = known;
+  custom.value = known ? '' : id;
+}
+
 async function load() {
-  const settings = await OpenTranslate.settings();
+  const [settings] = await Promise.all([OpenTranslate.settings(), OpenTranslate.ready]);
+  OpenTranslate.fillSelect($('#target'));
+  model.append(new Option(tr('自定义模型'), CUSTOM));
+  Object.assign(settings, Object.fromEntries(changedDuringLoad));
+  uiLanguage.value = uiLanguage.dataset.saved = settings.uiLanguage;
   // 初次读取期间已收到新值的字段不再使用旧快照。
   for (const [key, selector] of Object.entries(preferences)) {
-    if (!changedDuringLoad.has(key)) $(selector).value = settings[key];
+    $(selector).value = settings[key];
   }
   if (!changedDuringLoad.has('scope')) $('#lazy').checked = settings.scope !== 'full';
   if (!changedDuringLoad.has('googleFallback')) googleFallback.checked = settings.googleFallback === true;
   changedDuringLoad = null;
-  $('#glossary').value = settings.glossary;
-  const known = OpenTranslate.models.some(item => item.id === settings.aiModel);
-  model.value = known ? settings.aiModel : CUSTOM;
-  $('#custom-row').hidden = known;
-  if (!known) custom.value = settings.aiModel;
+  if (!drafts.has('glossary')) $('#glossary').value = settings.glossary;
+  if (!drafts.has('aiModel')) renderModel(settings.aiModel);
   renderConnection(settings);
   updateServiceIcons();
   renderShortcut();
 }
-load().catch(() => feedback('未能读取设置，请刷新后重试', true));
+const optionsReady = load().catch(() => feedback(tr('未能读取设置，请刷新后重试'), true));

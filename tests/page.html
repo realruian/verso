@@ -1,7 +1,7 @@
 <!doctype html>
 <meta charset="utf-8">
 <title></title>
-<!-- 在浏览器中单独打开，另测 ?bench、?lazy、?late、?empty、?fields、?retry、?reading、?viewport、?services。翻译接口仅用本地替身。 -->
+<!-- 在浏览器中单独打开，另测 ?bench、?lazy、?late、?empty、?fields、?retry、?reading、?viewport、?services、?toast。翻译接口仅用本地替身。 -->
 <pre id="log" data-opentranslate-ignore></pre>
 <main id="fixture"></main>
 <script>
@@ -110,9 +110,14 @@
     start('zh-CN', 'replace', 'lazy');
     await until(() => first.textContent.includes('译') && statusOfPage().mode === 'translated');
     check('按需翻译不预先请求远处段落', !JSON.stringify(calls).includes('Bottom'));
+    hold = 'zh-CN';
     last.scrollIntoView();
+    await until(() => release.length);
+    check('滚动补译只标记工具栏忙碌，不重复进入整页翻译状态', statusOfPage().backgroundBusy && statusOfPage().mode === 'translated');
+    hold = '';
+    release.forEach(resolve => resolve());
     await until(() => last.textContent.includes('译'));
-    check('滚动后补译且不重复请求首屏', calls.length === 2);
+    check('滚动后恢复空闲且不重复请求首屏', !statusOfPage().backgroundBusy && calls.length === 2);
     mode('original');
     check('两屏内容均能还原', first.textContent === 'Top section here' && last.textContent === 'Bottom section here');
   }
@@ -307,6 +312,56 @@
     await until(() => bottom.textContent === answer);
     check('恢复译文会使用新服务', calls.length === 5);
   }
+  async function toast() {
+    fixture.innerHTML = '<p>First paragraph.</p><p>Second paragraph.</p>';
+    const attach = Element.prototype.attachShadow;
+    const send = chrome.runtime.sendMessage;
+    const language = value => listeners.forEach(fn => fn({ uiLanguage: { newValue: value } }, 'local'));
+    const progress = [];
+    let root, opened = 0, error = 'AI 服务拒绝访问（401），请检查密钥';
+    Element.prototype.attachShadow = function (options) {
+      const result = attach.call(this, options);
+      if (this.localName === 'ot-toast') root = result;
+      return result;
+    };
+    chrome.runtime.sendMessage = async request => {
+      if (request.type === 'OT_PROGRESS') progress.push(request.state);
+      if (request.type === 'OT_OPEN_SETTINGS') { opened++; return { ok: true }; }
+      if (request.type === 'OT_TRANSLATE_TEXTS' && error) return { error };
+      return send(request);
+    };
+    try {
+      language('en');
+      start();
+      await until(() => root?.querySelector('.on.error'));
+      const bar = root.querySelector('.bar'), label = root.querySelector('.status'), fix = root.querySelector('.fix');
+      check('首批启动立即上报并带上系统动效偏好', progress[0]?.mode === 'translating'
+        && progress[0]?.reducedMotion === matchMedia('(prefers-reduced-motion: reduce)').matches);
+      check('错误原因和修复入口使用英文', bar.lang === 'en' && /401/.test(label.textContent)
+        && !/\p{Script=Han}/u.test(label.textContent) && !fix.hidden && fix.textContent === 'Check services');
+      fix.click();
+      await until(() => opened === 1);
+      language('zh-CN');
+      check('切换界面语言立即更新现有提示，不重译网页', bar.lang === 'zh-CN' && /密钥/.test(label.textContent)
+        && fix.textContent === '检查翻译服务' && statusOfPage().mode === 'error');
+      error = 'Google 翻译连接失败，请检查网络或代理';
+      start();
+      await until(() => bar.classList.contains('error') && fix.textContent === '重试');
+      check('网络错误保留重试操作', /网络/.test(label.textContent) && !fix.hidden);
+      hold = 'zh-CN';
+      error = '';
+      fix.click();
+      await until(() => release.length && bar.classList.contains('busy'));
+      check('原地重试恢复进度且不残留操作按钮', !bar.inert && fix.hidden && statusOfPage().mode === 'translating');
+      hold = '';
+      release.forEach(resolve => resolve());
+      await until(() => statusOfPage().mode === 'translated' && !bar.classList.contains('on'));
+      check('翻译完成后提示自动消失，页面保留译文', bar.inert && fixture.textContent.includes('译'));
+    } finally {
+      Element.prototype.attachShadow = attach;
+      chrome.runtime.sendMessage = send;
+    }
+  }
   async function benchmark() {
     const count = 2400;
     fixture.innerHTML = Array.from({ length: count }, (_, i) => '<p>Testing a paragraph for scrolling ' + i + '</p>').join('');
@@ -331,7 +386,7 @@
   }
   (async () => {
     try {
-      const scenario = { bench: benchmark, lazy, late, empty, fields, retry, reading, viewport, services }[location.search.slice(1)] || regression;
+      const scenario = { bench: benchmark, lazy, late, empty, fields, retry, reading, viewport, services, toast }[location.search.slice(1)] || regression;
       const metrics = await scenario();
       window.report = { results, metrics };
     } catch (error) {

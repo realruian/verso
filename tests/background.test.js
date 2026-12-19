@@ -16,16 +16,22 @@ function event() {
   };
 }
 
-function extension() {
+function extension(browserLanguage = 'zh-CN') {
   const calls = [], settings = { subtitleEngine: 'google', target: 'zh-CN' };
   const installed = event(), clicked = event(), command = event();
-  const menus = [], injected = [], statuses = new Map();
+  const startup = event(), changed = event(), updated = event(), removed = event();
+  const menus = [], menuUpdates = [], injected = [], statuses = new Map();
+  const toolbar = new Map(), providers = {};
   let receive;
-  const stub = { addListener() {} };
   const chrome = {
-    storage: { local: { get: async () => settings, set: async values => Object.assign(settings, values) } },
+    i18n: { getUILanguage: () => browserLanguage },
+    storage: {
+      local: { get: async () => settings, set: async values => Object.assign(settings, values) },
+      onChanged: changed
+    },
     tabs: {
-      get: async () => ({ url: 'https://x.com/' }), onUpdated: stub, onRemoved: stub,
+      get: async () => ({ url: 'https://x.com/' }), onUpdated: updated, onRemoved: removed,
+      async create({ url }) { calls.push(url); },
       query: async () => [{ id: 99 }], // 模拟焦点已转到别的标签页。
       async sendMessage(id, message, options) {
         calls.push({ id, message, options });
@@ -34,17 +40,32 @@ function extension() {
     },
     contextMenus: {
       onClicked: clicked,
-      create(item) { menus.push(item); return item.id; }
+      create(item) { menus.push(item); return item.id; },
+      update(id, { title }, done) { menuUpdates.push([id, title]); done?.(); }
     },
     commands: { onCommand: command },
     scripting: { async executeScript({ target, files }) { injected.push(target.tabId); calls.push([...files]); } },
-    runtime: { getManifest: () => manifest, onInstalled: installed, openOptionsPage() {}, onMessage: { addListener(fn) { receive = fn; } } }
+    runtime: {
+      getContexts: async () => [],
+      getManifest: () => manifest, getURL: path => 'chrome-extension://verso/' + path,
+      onStartup: startup, onInstalled: installed, openOptionsPage() {},
+      onMessage: { addListener(fn) { receive = fn; } }
+    }
   };
-  const context = { chrome, importScripts() {} };
+  const context = {
+    chrome, importScripts() {}, OpenTranslateProviders: providers,
+    VersoToolbar: {
+      busy(id, active, state) { toolbar.set(id, { active, ...state }); },
+      forget(id) { toolbar.delete(id); }
+    }
+  };
   vm.createContext(context);
   for (const file of ['shared/languages.js', 'background/background.js']) vm.runInContext(fs.readFileSync(require.resolve('../extension/' + file), 'utf8'), context);
-  const send = (request, frameId = 0) => new Promise(resolve => receive(request, { tab: { id: 17 }, frameId }, resolve));
-  return { send, calls, settings, installed, clicked, command, menus, statuses, injected };
+  const send = (request, frameId = 0, id = 17) => new Promise(resolve => {
+    if (!receive(request, { tab: { id }, frameId }, resolve)) resolve();
+  });
+  return { send, calls, settings, installed, clicked, command, menus, statuses, injected,
+    startup, changed, updated, removed, menuUpdates, toolbar, providers, runtime: chrome.runtime, tabs: chrome.tabs };
 }
 
 test('按需注入与 YouTube 预加载的文件一致，单开字幕不触发网页翻译', async () => {
@@ -107,6 +128,22 @@ test('首次安装和升级时注册单个 Verso 翻译菜单，覆盖页面、�
   }
 });
 
+test('右键菜单随插件界面语言切换，自动模式跟随浏览器，不受目标语言或会话存储影响', async () => {
+  const { settings, installed, startup, changed, menus, menuUpdates } = extension('en-US');
+  const zh = '用 Verso 翻译此页', en = 'Translate this page with Verso';
+  settings.uiLanguage = 'auto';
+  await installed.fire({ reason: 'install' });
+  assert.equal(menus[0].title, en);
+  await changed.fire({ target: { newValue: 'zh-CN' } }, 'local');
+  await changed.fire({ uiLanguage: { newValue: 'zh-CN' } }, 'session');
+  assert.equal(menuUpdates.length, 0);
+  for (const newValue of ['zh-CN', 'en', 'auto']) await changed.fire({ uiLanguage: { newValue } }, 'local');
+  settings.uiLanguage = 'zh-CN';
+  await startup.fire();
+  assert.deepEqual(menuUpdates, [[toggle, zh], [toggle, en], [toggle, en], [toggle, zh]]);
+  assert.equal(menus.length, 1);
+});
+
 test('右键菜单与快捷键都只操作发起的标签页，翻译后可在原文和译文之间切换', async () => {
   for (const entry of ['menu', 'command']) {
     const { clicked, command, statuses, calls, injected } = extension();
@@ -142,20 +179,89 @@ test('其它菜单或缺少有效标签页的右键事件不会误翻译当前�
 });
 
 test('子框架退出后清理旧进度，不把已移除的段落计入弹窗', async () => {
-  const { send } = extension();
+  const { send, toolbar } = extension();
   send({ type: 'OT_PROGRESS', state: { mode: 'translated', total: 2, completed: 2 } });
   send({ type: 'OT_PROGRESS', state: { mode: 'translating', total: 3 } }, 7);
   const query = () => send({ type: 'OT_GET_STATE', tabId: 17 });
   assert.equal((await query()).total, 5);
+  assert.equal(toolbar.get(17).active, true);
   send({ type: 'OT_PROGRESS', state: { mode: 'idle', total: 3 } }, 7);
   const main = await query();
   assert.equal(main.total, 2);
   assert.equal(main.mode, 'translated');
+  assert.equal(toolbar.get(17).active, false);
+});
+
+test('工具栏合并同一页各框架的实际进度，不同标签分别恢复，导航和关闭时清理', async () => {
+  const { send, toolbar, updated, removed } = extension();
+  const report = (id, frame, state) => send({ type: 'OT_PROGRESS', state }, frame, id);
+  await report(17, 0, { mode: 'translating', total: 4, completed: 1, reducedMotion: true });
+  await report(17, 8, { mode: 'translating', total: 3, completed: 2 });
+  await report(42, 0, { mode: 'translating', total: 8, completed: 3 });
+  const { active, total, completed, reducedMotion } = toolbar.get(17);
+  assert.deepEqual([active, total, completed, reducedMotion], [true, 7, 3, true]);
+  await report(17, 0, { mode: 'translated', total: 4, completed: 4 });
+  assert.equal(toolbar.get(17).active, true);
+  await report(17, 8, { mode: 'error', total: 3, completed: 2, failed: 1 });
+  assert.equal(toolbar.get(17).active, false);
+  assert.equal(toolbar.get(17).failed, 1);
+  assert.equal(toolbar.get(42).active, true);
+  await report(42, 0, { mode: 'original' });
+  assert.equal(toolbar.get(42).active, false);
+  await report(42, 0, { mode: 'translated', backgroundBusy: true });
+  assert.equal(toolbar.get(42).active, true);
+  await report(42, 0, { mode: 'translated', backgroundBusy: false });
+  assert.equal(toolbar.get(42).active, false);
+  await report(42, 0, { mode: 'translating' });
+  await updated.fire(42, { status: 'complete' });
+  assert.equal(toolbar.get(42).active, true);
+  await updated.fire(42, { status: 'loading' });
+  assert.equal(toolbar.has(42), false);
+  assert.equal((await send({ type: 'OT_GET_STATE', tabId: 42 })).mode, 'idle');
+  await removed.fire(17);
+  assert.equal(toolbar.size, 0);
+});
+
+test('翻译失败入口只打开扩展自身的翻译服务设置，创建失败也有回执', async () => {
+  const { send, calls, tabs } = extension();
+  const request = { type: 'OT_OPEN_SETTINGS', url: 'https://example.org/' };
+  assert.equal((await send(request)).ok, true);
+  assert.deepEqual(calls, ['chrome-extension://verso/options/options.html#services']);
+  tabs.create = async () => { throw new Error('unavailable'); };
+  assert.equal((await send(request)).ok, false);
+});
+
+test('测速分别调用所选 AI 模型和 Google，Google 不接收 AI 配置，失败返回原因', async () => {
+  const { send, providers, settings } = extension();
+  settings.aiModel = 'current';
+  const config = { aiBase: 'https://example.org/v1', aiKey: 'sample', aiModel: 'custom' };
+  const tests = [];
+  providers.testAI = async (...args) => { tests.push(['ai', ...args]); return { ms: 253 }; };
+  providers.testGoogle = async (...args) => { tests.push(['google', ...args]); return { ms: 106 }; };
+  assert.equal((await send({ type: 'OT_TEST_AI', config })).ms, 253);
+  assert.equal((await send({ type: 'OT_TEST_GOOGLE', config })).ms, 106);
+  assert.deepEqual(tests, [['ai', config], ['google']]);
+  assert.equal(settings.aiModel, 'current');
+  providers.testGoogle = providers.testAI = async () => { throw new Error('网络超时'); };
+  for (const type of ['OT_TEST_GOOGLE', 'OT_TEST_AI']) assert.equal((await send({ type, config })).error, '网络超时');
 });
 
 test('浏览器未提供 openPopup 时，失败提示仍可从工具栏读取', async () => {
-  const { clicked, send, settings } = extension();
+  const { clicked, send, settings, toolbar } = extension();
+  await send({ type: 'OT_PROGRESS', state: { mode: 'translating', total: 3 } });
   Object.defineProperty(settings, 'target', { get() { throw new Error('unavailable'); } });
   await clicked.fire({ menuItemId: toggle }, { id: 17 });
   assert.equal((await send({ type: 'OT_GET_STATE', tabId: 17 })).message, 'unavailable');
+  assert.equal(toolbar.get(17).active, false);
+});
+
+test('翻译失败复用已经打开的设置，不导航到其他扩展或普通网页', async () => {
+  const { send, calls, tabs, runtime } = extension();
+  runtime.getContexts = async () => [
+    { documentUrl: 'chrome-extension://other/options/options.html', tabId: 20 },
+    { documentUrl: runtime.getURL('options/options.html#general'), tabId: 24 }
+  ];
+  tabs.update = async (id, values) => { calls.push([id, values.active, values.url]); };
+  assert.equal((await send({ type: 'OT_OPEN_SETTINGS' })).ok, true);
+  assert.deepEqual(calls, [[24, true, 'chrome-extension://verso/options/options.html#services']]);
 });

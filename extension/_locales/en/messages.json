@@ -1,0 +1,8 @@
+{
+  "description": {
+    "message": "Translate pages as you scroll, read bilingual text, use a custom glossary and get Chinese captions on YouTube."
+  },
+  "toggleTranslation": {
+    "message": "Translate this page / Show original"
+  }
+}

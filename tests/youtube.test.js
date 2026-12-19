@@ -16,7 +16,7 @@ function setup(path = '/watch?v=one') {
   let now = 10000, tick, remember, line;
   const calls = [], downloads = [], notices = [];
   const state = {
-    lang: 'zh-CN', text: '', rollup: false, clicks: 0, disabled: true, pressed: 'false',
+    lang: 'zh-CN', text: '', rollup: false, clicks: 0, disabled: true, pressed: 'false', recovered: 0,
     video: { currentTime: 0, paused: false, playbackRate: 1 }, events: [cue(0, 'Hello world.')],
     fetch: async () => response(state.events),
     send: async ({ texts }) => ({ translations: texts.map(() => '你好。') }),
@@ -50,10 +50,11 @@ function setup(path = '/watch?v=one') {
   };
   const window = {};
   state.api = vm.runInNewContext(moduleCode + '\nsubtitles', {
-    location, window, top: window, document, URL, URLSearchParams, AbortController,
+    location, window, top: window, document, URL, URLSearchParams, AbortController, reducedMotion: null,
     setTimeout, clearTimeout, setInterval: (fn) => { tick = fn; }, clearInterval() {},
     Date: { now: () => now },
-    observer: { takeRecords() {} }, flushPageMutations() {}, toast: { show: msg => notices.push(msg) },
+    observer: { takeRecords() {} }, flushPageMutations() {},
+    toast: { show: msg => notices.push(msg), clearCaption: () => state.recovered++ },
     PerformanceObserver: class { constructor(fn) { remember = fn; } observe() {} disconnect() {} },
     CSSStyleSheet: class { replaceSync() {} },
     escapeHTML: (s) => s, decodeHTML: (s) => s,
@@ -79,13 +80,30 @@ test('CC 晚于 6 秒出现仍能读屏，等待与失败时保持原字幕，�
   await p.advance();
   assert.equal(p.visible, null);
   assert.equal(p.calls.length, 1);
+  assert.deepEqual(p.notices, ['offline']);
   p.send = async () => ({ translations: ['早上好。'] });
   await p.advance(3000);
   await p.advance();
   assert.equal(p.clicks, 1);
   assert.equal(p.visible, '早上好');
+  assert.equal(p.recovered, 1);
   p.text = '';
   await p.advance();
+  assert.equal(p.visible, null);
+});
+
+test('实时字幕降级提示只出现一次，后续失败仍能展示具体原因', async () => {
+  const p = setup();
+  p.text = 'The first line.';
+  p.send = async () => ({ translations: ['第一行'], notice: '已临时改用 Google 翻译' });
+  await p.advance();
+  p.text = 'The next line.';
+  await p.advance();
+  p.text = 'Now access is denied.';
+  p.send = async () => ({ error: 'AI 服务拒绝访问（401）' });
+  await p.advance();
+  await p.advance();
+  assert.deepEqual(p.notices, ['已临时改用 Google 翻译', 'AI 服务拒绝访问（401）']);
   assert.equal(p.visible, null);
 });
 

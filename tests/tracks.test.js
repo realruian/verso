@@ -29,8 +29,9 @@ function setup(videos, options) {
       remove() { if (this.parentElement) delete this.parentElement.node; this.parentElement = null; }
     })
   });
-  let scan;
+  let scan, now = 10000;
   const context = {
+    Date: { now: () => now },
     MutationObserver: class { observe() {} disconnect() {} },
     CSSStyleSheet: class { replaceSync() {} },
     document, innerWidth: 1000, innerHeight: 800, scrollX: 0, scrollY: 0,
@@ -42,7 +43,7 @@ function setup(videos, options) {
     warn: (text) => warnings.push(text), ...options
   });
   module.start();
-  return { module, document, calls, warnings, scan: () => scan(), polling: () => !!scan };
+  return { module, document, calls, warnings, scan(ms = 0) { now += ms; scan(); }, polling: () => !!scan };
 }
 
 test('无视频、页面隐藏和移除视频后不轮询，播放和回到前台能恢复，销毁后不复活', () => {
@@ -178,6 +179,85 @@ test('服务失效时 hidden 轨保留当前原文，停用时恢复并清理', 
   module.destroy();
   assert.equal(native.mode, 'disabled');
   assert.equal(player.parentElement.node, undefined);
+});
+
+test('普通视频字幕在同一次故障期间只提示一次，恢复后再次失败会重新提示', async () => {
+  const native = track([cue('First')]);
+  const player = video(native);
+  let offline = true, recoveries = 0;
+  const { module, scan, warnings } = setup([player], {
+    async translate(texts) {
+      if (offline) throw new Error('offline');
+      return texts.map(() => '已恢复');
+    },
+    recovered: () => recoveries++
+  });
+  await flush();
+  scan(5001);
+  await flush();
+  assert.equal(warnings.length, 1);
+  assert.equal(recoveries, 0);
+  offline = false;
+  scan(5001);
+  await flush();
+  assert.equal(recoveries, 1);
+  assert.equal(native.cues[0].text, '已恢复');
+  offline = true;
+  native.cues.push(cue('Next', 2));
+  native.activeCues = [native.cues[1]];
+  player.currentTime = 2.5;
+  scan();
+  await flush();
+  assert.equal(warnings.length, 2);
+  assert.match(warnings[1], /offline/);
+  module.hide();
+});
+
+test('同时播放多个视频时，另一视频翻译正常不会清除故障提示', async () => {
+  const broken = video(track([cue('Broken')]));
+  const healthy = video(track([cue('Healthy')]));
+  let recoveries = 0;
+  const { module, warnings } = setup([broken, healthy], {
+    async translate(texts) { return texts.map(text => text === 'Broken' ? '' : '译文'); },
+    recovered: () => recoveries++
+  });
+  await flush();
+  assert.equal(warnings.length, 1);
+  assert.equal(recoveries, 0);
+  broken.dispatchEvent(new Event('emptied'));
+  assert.equal(recoveries, 1);
+  module.hide();
+  assert.equal(recoveries, 1);
+});
+
+test('切换字幕服务清除旧降级提示，忽略迟到的旧请求，切回后能重新提示', async () => {
+  const source = fs.readFileSync(require.resolve('../extension/content/content.js'), 'utf8');
+  const binding = source.slice(source.indexOf('let videoActive ='), source.indexOf('function countBlockedFrames()'));
+  const messages = [];
+  let io, send;
+  const setVideo = vm.runInNewContext(binding + '\nsetVideo', {
+    location: { hostname: 'video.example' }, subtitleTarget: () => 'zh-CN',
+    OTVideoTracks(hooks) { io = hooks; return { hide() {}, start() {} }; },
+    escapeHTML: value => value, decodeHTML: value => value, send: request => send(request),
+    toast: { show: text => messages.push(text), clearCaption: reset => { if (reset) messages.push('清除'); } }
+  });
+  setVideo(true, 'ai');
+  messages.length = 0;
+  send = async () => ({ translations: ['译文'], notice: '临时改用 Google' });
+  await io.translate(['First']);
+  await io.translate(['Next']);
+  assert.deepEqual(messages, ['临时改用 Google']);
+  const { promise, resolve } = Promise.withResolvers();
+  send = () => promise;
+  const pending = io.translate(['Late']);
+  setVideo(true, 'google');
+  assert.deepEqual(messages, ['临时改用 Google', '清除']);
+  setVideo(true, 'ai');
+  resolve({ translations: ['旧译文'], notice: '旧提示' });
+  await pending;
+  send = async () => ({ translations: ['译文'], notice: '再次临时改用 Google' });
+  await io.translate(['Last']);
+  assert.deepEqual(messages, ['临时改用 Google', '清除', '清除', '再次临时改用 Google']);
 });
 
 test('切换视频拒绝过期结果，失败保留原文并限制重试', async () => {
