@@ -1,0 +1,34 @@
+# Private settings, credentials and signed builds
+config.local.*
+*.local.js
+.env
+.env.*
+.ssh/
+.aws/
+.gnupg/
+.npmrc
+.netrc
+.pypirc
+.git-credentials
+.pack/
+*.pem
+*.key
+*.p8
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.crx
+*.sig
+*.asc
+*.zip
+*.sha256
+/dist/
+
+# Local tools and browser metadata
+.DS_Store
+Thumbs.db
+__pycache__/
+*.py[cod]
+node_modules/
+/_metadata/

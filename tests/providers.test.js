@@ -1,0 +1,285 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const { setImmediate: settle } = require('node:timers/promises');
+
+function setup(reply, { failGoogle = false, googleFallback = false } = {}) {
+  const session = {}, google = [], ai = [];
+  const config = { aiBase: 'https://example.invalid', aiKey: 'test', aiModel: 'test', glossary: 'The New York Times = 保留', googleFallback };
+  let changed;
+  const context = {
+    URL, URLSearchParams, AbortSignal, setTimeout,
+    chrome: { storage: {
+      local: { async get() { return { ...config }; } },
+      onChanged: { addListener(fn) { changed = fn; } },
+      session: { get: async () => ({ ...session }), set: async data => Object.assign(session, data) }
+    } },
+    async fetch(url, init) {
+      if (url.startsWith('https://example.invalid/')) {
+        const { messages } = JSON.parse(init.body);
+        const texts = JSON.parse(messages[1].content);
+        ai.push(texts);
+        const content = JSON.stringify(await reply(texts, messages[0].content));
+        return { ok: true, json: async () => ({ choices: [{ message: { content } }] }) };
+      }
+      const texts = init.body.getAll('q');
+      google.push(texts);
+      return failGoogle ? { ok: false, status: 403 } : { ok: true, json: async () => texts.map(t => ['补译' + t, 'en']) };
+    }
+  };
+  context.self = context;
+  vm.createContext(context);
+  for (const file of ['languages.js', 'providers.js']) {
+    vm.runInContext(fs.readFileSync(require.resolve('../' + file), 'utf8'), context, { filename: file });
+  }
+  return {
+    ai, google, context, session,
+    update(values) { Object.assign(config, values); changed(values, 'local'); },
+    async run(texts, kind = 'subtitle', page = {}, engine = 'ai') {
+      const result = await context.OpenTranslateProviders.translate(texts, 'zh-CN', page, { engine, kind });
+      return [...result.translations];
+    }
+  };
+}
+
+test('未允许 Google 补译时，AI 失败、空译文和漏译字幕不会发给 Google', async () => {
+  const { run, google, update } = setup(texts => texts.map(t => t === 'Good' ? '好' : t === 'Blank' ? '' : t));
+  assert.deepEqual(await run(['Good', 'Blank', 'How are you?']), ['好', '', '']);
+  await assert.rejects(run(['Blank'], 'page'), /未能翻译/);
+  assert.deepEqual(google, []);
+  const failed = setup(() => []);
+  await assert.rejects(failed.run(['A']), /条数/);
+  await assert.rejects(failed.run(['B'], 'page'), /条数/);
+  assert.deepEqual(failed.google, []);
+  update({ googleFallback: 'false' });
+  await assert.rejects(run(['Blank'], 'page'), /未能翻译/);
+  assert.deepEqual(google, []);
+  assert.deepEqual(await run(['Explicit'], 'page', {}, 'google'), ['补译Explicit']);
+  assert.deepEqual(google, [['Explicit']]);
+});
+
+test('未配置密钥或地址不合规时不发送请求，AI 测试与实际翻译使用相同限制', async () => {
+  const { run, context, ai, google, update } = setup(() => ['结果']);
+  for (const [values, warning] of [[{ aiKey: ' ' }, /管理连接.*API Key/], [{ aiKey: 'test', aiBase: 'http://example.invalid' }, /HTTPS/]]) {
+    update(values);
+    await assert.rejects(run(['A'], 'page'), warning);
+    await assert.rejects(context.OpenTranslateProviders.testAI(await context.OpenTranslate.settings()), warning);
+  }
+  assert.deepEqual(ai, []);
+  assert.deepEqual(google, []);
+});
+
+test('允许补译后可临时改用 Google，关闭后不再复用暂停判定或 Google 补译结果', async () => {
+  const { run, google, update } = setup(texts => texts[0] === 'Oops' ? [] : texts.map(t => t === 'Gap' ? '' : '好'));
+  update({ googleFallback: true });
+  assert.deepEqual(await run(['Gap']), ['补译Gap']);
+  assert.deepEqual(await run(['Oops']), ['补译Oops']);
+  assert.deepEqual(await run(['During pause']), ['补译During pause']);
+  update({ googleFallback: false });
+  assert.deepEqual(await run(['Gap', 'After pause']), ['', '好']);
+  await assert.rejects(run(['Oops']), /条数/);
+  assert.deepEqual(google.flat(), ['Gap', 'Oops', 'During pause']);
+});
+
+test('等待 AI 时关闭 Google 补译，迟到的请求失败或字幕缺失都不转发', async () => {
+  for (const reply of [[], ['']]) {
+    let release;
+    const { run, google, update } = setup(() => new Promise(resolve => { release = resolve; }), { googleFallback: true });
+    const pending = run(['Private']);
+    await settle();
+    update({ googleFallback: false });
+    release(reply);
+    if (reply.length) assert.deepEqual(await pending, ['']);
+    else await assert.rejects(pending, /条数/);
+    assert.deepEqual(google, []);
+  }
+});
+
+test('关闭补译会阻止仍在排队的请求，不影响已选 Google 的正常翻译', async () => {
+  const { run, context, google, update } = setup(() => [], { googleFallback: true });
+  const fetch = context.fetch;
+  const release = [];
+  context.fetch = async (url, init) => {
+    if (url.startsWith('https://translate.googleapis.com/') && release.length < 4) {
+      await new Promise(resolve => release.push(resolve));
+    }
+    return fetch(url, init);
+  };
+  const direct = ['A', 'B', 'C', 'D'].map(t => run([t], 'page', {}, 'google'));
+  await settle();
+  assert.equal(release.length, 4);
+  const waiting = run(['Private']);
+  await settle();
+  update({ googleFallback: false });
+  release.forEach(resolve => resolve());
+  await assert.rejects(waiting, /已关闭/);
+  await Promise.all(direct);
+  assert.deepEqual(google.flat(), ['A', 'B', 'C', 'D']);
+});
+
+test('AI 字幕只补译空行和整句英文原样返回，保留术语和其他行，补译结果复用缓存', async () => {
+  const { run, ai, google } = setup(() => ['译文', '', 'How are you', 'The New York Times', 'OpenAI'], { googleFallback: true });
+  const words = ['Here', 'Next', 'How are you?', 'The New York Times', 'OpenAI', 'Here'];
+  const expected = ['译文', '补译Next', '补译How are you?', 'The New York Times', 'OpenAI', '译文'];
+  assert.deepEqual(await run(words), expected);
+  assert.deepEqual(await run(words), expected);
+  assert.deepEqual(google, [['Next', 'How are you?']]);
+  assert.equal(ai.length, 1);
+});
+
+test('补译失败仍保留已成功的字幕，空译文不进入缓存', async () => {
+  const { run, ai } = setup(texts => texts.map(t => t === 'Good' ? '好' : ''), { failGoogle: true, googleFallback: true });
+  assert.deepEqual(await run(['Good', 'Oops']), ['好', '']);
+  assert.deepEqual(await run(['Good', 'Oops']), ['好', '']);
+  assert.deepEqual(ai[1], ['Oops']);
+});
+
+test('字幕条数不符不串行、不逐句重试，网页翻译保持原逻辑', async () => {
+  const { run, ai } = setup(() => ['译文'], { googleFallback: true });
+  assert.deepEqual(await run(['A', 'B']), ['补译A', '补译B']);
+  assert.equal(ai.length, 1);
+  const page = setup(texts => texts);
+  assert.deepEqual(await page.run(['How are you?'], 'page'), ['How are you?']);
+  assert.deepEqual(page.google, []);
+});
+
+test('服务商错误中的私密请求内容不会显示在网页提示中', async () => {
+  const { context } = setup(() => [], { googleFallback: true });
+  const fetch = context.fetch;
+  context.fetch = (url, init) => url.startsWith('https://example.invalid/')
+    ? { ok: true, json: async () => ({ error: { message: 'private sample echoed' } }) }
+    : fetch(url, init);
+  const result = await context.OpenTranslateProviders.translate(['Something'], 'zh-CN', {}, { engine: 'ai' });
+  assert.match(result.notice, /检查连接和模型/);
+  assert.doesNotMatch(result.notice, /private sample/);
+  assert.deepEqual([...result.translations], ['补译Something']);
+});
+
+test('返回格式异常时只请求一次 AI，绝不把原始错误当作译文或连接测试结果', async () => {
+  const { ai, google, run, context, session } = setup(() => 'error: ["not a translation"]', { googleFallback: true });
+  const texts = Array.from({ length: 30 }, (_, i) => 'line ' + i);
+  assert.deepEqual(await run(texts, 'page'), texts.map(t => '补译' + t));
+  assert.equal(ai.length, 1);
+  assert.equal(google.length, 1);
+  assert.ok(Object.values(session).every(value => value.startsWith('补译')));
+  await assert.rejects(context.OpenTranslateProviders.testAI(await context.OpenTranslate.settings()), /格式/);
+});
+
+test('网页数组条数异常最多二分一次，所有分支共享全局并发上限', async () => {
+  let active = 0, peak = 0;
+  const { ai, run } = setup(async texts => {
+    peak = Math.max(peak, ++active);
+    await settle();
+    active--;
+    return texts.length > 2 ? [] : texts.map(t => '译' + t);
+  });
+  const groups = Array.from({ length: 20 }, (_, i) => ['a', 'b', 'c', 'd'].map(s => s + i));
+  const results = await Promise.all(groups.map(texts => run(texts, 'page')));
+  assert.deepEqual(results, groups.map(texts => texts.map(t => '译' + t)));
+  assert.ok(peak <= 16);
+  assert.equal(ai.length, groups.length * 3);
+  const bad = setup(() => [], { googleFallback: true });
+  assert.deepEqual(await bad.run(groups.flat(), 'page'), groups.flat().map(t => '补译' + t));
+  assert.equal(bad.ai.length, 9); // 80 条分为 30、30、20，每批 1 次加 2 次拆分。
+});
+
+test('并发消息只请求未在途的片段，保持顺序与重复次数，补译也能复用', async () => {
+  const { run, ai, google } = setup(async texts => {
+    await settle();
+    return texts.map(t => t === 'B' ? ' ' : '译' + t);
+  }, { googleFallback: true });
+  const groups = Array.from({ length: 8 }, (_, i) => ['B', 'A', 'B', 'C' + i]);
+  const results = await Promise.all(groups.map(texts => run(texts, 'page')));
+  assert.deepEqual(results, groups.map((_, i) => ['补译B', '译A', '补译B', '译C' + i]));
+  assert.equal(ai.flat().length, 10);
+  assert.deepEqual(google, [['B']]);
+});
+
+test('AI 按实际提示词上下文缓存，不使用额外字段，Google 不受页面变化影响', async () => {
+  const { run, ai, google } = setup((texts, prompt) => [prompt.includes('River') ? '河岸' : '银行']);
+  const first = { title: 'Finance', host: 'example.invalid', extra: 'River' };
+  assert.deepEqual(await run(['Bank'], 'page', first), ['银行']);
+  assert.deepEqual(await run(['Bank'], 'page', { ...first, heading: first.title, extra: '' }), ['银行']);
+  assert.deepEqual(await run(['Bank'], 'page', { ...first, heading: 'River' }), ['河岸']);
+  assert.equal(ai.length, 2);
+  await run(['Bank'], 'page', first, 'google');
+  await run(['Bank'], 'page', 'River', 'google');
+  assert.equal(google.length, 1);
+});
+
+test('空白及非文本的网页结果只补译缺项，补译失败不缓存坏值，重试保留成功项', async () => {
+  const { context, run, ai, google, session } = setup(texts =>
+    texts.map(t => ({ A: '好', B: '  ', C: null, D: 99 })[t]), { googleFallback: true });
+  const fetch = context.fetch;
+  context.fetch = (url, init) => url.startsWith('https://example.invalid/')
+    ? fetch(url, init) : { ok: true, json: async () => [' ', null, { message: 'unexpected' }] };
+  await assert.rejects(run(['A', 'B', 'C', 'D'], 'page'), /未能翻译/);
+  assert.deepEqual(Object.values(session), ['好']);
+  context.fetch = fetch;
+  assert.deepEqual(await run(['A', 'B', 'C', 'D'], 'page'), ['好', '补译B', '补译C', '补译D']);
+  assert.deepEqual(ai[1], ['B', 'C', 'D']);
+  assert.deepEqual(google, [['B', 'C', 'D']]);
+});
+
+test('旧密钥请求的迟到失败不能覆盖新设置的在途任务或暂停新配置', async () => {
+  const { context, run, update } = setup(texts => texts.map(t => '译' + t), { googleFallback: true });
+  const fetch = context.fetch;
+  let fail;
+  context.fetch = (url, init) => init.headers.Authorization === 'Bearer test'
+    ? new Promise(resolve => { fail = () => resolve({ ok: false, status: 401 }); })
+    : fetch(url, init);
+  const old = run(['A'], 'page');
+  await settle();
+  update({ aiKey: 'new' });
+  const fresh = run(['A'], 'page');
+  await settle();
+  fail();
+  assert.deepEqual(await old, ['补译A']);
+  assert.deepEqual(await fresh, ['译A']);
+  assert.deepEqual(await run(['B'], 'page'), ['译B']);
+});
+
+test('字幕的 Google 回退按实时超时，重叠请求共享同一次补译', async () => {
+  const { run, context, ai, google } = setup(() => [], { googleFallback: true });
+  const limits = [];
+  context.AbortSignal = { timeout(ms) { limits.push(ms); } };
+  await Promise.all([run(['A']), run(['A'])]);
+  assert.equal(ai.length, 1);
+  assert.deepEqual(google, [['A']]);
+  assert.deepEqual(limits, [6000, 6000]);
+});
+
+test('长网页占满并发时，下一空位优先翻译实时字幕，随后继续翻译网页', async () => {
+  for (const [engine, limit] of [['ai', 16], ['google', 4]]) {
+    const { context, run } = setup(texts => texts.map(t => '译' + t));
+    const fetch = context.fetch;
+    const started = [], release = [];
+    context.fetch = async (url, init) => {
+      const texts = engine === 'ai' ? JSON.parse(JSON.parse(init.body).messages[1].content) : init.body.getAll('q');
+      started.push(texts[0]);
+      if (started.length <= limit) await new Promise(resolve => release.push(resolve));
+      return fetch(url, init);
+    };
+    const pages = Array.from({ length: limit + 1 }, (_, i) => run(['page' + i], 'page', {}, engine));
+    await settle();
+    const caption = run(['cue'], 'subtitle', {}, engine);
+    await settle();
+    assert.equal(started.length, limit);
+    release.shift()();
+    await caption;
+    await settle();
+    assert.deepEqual(started.slice(limit), ['cue', 'page' + limit]);
+    for (const resume of release) resume();
+    await Promise.all(pages);
+  }
+});
+
+test('临时读取失败不会让以后所有翻译卡在同一个失败结果', async () => {
+  const { context, run } = setup(() => ['译文']);
+  const read = context.OpenTranslate.settings;
+  context.OpenTranslate.settings = async () => { throw new Error('unavailable'); };
+  await assert.rejects(run(['Hello']), /unavailable/);
+  context.OpenTranslate.settings = read;
+  assert.deepEqual(await run(['Hello']), ['译文']);
+});

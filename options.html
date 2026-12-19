@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="color-scheme" content="light dark">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Verso 设置</title>
+  <link rel="icon" type="image/png" sizes="32x32" href="icons/verso-tab-three.png">
+  <script src="appearance.js"></script>
+  <script src="theme.js"></script>
+  <link rel="stylesheet" href="vendor/arc/foundation.css">
+  <link rel="stylesheet" href="vendor/arc/components.css">
+  <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <aside>
+    <div class="brand"><span data-icon="mark"></span><span class="wordmark" lang="en">Verso</span></div>
+    <nav aria-label="设置">
+      <a href="#general" aria-current="page"><span data-icon="settings"></span>通用</a>
+      <a href="#services"><span data-icon="services"></span>翻译服务</a>
+      <a href="#terms"><span data-icon="book"></span>术语表</a>
+    </nav>
+  </aside>
+  <main>
+    <div class="page-title">
+      <h1 id="heading">通用</h1>
+      <span role="status" id="saved"></span>
+    </div>
+
+    <div id="general" class="pane">
+      <section class="appearance">
+        <h2>外观</h2>
+        <div class="rows">
+          <div class="row palette-row">
+            <label for="theme-hex">主题色</label>
+            <div class="palette" role="group" aria-label="主题色">
+              <div id="swatches"></div>
+              <label class="color-picker" title="自定义颜色">
+                <input type="color" id="theme-color" aria-label="自定义颜色" value="#0285ff">
+              </label>
+              <input id="theme-hex" type="text" spellcheck="false" autocapitalize="characters" autocomplete="off"
+                     maxlength="7" value="#0285FF" aria-label="十六进制颜色">
+            </div>
+          </div>
+          <div class="row toolbar-row">
+            <label for="toolbar-background">工具栏图标底色</label>
+            <div class="choice" id="tone-choice" hidden>
+              <select id="toolbar-tone" aria-label="无底色时的图标颜色" title="自动匹配会跟随系统明暗，并适配 YouTube 剧场模式">
+                <option value="auto">自动匹配</option>
+                <option value="dark">深色图标</option>
+                <option value="light">浅色图标</option>
+              </select>
+              <span data-icon="down"></span>
+            </div>
+            <canvas id="toolbar-preview" width="32" height="32" aria-hidden="true"></canvas>
+            <label class="arc-switch">
+              <input type="checkbox" id="toolbar-background" role="switch" aria-label="工具栏图标底色" checked>
+              <span class="arc-switch-track"><span class="arc-switch-thumb"></span></span>
+            </label>
+          </div>
+        </div>
+      </section>
+      <section>
+        <h2>网页翻译</h2>
+        <div class="rows">
+          <div class="row">
+            <label for="target">目标语言</label>
+            <div class="choice"><select id="target"></select><span data-icon="down"></span></div>
+          </div>
+          <div class="row">
+            <label for="display">显示方式</label>
+            <div class="choice">
+              <select id="display"><option value="bilingual">双语对照</option><option value="replace">仅译文</option></select>
+              <span data-icon="down"></span>
+            </div>
+          </div>
+          <label class="row switch-row">
+            <span class="feature-label">
+              <span data-icon="web"></span>
+              <span class="row-text">随滚动翻译<small id="lazy-help">关闭后一次翻译整页</small></span>
+            </span>
+            <span class="arc-switch"><input type="checkbox" id="lazy" role="switch" aria-label="随滚动翻译" aria-describedby="lazy-help"><span class="arc-switch-track"><span class="arc-switch-thumb"></span></span></span>
+          </label>
+        </div>
+        <p class="hint">翻译时，网页文字会发送给所选服务，默认使用 Google。<a href="#services">管理翻译服务</a></p>
+      </section>
+      <section>
+        <h2>快捷键</h2>
+        <div class="rows">
+          <button class="row shortcut" type="button" id="change-shortcut" title="在浏览器中修改快捷键">
+            <span data-icon="keyboard"></span>翻译网页或显示原文
+            <span class="arc-kbd" id="shortcut"></span><span data-icon="open"></span>
+          </button>
+        </div>
+      </section>
+    </div>
+
+    <div id="services" class="pane" hidden>
+      <section>
+        <h2>默认服务</h2>
+        <div class="rows">
+          <div class="row">
+            <label class="feature-label" for="engine"><span data-icon="web"></span>网页翻译</label>
+            <div class="choice">
+              <span class="service-icon"></span>
+              <select id="engine"><option value="google">Google 翻译</option><option value="ai">AI 翻译</option></select>
+              <span data-icon="down"></span>
+            </div>
+          </div>
+          <div class="row">
+            <label class="feature-label" for="subtitle-engine"><span data-icon="captions"></span>字幕翻译</label>
+            <div class="choice">
+              <span class="service-icon"></span>
+              <select id="subtitle-engine"><option value="google">Google 翻译</option><option value="ai">AI 翻译</option></select>
+              <span data-icon="down"></span>
+            </div>
+          </div>
+        </div>
+        <p class="hint">网页文字和已开启的字幕会发送给对应的翻译服务。YouTube 会记住字幕开关。</p>
+        <p class="hint">使用 AI 翻译时，服务商还会收到页面标题、域名、简介和匹配的术语。</p>
+      </section>
+      <section>
+        <h2>AI 服务</h2>
+        <div class="rows">
+          <div class="row">
+            <label for="model-options">翻译模型</label>
+            <div class="choice">
+              <span class="service-icon"></span>
+              <select id="model-options"></select>
+              <span data-icon="down"></span>
+            </div>
+          </div>
+          <div class="row" id="custom-row" hidden>
+            <label for="ai-custom">模型 ID</label>
+            <input id="ai-custom" class="arc-input" type="text" spellcheck="false" placeholder="输入服务商提供的模型 ID">
+          </div>
+
+          <div class="row provider">
+            <span data-icon="provider"></span>
+            <div class="row-text"><span id="provider-name"></span><small id="connection-state"></small></div>
+            <button id="manage" type="button" class="arc-btn arc-btn--sm" aria-haspopup="dialog">管理连接</button>
+          </div>
+          <label class="row switch-row">
+            <span class="row-text">允许 Google 补译<small id="google-fallback-help">AI 翻译失败时暂时改用 Google。漏译的网页文字或字幕也会发送给 Google 补译。</small></span>
+            <span class="arc-switch"><input type="checkbox" id="google-fallback" role="switch" aria-label="允许 Google 补译" aria-describedby="google-fallback-help"><span class="arc-switch-track"><span class="arc-switch-thumb"></span></span></span>
+          </label>
+        </div>
+      </section>
+    </div>
+
+    <div class="pane" id="terms" hidden>
+      <section>
+        <h2><label for="glossary">自定义译法</label></h2>
+        <textarea class="arc-input" id="glossary" rows="9" aria-describedby="format" spellcheck="false" placeholder="Milky Way = 银河系&#10;Andromeda = 仙女座"></textarea>
+        <p class="hint" id="format">每行一条，按「原文 = 译文」填写。仅在 AI 翻译时使用。</p>
+      </section>
+    </div>
+  </main>
+
+  <dialog id="connection" aria-labelledby="connection-title">
+    <h2 id="connection-title">管理连接</h2>
+    <label for="ai-base">API 地址</label>
+    <input class="arc-input" id="ai-base" type="url" placeholder="https://aihubmix.com/v1" autocomplete="off" spellcheck="false" autofocus>
+    <label for="ai-key">API Key</label>
+    <div class="key-entry">
+      <input class="arc-input" id="ai-key" type="password" autocomplete="off" spellcheck="false" placeholder="输入服务商提供的密钥">
+      <button id="reveal" type="button" class="arc-btn arc-btn--ghost arc-btn--icon" aria-label="显示 API Key" aria-pressed="false">
+        <span class="eye-on" data-icon="view"></span><span class="eye-off" data-icon="hide"></span>
+      </button>
+    </div>
+    <p class="hint">密钥保存在本机。测试连接或使用 AI 翻译时，密钥会发送至上方地址。</p>
+    <p class="conn" id="test-result" role="status"></p>
+    <div class="actions">
+      <button type="button" class="arc-btn arc-btn--sm arc-btn--secondary" id="test">测试连接</button>
+      <button type="button" class="arc-btn arc-btn--sm arc-btn--ghost" id="cancel-connection">取消</button>
+      <button type="button" class="arc-btn arc-btn--sm arc-btn--primary" id="save-connection">保存</button>
+    </div>
+  </dialog>
+  <script src="languages.js"></script>
+  <script src="ui-icons.js"></script>
+  <script src="preferences.js"></script>
+  <script src="options.js"></script>
+  <script src="appearance-options.js"></script>
+</body>
+</html>

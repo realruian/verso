@@ -1,0 +1,225 @@
+<!doctype html>
+<meta charset="utf-8">
+<title></title>
+<!-- 在浏览器中单独打开，另测 ?bench、?lazy、?late、?empty、?fields、?retry。翻译接口仅用本地替身。 -->
+<pre id="log" data-opentranslate-ignore></pre>
+<main id="fixture"></main>
+<script>
+  const calls = [], results = [];
+  let receive, hold = '', release = [];
+  const message = (type, props = {}) => {
+    let result;
+    receive({ type, ...props }, {}, value => { result = value; });
+    return result;
+  };
+  const chrome = {
+    runtime: {
+      id: 'fixture', getManifest: () => ({ version: 'test' }),
+      onMessage: { addListener(fn) { receive = fn; }, removeListener() {} },
+      async sendMessage(request) {
+        if (request.type !== 'OT_TRANSLATE_TEXTS') return;
+        const { target, texts } = request;
+        calls.push({ target, texts });
+        if (target === hold) await new Promise(resolve => release.push(resolve));
+        return { translations: texts.map(text => text.replace(/[A-Za-z]+/g, word => {
+          if (/^(a|i|class|notranslate|br)$/.test(word)) return word;
+          return target === 'ja' ? '訳' : '译';
+        })) };
+      }
+    },
+    storage: { local: { async get() { return {}; } }, onChanged: { addListener() {}, removeListener() {} } }
+  };
+</script>
+<script src="../languages.js"></script>
+<script src="../ui-icons.js"></script>
+<script src="../appearance.js"></script>
+<script src="../video-tracks.js"></script>
+<script src="../content.js"></script>
+<script>
+  const fixture = document.querySelector('#fixture');
+  const log = document.querySelector('#log');
+  const statusOfPage = () => message('OT_STATUS');
+  const start = (target = 'zh-CN', display = 'replace', scope = 'full') =>
+    message('OT_TRANSLATE', { target, display, scope });
+  const mode = mode => message('OT_SET_MODE', { mode });
+  const until = async (fn, max = 3000) => {
+    const end = performance.now() + max;
+    while (!fn()) {
+      if (performance.now() > end) throw new Error('timeout');
+      await new Promise(requestAnimationFrame);
+    }
+  };
+  function check(name, value) {
+    results.push({ name, ok: !!value });
+    log.textContent += (value ? 'PASS ' : 'FAIL ') + name + '\n';
+  }
+  async function regression() {
+    fixture.innerHTML = '<p title="Greeting">Welcome here friend</p><p>Other words here</p>' +
+      '<input value="Private" placeholder="Search"><pre>Ignore</pre><div contenteditable>Editing</div>';
+    const [first, other, input] = fixture.children;
+    start();
+    await until(() => first.textContent.includes('译') && input.placeholder.includes('译'));
+    check('原有输入框只翻提示，不发送输入值、代码与编辑区', !JSON.stringify(calls).match(/Private|Ignore|Editing/));
+    const initial = calls.length;
+    for (let i = 0; i < 10; i++) { mode('original'); mode('translated'); }
+    await until(() => statusOfPage().mode === 'translated');
+    check('连续切换原文和译文不重复请求', calls.length === initial);
+    first.removeAttribute('title');
+    other.firstChild.data = '1234';
+    const added = document.createElement('input');
+    added.placeholder = 'Filter';
+    fixture.append(added);
+    const secret = document.createElement('input');
+    secret.type = 'button';
+    secret.value = 'Continue';
+    fixture.append(secret);
+    const host = document.createElement('div');
+    const shadow = host.attachShadow({mode:'open'});
+    shadow.innerHTML = '<textarea placeholder="Comments">Private</textarea><input name="id" type="submit" value="Private">';
+    fixture.append(host);
+    const p = document.createElement('p');
+    p.textContent = 'Inserted during translation';
+    fixture.append(p);
+    await until(() => p.textContent.includes('译'));
+    check('动态插入的输入框翻译占位符', added.placeholder.includes('译'));
+    check('动态插入的按钮翻译按钮值', secret.value.includes('译'));
+    check('开放影子树内的提示可翻译，输入值和有名称的提交按钮不发送', shadow.firstChild.placeholder.includes('译') && !JSON.stringify(calls).includes('Private'));
+    secret.type = 'text';
+    secret.setAttribute('value', 'Private');
+    check('文字改为数字后不覆盖为旧译文', other.textContent === '1234');
+    mode('original');
+    check('显示原文不会复活已删除的属性', !first.hasAttribute('title'));
+    check('页面改写的数字仍为原值', other.textContent === '1234');
+    check('切回原文不会改动输入值', input.value === 'Private' && first.textContent === 'Welcome here friend');
+    mode('translated');
+    await until(() => statusOfPage().mode === 'translated');
+    check('新译文也不能复活已删除的属性', !first.hasAttribute('title'));
+    check('改为数字后再切换仍为数字', other.textContent === '1234');
+    check('按钮改为编辑框后不读写其值', secret.value === 'Private' && !JSON.stringify(calls).includes('Private'));
+    start('ja', 'bilingual');
+    await until(() => first.querySelector('ot-tr')?.textContent.includes('訳'));
+    check('切换语言后双语不重复插入', first.querySelectorAll('ot-tr').length === 1);
+    mode('original');
+    check('原文模式清除全部双语元素', !fixture.querySelector('ot-tr'));
+  }
+  async function lazy() {
+    fixture.innerHTML = '<p>Top section here</p><div style="height:4500px"></div><p>Bottom section here</p>';
+    const [first, , last] = fixture.children;
+    start('zh-CN', 'replace', 'lazy');
+    await until(() => first.textContent.includes('译') && statusOfPage().mode === 'translated');
+    check('按需翻译不预先请求远处段落', !JSON.stringify(calls).includes('Bottom'));
+    last.scrollIntoView();
+    await until(() => last.textContent.includes('译'));
+    check('滚动后补译且不重复请求首屏', calls.length === 2);
+    mode('original');
+    check('两屏内容均能还原', first.textContent === 'Top section here' && last.textContent === 'Bottom section here');
+  }
+  async function late() {
+    fixture.innerHTML = '<p title="Old title">Old label</p><p>Another label</p>';
+    const [a, b] = fixture.children;
+    hold = 'zh-CN';
+    start();
+    await until(() => release.length > 0);
+    a.firstChild.data = '123';
+    a.removeAttribute('title');
+    b.firstChild.data = 'Fresh content';
+    mode('original');
+    hold = '';
+    release.forEach(resolve => resolve());
+    await new Promise(resolve => setTimeout(resolve, 100));
+    check('停留在原文时，迟到的请求不改写页面', a.textContent === '123' && b.textContent === 'Fresh content' && !a.hasAttribute('title'));
+    mode('translated');
+    await until(() => b.textContent.includes('译'));
+    check('重新显示译文时只翻译更新后的内容', JSON.stringify(calls.at(-1).texts) === '["Fresh content"]' && !a.hasAttribute('title') && a.textContent === '123');
+    b.textContent = 'One more replacement';
+    await until(() => b.textContent.includes('译'));
+    check('替换整个文本节点时丢弃旧内容', JSON.stringify(calls.at(-1).texts) === '["One more replacement"]');
+    globalThis.__openTranslate.shutdown();
+    check('卸载恢复最近的原文并清理译文', b.textContent === 'One more replacement' && !globalThis.__openTranslate && !document.querySelector('ot-tr,ot-toast'));
+  }
+  async function empty() {
+    fixture.textContent = '已经是中文';
+    start();
+    await new Promise(resolve => setTimeout(resolve, 520));
+    check('无需翻译时不发送请求且提示保持正确', !calls.length && statusOfPage().message === '页面已是目标语言');
+    fixture.firstChild.data = 'New sentence';
+    await until(() => fixture.textContent.includes('译'));
+    check('后来出现的外语文字仍然翻译', calls.length === 1);
+  }
+  async function fields() {
+    fixture.innerHTML = '<p>Visible label</p><input type="submit" value="Save"><input type="submit" value="Send"><div>Editable later</div>';
+    const [paragraph, button, submit, editor] = fixture.children;
+    hold = 'zh-CN';
+    start('zh-CN', 'replace', 'lazy');
+    await until(() => release.length);
+    paragraph.title = 'New tooltip';
+    await until(() => release.length >= 2, 600).catch(() => {});
+    check('可见元素在翻译过程中新增的 title 不必等下一次滚动', release.length >= 2);
+    hold = '';
+    release.forEach(resolve => resolve());
+    await until(() => button.value.includes('译') && editor.textContent.includes('译'));
+    button.name = 'action';
+    submit.name = 'action';
+    submit.value = 'Private';
+    editor.contentEditable = 'true';
+    editor.firstChild.data = 'Private draft';
+    await new Promise(resolve => setTimeout(resolve, 320));
+    check('动态命名的提交按钮恢复原值', button.value === 'Save');
+    check('站点另写的提交值和可编辑内容不改写、不发送', submit.value === 'Private' && editor.textContent === 'Private draft' && !JSON.stringify(calls).includes('Private'));
+    mode('original');
+    check('显示原文时保留编辑中的草稿', editor.textContent === 'Private draft');
+  }
+  async function retry() {
+    fixture.innerHTML = '<p>Follow this <a href="#fixture">local link</a> with <code>inline</code> code</p><p>Plain text</p>';
+    const [first, other] = fixture.children;
+    const original = fixture.innerHTML;
+    const send = chrome.runtime.sendMessage;
+    chrome.runtime.sendMessage = async request => {
+      if (request.type === 'OT_TRANSLATE_TEXTS') return { translations: request.texts.map(() => null) };
+      return send(request);
+    };
+    start();
+    await until(() => statusOfPage().mode === 'error');
+    check('译文格式错误时保留原文并提示重试', statusOfPage().failed === 2 && fixture.innerHTML === original);
+    chrome.runtime.sendMessage = send;
+    start();
+    await until(() => statusOfPage().mode === 'translated' && other.textContent.includes('译'));
+    check('重试后正确还原行内链接和代码', first.querySelector('a').textContent.includes('译') && first.querySelector('code').textContent === 'inline');
+    mode('original');
+    check('重试成功后可完整还原原文和 DOM', fixture.innerHTML === original);
+  }
+  async function benchmark() {
+    const count = 2400;
+    fixture.innerHTML = Array.from({ length: count }, (_, i) => '<p>Testing a paragraph for scrolling ' + i + '</p>').join('');
+    const t = performance.now();
+    hold = 'zh-CN';
+    start();
+    const scan = performance.now() - t;
+    await until(() => release.length === 8);
+    const t2 = performance.now();
+    start('ja');
+    await until(() => calls.some(call => call.target === 'ja'), 800).catch(() => {});
+    check('切换目标语言不等待旧的八批请求', calls.some(call => call.target === 'ja'));
+    const switchMs = performance.now() - t2;
+    release.forEach(resolve => resolve());
+    await until(() => statusOfPage().mode === 'translated' && fixture.lastElementChild.textContent.includes('訳'), 8000);
+    check('旧响应不能覆盖新语言', [...fixture.children].every(p => p.textContent.includes('訳')));
+    const n = calls.length;
+    for (let i = 0; i < 5; i++) { mode('original'); mode('translated'); }
+    await until(() => statusOfPage().mode === 'translated');
+    check('长页连续切换只重绘，不再请求', calls.length === n);
+    return { count, scanMs: +scan.toFixed(1), switchProbeMs: +switchMs.toFixed(1), requests: calls.length };
+  }
+  (async () => {
+    try {
+      const scenario = { bench: benchmark, lazy, late, empty, fields, retry }[location.search.slice(1)] || regression;
+      const metrics = await scenario();
+      window.report = { results, metrics };
+    } catch (error) {
+      window.report = { results, error: String(error), stack: error.stack, state: statusOfPage(), calls: calls.length };
+      log.textContent += error.stack;
+    } finally {
+      globalThis.__openTranslate?.shutdown();
+    }
+  })();
+</script>

@@ -1,0 +1,189 @@
+importScripts('languages.js', 'providers.js');
+importScripts('ui-icons.js', 'appearance.js', 'toolbar.js');
+
+// tabId -> Map(frameId -> 内容脚本上报的状态)。Service Worker 被回收后会丢失，
+// 此时向页面重新询问即可，页面才是状态的唯一来源。
+const tabFrames = new Map();
+
+const idle = () => ({ mode: 'idle', total: 0, completed: 0, failed: 0, target: '', message: '', blockedFrames: 0 });
+
+function merged(tabId) {
+  const frames = tabFrames.get(tabId);
+  if (!frames?.size) return idle();
+  const states = [...frames.values()];
+  const main = frames.get(0) || states[0];
+  const sum = (key) => states.reduce((total, state) => total + (state[key] || 0), 0);
+  const mode = states.some((state) => state.mode === 'translating') ? 'translating'
+    : states.some((state) => state.mode === 'error' && state.failed) ? 'error'
+    : main.mode;
+  const message = mode === main.mode ? main.message : (states.find((state) => state.mode === mode)?.message || main.message);
+  return { ...main, mode, message, total: sum('total'), completed: sum('completed'), failed: sum('failed') };
+}
+
+function forget(tabId) {
+  tabFrames.delete(tabId);
+}
+
+function mainFrameStatus(tabId) {
+  return chrome.tabs.sendMessage(tabId, { type: 'OT_STATUS' }, { frameId: 0 }).catch(() => null);
+}
+
+const contentFiles = chrome.runtime.getManifest().content_scripts[0].js;
+async function inject(tabId) {
+  const tab = await chrome.tabs.get(tabId);
+  const url = tab.url || '';
+  const restricted = OpenTranslate.restriction(url);
+  if (restricted) throw new Error(restricted);
+  try {
+    await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: contentFiles });
+  } catch {
+    try {
+      await chrome.scripting.executeScript({ target: { tabId }, files: contentFiles });
+    } catch {
+      if (/^file:/i.test(url)) throw new Error('请在扩展详情页开启“允许访问文件网址”');
+      if (/\.pdf($|[?#])/i.test(url)) throw new Error('暂不支持翻译 PDF');
+      throw new Error('无法访问此页面，请刷新后再试');
+    }
+  }
+}
+
+async function startTranslation(tabId, target) {
+  const settings = await OpenTranslate.settings();
+  await inject(tabId);
+  return translateFrames(tabId, target, settings);
+}
+
+async function translateFrames(tabId, target, settings) {
+  // 不带 frameId：同时发给所有已注入的框架
+  await chrome.tabs.sendMessage(tabId, {
+    type: 'OT_TRANSLATE',
+    target: target || settings.target,
+    display: settings.display,
+    scope: settings.scope,
+    subtitleEngine: settings.subtitleEngine
+  });
+}
+
+async function setMode(tabId, mode) {
+  await chrome.tabs.sendMessage(tabId, { type: 'OT_SET_MODE', mode });
+}
+
+async function toggle(tabId) {
+  const status = await mainFrameStatus(tabId);
+  if (!status || status.mode === 'idle' || (status.mode === 'error' && !status.total)) return startTranslation(tabId);
+  if (status.mode === 'error') return startTranslation(tabId, status.target);
+  return setMode(tabId, status.mode === 'original' ? 'translated' : 'original');
+}
+
+function fail(tabId, error) {
+  tabFrames.set(tabId, new Map([[0, { ...idle(), mode: 'error', message: error.message }]]));
+}
+
+// 工具栏弹窗要显示的本页状态：直接问页面（上报有节流，可能慢一拍）；页面里没有脚本时用记下的状态（如注入失败的原因）
+async function tabState(tabId) {
+  return (await mainFrameStatus(tabId)) || (tabFrames.get(tabId)?.size ? merged(tabId) : idle());
+}
+
+const toggleId = 'toggle-translation';
+function toggleFromTab(tab) {
+  const tabId = tab?.id;
+  if (!Number.isInteger(tabId) || tabId < 0) return;
+  return toggle(tabId).catch((error) => {
+    fail(tabId, error);
+    // 页面里无法显示提示（浏览器内部页面等）：打开工具栏弹窗说明原因
+    chrome.action?.openPopup?.(tab.windowId != null ? { windowId: tab.windowId } : {})?.catch(() => {});
+  });
+}
+
+chrome.commands.onCommand.addListener(async (command, tab) => {
+  if (command !== toggleId) return;
+  if (tab?.id == null) [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  return toggleFromTab(tab);
+});
+
+// 只操作打开菜单的标签页。即使右键点击了链接或选区，也按整页翻译处理。
+chrome.contextMenus.onClicked.addListener((info, tab) => {
+  if (info.menuItemId === toggleId) return toggleFromTab(tab);
+});
+
+chrome.runtime.onInstalled.addListener(async ({ reason }) => {
+  chrome.contextMenus.create({
+    id: toggleId,
+    title: '用 Verso 翻译此页',
+    contexts: ['page', 'frame', 'selection', 'link', 'image', 'video', 'audio'],
+    documentUrlPatterns: ['https://*/*', 'http://*/*', 'file:///*']
+  });
+
+  if (reason === 'install') chrome.runtime.openOptionsPage();
+});
+
+// 页内状态栏切换语言时只通知已注入的框架，沿用弹窗的目标语言设置。
+async function changeTarget(sender, target) {
+  if (sender.frameId !== 0 || sender.tab?.id == null || !OpenTranslate.languages.some(item => item.code === target)) {
+    throw new Error('无法切换目标语言');
+  }
+  await chrome.storage.local.set({ target });
+  await translateFrames(sender.tab.id, target, await OpenTranslate.settings());
+}
+
+async function setSubtitles(tabId, enabled) {
+  const settings = await OpenTranslate.settings();
+  await inject(tabId);
+  await chrome.tabs.sendMessage(tabId, { type: 'OT_SUBTITLES', enabled, subtitleEngine: settings.subtitleEngine, target: settings.target });
+}
+
+const actions = {
+  OT_SET_SUBTITLES: (message) => setSubtitles(message.tabId, message.enabled),
+  OT_START: (message) => startTranslation(message.tabId, message.target),
+  OT_SET_MODE: (message) => setMode(message.tabId, message.mode)
+};
+
+chrome.runtime.onMessage.addListener((message, sender, reply) => {
+  switch (message?.type) {
+    case 'OT_GET_STATE':
+      tabState(message.tabId).then(reply);
+      return true;
+    case 'OT_TRANSLATE_TEXTS':
+      OpenTranslateProviders.translate(message.texts, message.target, message.context, { engine: message.engine, kind: message.kind })
+        .then(reply, (error) => reply({ error: error.message }));
+      return true;
+    case 'OT_TEST_AI':
+      OpenTranslateProviders.testAI(message.config)
+        .then(reply, (error) => reply({ error: error.message }));
+      return true;
+    case 'OT_PROGRESS': {
+      const tabId = sender.tab?.id;
+      if (tabId == null) return false;
+      if (message.state.mode === 'idle') {
+        const frames = tabFrames.get(tabId);
+        frames?.delete(sender.frameId || 0);
+        if (!frames?.size) forget(tabId);
+        return false;
+      }
+      if (!tabFrames.has(tabId)) tabFrames.set(tabId, new Map());
+      tabFrames.get(tabId).set(sender.frameId || 0, message.state);
+      return false;
+    }
+    case 'OT_CHANGE_TARGET':
+      changeTarget(sender, message.target).then(() => reply({ ok: true }), (error) => reply({ error: error.message }));
+      return true;
+    case 'OT_SET_SUBTITLES':
+    case 'OT_START':
+    case 'OT_SET_MODE':
+      actions[message.type](message).then(
+        () => reply({ ok: true }),
+        (error) => {
+          fail(message.tabId, error);
+          reply({ error: error.message });
+        }
+      );
+      return true;
+    default:
+      return false;
+  }
+});
+
+chrome.tabs.onRemoved.addListener(forget);
+chrome.tabs.onUpdated.addListener((tabId, info) => {
+  if (info.status === 'loading') forget(tabId);
+});

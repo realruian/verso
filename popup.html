@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN" class="loading">
+<head>
+  <meta charset="utf-8">
+  <meta name="color-scheme" content="light dark">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Verso</title>
+  <script src="appearance.js"></script>
+  <script src="theme.js"></script>
+  <link rel="stylesheet" href="vendor/arc/foundation.css">
+  <link rel="stylesheet" href="vendor/arc/components.css">
+  <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="head">
+    <span data-icon="mark"></span>
+    <h1>Verso</h1>
+    <span class="host" id="host"></span>
+    <button class="arc-btn arc-btn--ghost arc-btn--icon" id="settings" type="button" aria-label="设置" title="设置"><span data-icon="settings"></span></button>
+  </header>
+  <main>
+    <div class="langs">
+      <span class="from">自动检测</span>
+      <span class="arrow" data-icon="arrow"></span>
+      <label class="choice destination">
+        <select id="target" aria-label="翻译为"></select><span data-icon="down"></span>
+      </label>
+    </div>
+    <button class="arc-btn primary" id="primary" type="button" aria-labelledby="action" aria-describedby="key status">
+      <span id="action">翻译此页</span><kbd id="key" class="key"></kbd>
+    </button>
+    <p class="status" role="status" aria-atomic="true" id="status" hidden></p>
+    <section class="rows" aria-label="网页">
+      <div class="row">
+        <label class="row-title feature-label" for="engine"><span data-icon="web"></span>网页翻译</label>
+        <div class="choice">
+          <span class="service-icon"></span><select id="engine"><option value="google">Google</option><option value="ai">AI</option></select>
+          <span data-icon="down"></span>
+        </div>
+      </div>
+      <div class="row">
+        <label class="row-title" for="display">显示方式</label>
+        <div class="choice">
+          <select id="display"><option value="bilingual">双语对照</option><option value="replace">仅译文</option></select>
+          <span data-icon="down"></span>
+        </div>
+      </div>
+      <label class="row switch-row">
+        <span class="row-title">随滚动翻译</span>
+        <span class="arc-switch"><input type="checkbox" role="switch" id="lazy"><span class="arc-switch-track"><span class="arc-switch-thumb"></span></span></span>
+      </label>
+    </section>
+    <section class="row video" id="subtitle-row" hidden aria-label="视频">
+      <label class="row-title feature-label" for="captions"><span data-icon="captions"></span><span class="row-text">中文字幕<small id="caption-hint">开启后会将字幕发送给<span class="to-google"> Google 翻译</span><span class="to-ai">所选 AI 服务</span>。</small></span></label>
+      <div class="choice" id="subtitle-choice" hidden>
+        <span class="service-icon"></span><select id="subtitle" aria-label="字幕翻译服务"><option value="google">Google</option><option value="ai">AI</option></select>
+        <span data-icon="down"></span>
+      </div>
+      <span class="arc-switch"><input type="checkbox" role="switch" id="captions" aria-label="中文字幕" aria-controls="subtitle-choice" aria-describedby="caption-hint"><span class="arc-switch-track"><span class="arc-switch-thumb"></span></span></span>
+    </section>
+  </main>
+  <script src="languages.js"></script>
+  <script src="ui-icons.js"></script>
+  <script src="preferences.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

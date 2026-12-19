@@ -1,0 +1,2229 @@
+(() => {
+  // 扩展更新或重载后，旧脚本可能还留在页面里：版本不同或已失联就让旧实例退场
+  const VERSION = chrome.runtime.getManifest().version;
+  const previous = globalThis.__openTranslate;
+  if (previous?.alive?.(VERSION)) return;
+  try { previous?.shutdown?.(); } catch {}
+
+  // ---------- 规则 ----------
+  const BLOCK = new Set(['body', 'title', 'address', 'article', 'aside', 'blockquote', 'button', 'caption', 'dd', 'details', 'dialog', 'div', 'dl', 'dt', 'fieldset', 'figcaption', 'figure', 'footer', 'form', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'hgroup', 'label', 'legend', 'li', 'main', 'menu', 'nav', 'ol', 'p', 'section', 'summary', 'table', 'td', 'th', 'tr', 'ul']);
+  const SKIP = new Set(['script', 'style', 'noscript', 'template', 'pre', 'textarea', 'input', 'select', 'option', 'svg', 'math', 'canvas', 'video', 'audio', 'iframe', 'object', 'embed', 'head', 'ot-tr', 'ot-toast', 'ot-subtitles']);
+  const KEEP = new Set(['code', 'kbd', 'samp', 'var', 'tt']); // 行内代码：随句发送作上下文，但不改写
+  const NO_DUAL = new Set(['title', 'button', 'label', 'legend', 'summary', 'option', 'caption']);
+  const UI_AREA = 'nav,[role="navigation"],[role="menu"],[role="menubar"],[role="tablist"],[role="toolbar"],[role="button"],button,select';
+  const ATTRS = ['placeholder', 'title', 'alt', 'value'];
+  const LETTER = /\p{L}/u;
+  const SEGMENT_CHARS = 4000;
+  const MAX_INFLIGHT = 8; // 每页同时在途的批次；服务端另有全局并发闸门
+
+  // ---------- 状态 ----------
+  const QUEUED = 1, INFLIGHT = 2, DONE = 3, FAILED = 4;
+  const units = new Set();
+  const textUnits = new Map();          // 块元素 -> unit
+  const attrUnits = new WeakMap();      // 元素 -> Map(attr -> unit)
+  const recordOf = new WeakMap();       // 文本节点 -> record
+  const unitOfTranslation = new WeakMap(); // 双语译文元素 -> unit
+  const watchers = new Map();           // 元素 -> 依附其可见性的 units
+  const memo = new Map();               // 本页已译片段（去重重复文本）
+  const now = new Set();                // 正在看的这一屏，最先翻
+  const hot = new Set();                // 视口上下附近，其次
+  const cold = new Set();               // 其余内容，整页模式下后台补齐
+  let mode = 'idle';
+  let target = '';
+  let display = 'bilingual';
+  let scope = 'lazy';
+  let context = null;
+  let run = 0;
+  let inflight = 0;
+  let total = 0;
+  let completed = 0;
+  let failed = 0;
+  let message = '';
+  let lastError = '';
+  let notice = '';
+  let blockedFrames = 0;
+  let warmup = false;
+  let warmupTimer = 0;
+  let lateShadowTimer = 0;
+  let pumpTimer = 0;
+  let reportTimer = 0;
+  let scanTimer = 0;
+  let pruneTimer = 0;
+  let repaintTimer = 0;
+  let traditionalPage = false;
+  const pendingRoots = new Set();
+  const repaintQueue = new Set();
+  const subtitleTarget = () => target === 'zh-TW' ? 'zh-TW' : 'zh-CN';
+  const cjkTarget = () => /^(zh|ja|ko)/.test(target);
+  const active = () => mode === 'translating' || mode === 'translated' || mode === 'error';
+
+  // ---------- 与后台通信 ----------
+  function send(payload) {
+    try {
+      return chrome.runtime.sendMessage(payload);
+    } catch {
+      shutdown(false); // 扩展已重新加载，旧脚本退场
+      return Promise.reject(new Error('扩展已更新，请刷新页面'));
+    }
+  }
+
+  // 计数按单元实际状态推导：任何路径改了状态都不会让数字漂移
+  function recount() {
+    total = completed = failed = 0;
+    for (const unit of units) {
+      if (!unit.counted) continue;
+      total += 1;
+      if (unit.state === DONE) completed += 1;
+      else if (unit.state === FAILED) failed += 1;
+    }
+  }
+
+  function state() {
+    recount();
+    return { mode, total, completed, failed, target, display, scope, message, blockedFrames, captions: youtubeSwitch ? subtitles.isVisible() : videoActive };
+  }
+
+  // 节流：最多每 200ms 上报一次，状态取发送时的最新值
+  function report(text) {
+    if (text !== undefined) message = text;
+    if (reportTimer) return;
+    reportTimer = setTimeout(() => {
+      reportTimer = 0;
+      send({ type: 'OT_PROGRESS', state: state() })?.catch(() => {});
+      toast.update();
+    }, mode === 'translating' ? 200 : 0);
+  }
+
+  // ---------- 扫描 ----------
+  const field = (el) => el.localName === 'input' || el.localName === 'textarea';
+  function ignored(el, allowField = false) {
+    if (SKIP.has(el.localName) && !(allowField && field(el))) return true;
+    if (el.hasAttribute('data-opentranslate-ignore')) return true;
+    if (el.matches('.ytp-caption-window-container, .vjs-text-track-display, .plyr__captions, .shaka-text-container')) return true; // 视频字幕由字幕模块单独处理
+    // 不少站点为防 Google 翻译破坏页面而给 <html>/<body> 加 translate="no"，这里只尊重局部标记
+    if (el !== document.documentElement && el !== document.body && (el.getAttribute('translate') === 'no' || el.classList?.contains('notranslate'))) return true;
+    const editable = el.getAttribute('contenteditable');
+    return editable !== null && editable !== 'false';
+  }
+
+  function parentOf(node) {
+    return node.parentElement || node.parentNode?.host || null;
+  }
+
+  function blockOf(el) {
+    for (let node = el; node; node = parentOf(node)) if (BLOCK.has(node.localName)) return node;
+    return null;
+  }
+
+  function insideIgnored(el) {
+    for (let node = el; node; node = parentOf(node)) if (ignored(node)) return true;
+    return false;
+  }
+
+  function insideKeep(el) {
+    for (let node = el; node && !BLOCK.has(node.localName); node = parentOf(node)) if (KEEP.has(node.localName)) return true;
+    return false;
+  }
+
+  // 已是目标语言的文字不发送，省请求
+  function alreadyTarget(text) {
+    // 只查第一个非目标语言字母，长段落无需把每个字都分配到数组。
+    if (target === 'zh-CN' || target === 'zh-TW') return (target === 'zh-TW') === traditionalPage && !/(?!\p{Script=Han})\p{L}/u.test(text);
+    if (target === 'ja') return /[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text) && !/(?![\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー])\p{L}/u.test(text);
+    if (target === 'ko') return !/(?![\p{Script=Hangul}\p{Script=Han}])\p{L}/u.test(text);
+    return false;
+  }
+
+  const touched = new Set();
+  const leadingNumbers = new WeakMap(); // 块 -> 第一段文字之前出现的纯数字节点（如 “<span>3</span> hours ago” 里的 3）
+  let scanGeneration = 0;
+
+  function newUnit(anchor, kind) {
+    const unit = { anchor, kind, records: [], state: 0, near: kind === 'title', version: 0, born: scanGeneration, dual: undefined, tr: null };
+    units.add(unit);
+    if (kind !== 'title') {
+      const list = watchers.get(anchor);
+      if (list) {
+        // 已经观察过的元素不会因新增属性再次收到交叉事件。
+        unit.near = list[0].near;
+        unit.view = list[0].view;
+        list.push(unit);
+      } else {
+        watchers.set(anchor, [unit]);
+        intersection.observe(anchor);
+        viewport.observe(anchor);
+      }
+    }
+    return unit;
+  }
+
+  function addText(node, block, keep) {
+    if (!block) return;
+    const known = recordOf.get(node);
+    let carried = null;
+    if (known) {
+      // YouTube 等站点会把已渲染的节点整体搬到新位置：记录跟着搬到新所在的块
+      if (known.unit.anchor === block || known.unit.kind !== 'text') return;
+      if (node.data === known.shown) carried = known; // 节点上显示的是我们写的译文：沿用真正的原文
+      detachRecord(known);
+    }
+    const text = carried ? carried.source : node.data;
+    if (!text.trim()) return;
+    let unit = textUnits.get(block);
+    const letters = LETTER.test(text);
+    if (!keep && !carried) {
+      // 纯数字/符号（如 “Posted <span>3</span> hours ago” 里的 3）只作上下文，单独出现时跳过；
+      // 出现在块里第一段文字之前的先记下，等文字出现时一起收进来，否则译文会丢掉开头的数字
+      if (!letters && !unit) {
+        const early = leadingNumbers.get(block);
+        if (early) early.add(node);
+        else leadingNumbers.set(block, new Set([node]));
+        return;
+      }
+      if (letters && alreadyTarget(text)) return;
+    }
+    if (!unit) {
+      unit = newUnit(block, block.localName === 'title' ? 'title' : 'text');
+      textUnits.set(block, unit);
+      for (const early of leadingNumbers.get(block) || []) {
+        if (early === node || !early.isConnected || recordOf.has(early) || !early.data.trim()) continue;
+        const record = { node: early, unit, keep: false, source: early.data, translated: null, shown: early.data };
+        recordOf.set(early, record);
+        unit.records.push(record);
+        unit.unsorted = true; // 按文档顺序重排
+      }
+      leadingNumbers.delete(block);
+    }
+    const record = carried
+      ? { node, unit, keep, source: carried.source, translated: carried.translated, shown: carried.shown }
+      : { node, unit, keep, source: text, translated: null, shown: text };
+    recordOf.set(node, record);
+    unit.records.push(record);
+    unit.version += 1;
+    unit.dual = undefined;
+    unit.flow = null;
+    if (unit.born !== scanGeneration) unit.unsorted = true; // 旧块里插入了新节点，需按文档顺序重排
+    touched.add(unit);
+  }
+
+  function detachRecord(record) {
+    const unit = record.unit;
+    unit.records = unit.records.filter((item) => item !== record);
+    recordOf.delete(record.node);
+    if (unit.records.length) invalidate(unit);
+    else discardUnit(unit);
+  }
+
+  function invalidate(unit) {
+    if (unit.invalidated) return;
+    unit.invalidated = true;
+    unit.version += 1;
+    unit.dual = undefined;
+    unit.flow = null;
+    for (const record of unit.records) record.translated = null;
+    touched.add(unit);
+  }
+
+  function attributeAllowed(el, name) {
+    if (name === 'value') return el.localName === 'input' && /^(button|reset|submit)$/i.test(el.type) && !el.hasAttribute('name');
+    if (name === 'alt') return /^(img|area|input)$/.test(el.localName);
+    return true;
+  }
+
+  function addAttribute(el, name) {
+    if (!attributeAllowed(el, name)) return;
+    const value = el.getAttribute(name);
+    if (!value || !LETTER.test(value) || alreadyTarget(value)) return;
+    let byName = attrUnits.get(el);
+    if (!byName) attrUnits.set(el, (byName = new Map()));
+    if (byName.has(name)) return;
+    const unit = newUnit(el, 'attr');
+    unit.records.push({ el, attr: name, unit, source: value, translated: null, shown: value });
+    byName.set(name, unit);
+    touched.add(unit);
+  }
+
+  function walk(start, owner, ownerKeep) {
+    const stack = [start, owner, ownerKeep];
+    while (stack.length) {
+      let keep = stack.pop();
+      let block = stack.pop();
+      const node = stack.pop();
+      if (node.nodeType === 3) {
+        addText(node, block, keep);
+        continue;
+      }
+      if (node.nodeType === 1) {
+        if (node.localName === 'ot-tr' && !unitOfTranslation.has(node)) {
+          node.remove();
+          continue;
+        }
+        if (ignored(node, true)) continue;
+        if (BLOCK.has(node.localName)) {
+          block = node;
+          keep = false;
+        } else if (KEEP.has(node.localName)) {
+          keep = true;
+        }
+        for (const name of ATTRS) if (node.hasAttribute(name)) addAttribute(node, name);
+        if (field(node)) continue; // 只处理提示和无 name 的按钮，绝不遍历 textarea 的内容
+      }
+      const children = node.childNodes;
+      for (let index = children.length - 1; index >= 0; index -= 1) stack.push(children[index], block, keep);
+      if (node.shadowRoot) {
+        watch(node.shadowRoot);
+        const shadow = node.shadowRoot.childNodes;
+        for (let index = shadow.length - 1; index >= 0; index -= 1) stack.push(shadow[index], block, keep);
+      }
+    }
+  }
+
+  function scanAll() {
+    const title = document.querySelector('head > title');
+    if (title?.firstChild?.nodeType === 3) addText(title.firstChild, title, false);
+    if (document.body) walk(document.body, document.body, false);
+  }
+
+  function scanRoot(root) {
+    if (!root.isConnected) return;
+    const titleEl = root.nodeType === 3 ? root.parentElement : root;
+    if (titleEl?.localName === 'title') {
+      if (titleEl.firstChild?.nodeType === 3) addText(titleEl.firstChild, titleEl, false);
+      return;
+    }
+    if (root.nodeType === 3) {
+      const parent = parentOf(root);
+      if (parent && !insideIgnored(parent)) addText(root, blockOf(parent), insideKeep(parent));
+      return;
+    }
+    if (insideIgnored(parentOf(root))) return;
+    walk(root, blockOf(root), insideKeep(parentOf(root)));
+  }
+
+  function sortTouched() {
+    for (const unit of touched) {
+      if (!unit.unsorted) continue;
+      unit.records.sort((a, b) => (a.node.compareDocumentPosition(b.node) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+      unit.unsorted = false;
+    }
+    scanGeneration += 1;
+  }
+
+  // 新增或变化的内容：排序、重绘、入队
+  function commitTouched() {
+    sortTouched();
+    for (const unit of touched) {
+      unit.invalidated = false;
+      if (unit.kind === 'title' && context && unit.records[0]) context.title = unit.records[0].source.replace(/\s+/g, ' ').trim().slice(0, 120);
+      repaintQueue.add(unit);
+      if (!translatable(unit)) {
+        now.delete(unit);
+        hot.delete(unit);
+        cold.delete(unit);
+        if (unit.state !== INFLIGHT) unit.state = 0;
+        unit.counted = false;
+      } else if (active()) enqueue(unit);
+      else if (unit.state === DONE && !ready(unit)) unit.state = 0;
+    }
+    touched.clear();
+    scheduleRepaint();
+  }
+
+  // ---------- 调度 ----------
+  const translatable = (unit) => unit.records.some((record) => !record.keep && LETTER.test(record.source));
+
+  function enqueue(unit) {
+    if (unit.state === QUEUED || unit.state === INFLIGHT) return;
+    if (unit.state === DONE && ready(unit)) return;
+    if (!translatable(unit)) return;
+    if (unit.state === FAILED) failed = Math.max(0, failed - 1);
+    if (unit.state === DONE) completed = Math.max(0, completed - 1);
+    if (!unit.counted) {
+      unit.counted = true;
+      total += 1;
+    }
+    unit.state = QUEUED;
+    rewatch(unit.anchor);
+    place(unit);
+    schedulePump();
+  }
+
+  function place(unit) {
+    now.delete(unit);
+    hot.delete(unit);
+    cold.delete(unit);
+    (unit.view ? now : unit.near ? hot : cold).add(unit);
+  }
+
+  function schedulePump() {
+    if (!pumpTimer) pumpTimer = setTimeout(pump, 16);
+  }
+
+  // 两个观察器：near = 视口上下 800px 内（预取），view = 真正在屏幕上（最优先）
+  function visibilityObserver(key, margin) {
+    return new IntersectionObserver((entries) => {
+      warmup = false;
+      clearTimeout(warmupTimer);
+      let moved = false;
+      for (const entry of entries) {
+        const box = entry.boundingClientRect;
+        if (!entry.isIntersecting && !box.width && !box.height) watchProxy(entry.target);
+        for (const unit of watchers.get(entry.target) || []) {
+          unit[key] = entry.isIntersecting;
+          if (unit.state === QUEUED) {
+            place(unit);
+            moved = true;
+          }
+        }
+      }
+      if (moved || mode === 'translating') schedulePump();
+    }, { rootMargin: margin });
+  }
+  // 块本身没有盒子（display: contents、被搬空的容器）时，改看其中文字所在的元素
+  function watchProxy(anchor) {
+    for (const unit of watchers.get(anchor) || []) {
+      if (unit.kind !== 'text' || unit.proxied) continue;
+      const proxy = unit.records.find((record) => record.node.isConnected)?.node.parentElement;
+      if (!proxy || proxy === anchor) continue;
+      unit.proxied = proxy;
+      const list = watchers.get(proxy);
+      if (list) list.push(unit);
+      else {
+        watchers.set(proxy, [unit]);
+        intersection.observe(proxy);
+        viewport.observe(proxy);
+      }
+    }
+  }
+  const released = new WeakSet();
+  function releaseWatch(anchor) {
+    const list = watchers.get(anchor);
+    if (!list || list.some((unit) => unit.state !== DONE) || released.has(anchor)) return;
+    released.add(anchor);
+    intersection.unobserve(anchor);
+    viewport.unobserve(anchor);
+  }
+  function rewatch(anchor) {
+    if (!released.has(anchor)) return;
+    released.delete(anchor);
+    intersection.observe(anchor);
+    viewport.observe(anchor);
+  }
+  const intersection = visibilityObserver('near', '800px 0px');
+  const viewport = visibilityObserver('view', '0px');
+
+  function cleanText(record) {
+    const core = record.source.trim();
+    // 只有内部含换行时才查样式；pre-wrap 等保留换行（如推文），其余折叠空白以减少字数
+    const preserveLines = record.node && core.includes('\n') && /pre|break-spaces/.test(getComputedStyle(record.node.parentElement || document.body).whiteSpace);
+    return preserveLines ? core : core.replace(/\s+/g, ' ');
+  }
+
+  function escapeHTML(text) {
+    return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>');
+  }
+
+  function splitLong(text) {
+    if (text.length <= SEGMENT_CHARS) return [text];
+    const pieces = [];
+    let rest = text;
+    while (rest.length > SEGMENT_CHARS) {
+      const window = rest.slice(0, SEGMENT_CHARS);
+      const cut = Math.max(window.lastIndexOf('. '), window.lastIndexOf('。'), window.lastIndexOf('! '), window.lastIndexOf('? '), window.lastIndexOf('\n'));
+      let at = cut > SEGMENT_CHARS * 0.4 ? cut + 1 : SEGMENT_CHARS;
+      if (/[\uD800-\uDBFF]/.test(rest[at - 1])) at -= 1;
+      pieces.push(rest.slice(0, at));
+      rest = rest.slice(at);
+    }
+    if (rest) pieces.push(rest);
+    return pieces;
+  }
+
+  // unit -> 若干段落；多文本节点的块用 <a i=N> 标记保留行内结构
+  function segmentsOf(unit) {
+    dropDisconnected(unit);
+    if (!translatable(unit)) return [];
+    const segments = [];
+    let current = [];
+    let length = 0;
+    for (const record of unit.records) {
+      for (const piece of splitLong(cleanText(record))) {
+        if (current.length && length + piece.length > SEGMENT_CHARS) {
+          segments.push(current);
+          current = [];
+          length = 0;
+        }
+        current.push({ record, piece });
+        length += piece.length + 12;
+      }
+    }
+    if (current.length) segments.push(current);
+    return segments.map((group) => ({
+      parts: group,
+      html: group.length === 1 ? escapeHTML(group[0].piece) : group.map((part, index) => `<a i=${index}${part.record.keep ? ' class="notranslate"' : ''}>${escapeHTML(part.piece)}</a>`).join('')
+    }));
+  }
+
+  function takeBatch() {
+    const batch = [];
+    let chars = 0;
+    const limit = now.size ? 1200 : hot.size ? 2500 : 16000; // 眼前内容用小批次，最快出结果
+    for (const set of scope === 'full' ? [now, hot, cold] : [now, hot]) {
+      for (const unit of set) {
+        set.delete(unit);
+        const segments = unit.anchor.isConnected ? segmentsOf(unit) : [];
+        if (!segments.length) {
+          unit.state = 0;
+          if (unit.counted) {
+            unit.counted = false;
+            total = Math.max(0, total - 1);
+          }
+          continue;
+        }
+        unit.state = INFLIGHT;
+        batch.push({ unit, segments, version: unit.version });
+        chars += segments.reduce((sum, segment) => sum + segment.html.length, 0);
+        if (chars >= limit || batch.length >= 200) return batch;
+      }
+    }
+    return batch;
+  }
+
+  function pump() {
+    pumpTimer = 0;
+    if (!active() || warmup) return;
+    while (inflight < MAX_INFLIGHT && (now.size || hot.size || (scope === 'full' && cold.size))) {
+      const batch = takeBatch();
+      if (!batch.length) break;
+      inflight += 1;
+      const session = run;
+      translateBatch(batch, session).finally(() => {
+        if (session !== run) return;
+        inflight -= 1;
+        schedulePump();
+      });
+    }
+    if (!inflight && !now.size && !hot.size && (scope !== 'full' || !cold.size)) finish();
+  }
+
+  function finish() {
+    recount();
+    const first = mode === 'translating';
+    const newError = failed && mode !== 'error';
+    if (!total) {
+      mode = 'translated';
+      report('页面已是目标语言');
+      if (first) toast.show('无需翻译', 'done', true);
+      return;
+    }
+    mode = failed ? 'error' : 'translated';
+    const pendingScroll = scope !== 'full' && cold.size;
+    const text = failed ? `${failed} 段未完成：${lastError || '请重试'}`
+      : notice || (blockedFrames ? `已完成，${blockedFrames} 个嵌入框架无法访问` : pendingScroll ? '已翻译可见内容，滚动时自动继续' : '整页翻译完成');
+    report(text);
+    if (first || newError) {
+      toast.show(failed ? text : notice || (pendingScroll ? '可见内容已翻译' : '翻译完成'), failed ? 'error' : notice ? 'warn' : 'success', true);
+    }
+  }
+
+  async function translateBatch(batch, session) {
+    const results = new Map();
+    for (const item of batch) {
+      for (const segment of item.segments) {
+        if (!memo.has(segment.html)) continue;
+        const value = memo.get(segment.html);
+        memo.delete(segment.html); // 命中即移到末尾（LRU）
+        memo.set(segment.html, value);
+        results.set(segment.html, value);
+      }
+    }
+    const unique = [...new Set(batch.flatMap((item) => item.segments.map((segment) => segment.html)).filter((html) => !results.has(html)))];
+    try {
+      if (unique.length) {
+        const response = await send({ type: 'OT_TRANSLATE_TEXTS', target, context, texts: unique });
+        if (response?.error) throw new Error(response.error);
+        if (!Array.isArray(response?.translations) || response.translations.length !== unique.length ||
+            response.translations.some(text => typeof text !== 'string' || !text.trim())) {
+          throw new Error('翻译服务未返回完整译文，请重试');
+        }
+        if (session !== run) return;
+        if (response.notice && !notice) {
+          notice = response.notice;
+        }
+        unique.forEach((html, index) => {
+          results.set(html, response.translations[index]);
+          memo.set(html, response.translations[index]);
+        });
+        while (memo.size > 8000) memo.delete(memo.keys().next().value);
+      }
+    } catch (error) {
+      if (session !== run) return;
+      lastError = error.message;
+      for (const { unit, version } of batch) {
+        if (!units.has(unit)) continue;
+        if (version === unit.version) unit.state = FAILED;
+        else {
+          unit.state = 0;
+          if (active()) enqueue(unit);
+        }
+      }
+      report();
+      return;
+    }
+    if (session !== run) return;
+    flushPageMutations();
+    const painted = [];
+    for (const { unit, segments, version } of batch) {
+      if (!units.has(unit)) continue; // 在途期间已被清理
+      if (unit.version !== version) {
+        unit.state = 0;
+        if (active()) enqueue(unit);
+        continue;
+      }
+      apply(unit, segments, results);
+      unit.state = DONE;
+      releaseWatch(unit.anchor);
+      painted.push(unit);
+    }
+    schedulePaint(painted);
+    report();
+  }
+
+  // ---------- 解析译文 ----------
+  const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+  function decodeHTML(html) {
+    return html
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/?[a-z][^>]*>/gi, '')
+      .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+\d*);/gi, (match, code) => {
+        if (code[0] === '#') {
+          const value = code[1] === 'x' || code[1] === 'X' ? parseInt(code.slice(2), 16) : parseInt(code.slice(1), 10);
+          return Number.isFinite(value) && value <= 0x10ffff ? String.fromCodePoint(value) : match;
+        }
+        const name = code.toLowerCase();
+        return Object.hasOwn(ENTITIES, name) ? ENTITIES[name] : match;
+      });
+  }
+
+  const TAG = /<a\s+i\s*=\s*["']?(\d+)["']?[^>]*>|<\/a\s*>/gi;
+  function splitTagged(html, count) {
+    const output = new Array(count).fill(null);
+    const order = [];
+    let current = -1;
+    let previous = -1;
+    let leading = '';
+    let last = 0;
+    const append = (text) => {
+      if (!text) return;
+      const id = current >= 0 ? current : previous;
+      if (id >= 0) output[id] = (output[id] ?? '') + text;
+      else leading += text;
+    };
+    TAG.lastIndex = 0;
+    for (let match; (match = TAG.exec(html));) {
+      append(html.slice(last, match.index));
+      if (match[1] !== undefined) {
+        const id = Number(match[1]);
+        current = id < count ? id : -1;
+        if (current >= 0 && !order.includes(current)) order.push(current);
+        if (current >= 0 && leading) {
+          output[current] = leading + (output[current] ?? '');
+          leading = '';
+        }
+      } else {
+        if (current >= 0) previous = current;
+        current = -1;
+      }
+      last = TAG.lastIndex;
+    }
+    append(html.slice(last));
+    if (leading && output.every((text) => text == null)) output.fill('').splice(0, 1, leading); // 标记全丢：整句放第一处
+    return { values: output.map((text) => (text == null ? null : decodeHTML(text))), order };
+  }
+
+  // 译文语序与原文不同（如 “Posted 3 hours ago” → “3 小时前发布”）：
+  // 不含链接/代码时按译文顺序依次写回，读起来通顺；否则按标记对位，保证链接文字正确
+  function mapParts(parts, html) {
+    const { values, order } = splitTagged(html, parts.length);
+    const reordered = order.some((id, index) => index > 0 && id < order[index - 1]);
+    let inPlace = values;
+    if (reordered && order.length === parts.length && !parts.some((part) => part.record.keep || part.record.node?.parentElement?.closest('a,button'))) {
+      inPlace = order.map((id) => values[id]);
+    }
+    return { inPlace, values, order };
+  }
+
+  function fit(original, translated) {
+    let core = translated.trim();
+    if (target.startsWith('zh') && /\p{Script=Han}\.$/u.test(core)) core = `${core.slice(0, -1)}。`;
+    const lead = original.match(/^\s*/)[0];
+    const trail = original.match(/\s*$/)[0];
+    if (!cjkTarget()) return lead + core + trail;
+    return (lead && /^[\x21-\x7e]/.test(core) ? ' ' : '') + core + (trail && /[\x21-\x7e]$/.test(core) ? ' ' : '');
+  }
+
+  // flow：按译文语序排列的片段（含所属节点），双语模式据此排出语序正确、链接/代码位置正确的译文
+  function apply(unit, segments, results) {
+    // 单文本段落和提示语没有行内结构，不分配分段映射或另存一份语序。
+    if (unit.records.length === 1 && segments.length === 1) {
+      const record = unit.records[0];
+      const value = decodeHTML(results.get(segments[0].html));
+      record.translated = value.trim() ? fit(record.source, value) : record.source;
+      unit.flow = null;
+      return;
+    }
+    const pieces = new Map(unit.records.map((record) => [record, []]));
+    const flow = [];
+    for (const segment of segments) {
+      const result = results.get(segment.html) ?? memo.get(segment.html) ?? '';
+      if (segment.parts.length === 1) {
+        const value = decodeHTML(result);
+        pieces.get(segment.parts[0].record)?.push(value);
+        flow.push({ record: segment.parts[0].record, text: value });
+        continue;
+      }
+      const { inPlace, values, order } = mapParts(segment.parts, result);
+      segment.parts.forEach((part, index) => pieces.get(part.record)?.push(inPlace[index] ?? part.piece));
+      const sequence = order.length ? order : segment.parts.map((_, index) => index);
+      for (const id of sequence) {
+        const part = segment.parts[id];
+        flow.push({ record: part.record, text: part.record.keep ? part.piece : values[id] ?? part.piece });
+      }
+    }
+    if (cjkTarget()) for (const item of flow) item.text = item.text.trim();
+    unit.flow = flow;
+    for (const record of unit.records) {
+      if (record.keep) {
+        record.translated = record.source;
+        continue;
+      }
+      let value = fit(record.source, pieces.get(record).join(cjkTarget() ? '' : ' '));
+      // 链接/按钮文字被并到别处时保留原文，避免可点区域消失
+      if (!value.trim() && record.node?.parentElement?.closest('a,button,label')) value = record.source;
+      record.translated = value;
+    }
+  }
+
+  // ---------- 呈现：原文 / 仅译文 / 双语对照 ----------
+  const ready = (unit) => unit.records.length > 0 && unit.records.every((record) => record.translated != null);
+
+  function setShown(record, value) {
+    if (record.shown === value) return;
+    record.shown = value;
+    if (record.node) {
+      if (record.node.isConnected && record.node.data !== value) record.node.data = value;
+    } else if (record.el.isConnected && attributeAllowed(record.el, record.attr) && record.el.getAttribute(record.attr) !== value) {
+      record.el.setAttribute(record.attr, value);
+    }
+  }
+
+  // 双语只用于正文段落；菜单、按钮、短标签、弹性布局容器原地替换，避免撑乱排版
+  function decideDual(unit) {
+    if (unit.kind !== 'text' || NO_DUAL.has(unit.anchor.localName)) return false;
+    if (unit.anchor.closest(UI_AREA)) return false;
+    if (!/^(block|list-item|table-cell|flow-root|table-caption)$/.test(getComputedStyle(unit.anchor).display)) return false;
+    // 屏幕阅读器专用的隐藏文字（如 BBC 的 “30 minutes ago”、GitHub 的提示）不放进双语译文
+    for (const record of unit.records) record.hidden = invisible(record.node.parentElement) || (record.node.parentElement?.shadowRoot && !record.node.assignedSlot);
+    // 只按看得见的文字判断长短；“Fork 43.8k” 这类按钮计数只算 1 个词，原地替换
+    const text = unit.records.filter((record) => !record.hidden && !record.keep).map((record) => record.source).join(' ');
+    const words = (text.match(/\p{L}{2,}/gu) || []).length;
+    const cjk = (text.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu) || []).length;
+    return words >= 3 || cjk >= 6;
+  }
+
+  function invisible(el) {
+    if (!el) return true;
+    if (el.checkVisibility && !el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return true;
+    const rect = el.getBoundingClientRect();
+    return rect.width <= 1 || rect.height <= 1;
+  }
+
+  function translationElement(unit) {
+    const box = document.createElement('ot-tr');
+    box.setAttribute('data-opentranslate-ignore', '');
+    box.setAttribute('translate', 'no');
+    box.lang = target;
+    box.style.display = 'block';
+    box.style.marginTop = '0.3em';
+    let link = null;
+    let linkCopy = null;
+    let lastChar = '';
+    for (const { record, text: piece } of unit.flow || unit.records.map((item) => ({ record: item, text: item.translated }))) {
+      if (!piece || record.hidden) continue;
+      // 中日韩译文里拉丁字母/数字相邻时补空格，避免 “由edent6 小时前” 这样粘连
+      const text = cjkTarget() && /[A-Za-z0-9]/.test(lastChar) && /^[A-Za-z0-9]/.test(piece) ? ` ${piece}` : piece;
+      lastChar = piece.slice(-1);
+      const parent = record.node.parentElement;
+      const anchor = parent?.closest('a[href]');
+      const ownLink = anchor && anchor !== unit.anchor && unit.anchor.contains(anchor) ? anchor : null;
+      let host = box;
+      if (ownLink) {
+        if (ownLink !== link) {
+          link = ownLink;
+          linkCopy = document.createElement('a');
+          linkCopy.href = ownLink.href;
+          if (ownLink.target) linkCopy.target = ownLink.target;
+          box.append(linkCopy);
+        }
+        host = linkCopy;
+      } else {
+        link = null;
+      }
+      if (record.keep && parent && KEEP.has(parent.localName)) {
+        const code = document.createElement(parent.localName);
+        code.textContent = text;
+        host.append(code);
+      } else {
+        host.append(text);
+      }
+    }
+    return box;
+  }
+
+  function insertionPoint(unit) {
+    let node = unit.records.at(-1).node;
+    while (node.parentNode && node.parentNode !== unit.anchor && node.parentNode.nodeType === 1) node = node.parentNode;
+    return node;
+  }
+
+  function placeTranslation(unit) {
+    const key = unit.records.map((record) => record.translated).join('\u0001');
+    if (unit.tr && unit.trKey === key && unit.tr.isConnected) return false;
+    unit.tr?.remove();
+    unit.tr = translationElement(unit);
+    unit.trKey = key;
+    unitOfTranslation.set(unit.tr, unit);
+    insertionPoint(unit).after(unit.tr);
+    return true;
+  }
+
+  function removeTranslation(unit) {
+    if (!unit.tr) return;
+    unit.tr.remove();
+    unit.tr = null;
+    unit.trKey = '';
+  }
+
+  // 译文与原文相同（专有名词、本就是目标语言）时不重复显示
+  const unchanged = (unit) => unit.records.every((record) => record.hidden || record.translated.replace(/\s+/g, ' ').trim() === record.source.replace(/\s+/g, ' ').trim());
+
+  function paint(unit) {
+    const show = active() && ready(unit);
+    const dual = show && display === 'bilingual' && unit.dual && !unchanged(unit);
+    for (const record of unit.records) setShown(record, show && !dual ? record.translated : record.source);
+    if (dual) return placeTranslation(unit);
+    removeTranslation(unit);
+    return false;
+  }
+
+  // 读写分离：先统一读布局，再统一写 DOM，最后一次性检查溢出
+  function paintUnits(list) {
+    if (!list.length) return;
+    flushPageMutations();
+    if (display === 'bilingual' && active()) {
+      for (const unit of list) if (unit.dual === undefined && ready(unit) && unit.anchor.isConnected) unit.dual = decideDual(unit);
+    }
+    const placed = list.filter((unit) => units.has(unit) && paint(unit));
+    // 固定高度或截断的卡片放不下双语：改为原地替换
+    const cramped = placed.filter((unit) => [unit.anchor, unit.anchor.parentElement].some((el) => {
+      if (!el) return false;
+      const style = getComputedStyle(el);
+      return (/hidden|clip/.test(style.overflowY) || style.webkitLineClamp !== 'none') && el.scrollHeight > el.clientHeight + 2;
+    }));
+    for (const unit of cramped) {
+      unit.dual = false;
+      paint(unit);
+    }
+    observer.takeRecords(); // 丢弃自己写入产生的变更
+  }
+
+  // 多个批次同一帧内返回时合并成一次读写，避免反复强制重排
+  const paintQueue = new Set();
+  let paintFrame = 0;
+  let paintAsTimer = false;
+  function schedulePaint(list) {
+    for (const unit of list) paintQueue.add(unit);
+    if (paintFrame) return;
+    const flush = () => {
+      paintFrame = 0;
+      const pendingList = [...paintQueue].filter((unit) => units.has(unit));
+      paintQueue.clear();
+      paintUnits(pendingList);
+    };
+    paintAsTimer = document.hidden;
+    paintFrame = paintAsTimer ? setTimeout(flush, 50) : requestAnimationFrame(flush);
+  }
+
+  function paintAll() {
+    paintUnits([...units]);
+  }
+
+  function scheduleRepaint() {
+    if (!repaintTimer) {
+      repaintTimer = setTimeout(() => {
+        repaintTimer = 0;
+        const list = [...repaintQueue].filter((unit) => units.has(unit));
+        repaintQueue.clear();
+        paintUnits(list);
+      }, 60);
+    }
+  }
+
+  // 顶部状态栏只在主框架出现。收起不取消翻译，也不在每次滚动后重新弹出。
+  const toast = (() => {
+    let host, box, face, badge, label, select, current, announce, timer;
+    let dismissed = false;
+    const defaultColor = VersoAppearance.normalize({}).themeColor;
+    let themeColor;
+    function setThemeColor(value) {
+      themeColor = VersoAppearance.normalize({ themeColor: value }).themeColor;
+      applyTheme();
+    }
+    function applyTheme() {
+      if (!box || !themeColor) return;
+      // 仅在原色与白色或 #2b2c32 面板对比不足 3:1 时，按线性亮度混入黑或白。
+      const y = VersoAppearance.luminance(themeColor);
+      box.style.setProperty('--brand-light', y > .30 ? `color-mix(in srgb-linear, ${themeColor} ${29 / y}%, black)` : themeColor);
+      box.style.setProperty('--brand-dark', y < .18 ? `color-mix(in srgb-linear, ${themeColor} ${82 / (1 - y)}%, white)` : themeColor);
+    }
+    if (window === top) {
+      chrome.storage.local.get('themeColor').then(stored => {
+        if (!themeColor) setThemeColor(stored.themeColor); // 后到的初始读取不能覆盖新的设置
+      }).catch(() => {});
+    }
+    const customPicker = globalThis.CSS?.supports?.('(appearance: base-select) and selector(select::picker(select))');
+    const pickerOpen = () => customPicker && select?.matches(':open');
+    const css = `
+      :host { all: initial; position: fixed; z-index: 2147483647; top: max(12px, env(safe-area-inset-top));
+        left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 16px); pointer-events: none; }
+      .bar {
+        --brand-light: ${defaultColor}; --brand-dark: ${defaultColor}; --brand: var(--brand-light);
+        --ink: #24252b; --muted: #60636d; --panel: #fff; --hover: #f1f2f5;
+        --out: cubic-bezier(.23,1,.32,1);
+        font: 500 13px/1.4 -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", system-ui, sans-serif;
+        position: relative; color: var(--ink); color-scheme: light dark; direction: ltr;
+        filter: drop-shadow(0 1px 2px #10131821) drop-shadow(0 3px 9px #10131812);
+        visibility: hidden; opacity: 0; transform: translateY(-5px);
+        transition: opacity 150ms ease, transform 200ms var(--out), visibility 0s 200ms;
+      }
+      .bar.on { visibility: visible; opacity: 1; transform: none; transition-delay: 0s; }
+      @starting-style { .bar.on { opacity: 0; transform: translateY(-5px); } }
+      /* Clip only the background so the label and the check keep their proportions. */
+      .bar::before { content: ""; position: absolute; inset: 0; background: var(--panel);
+        clip-path: inset(0 0 round 17px); }
+      .compact::before { clip-path: inset(0 calc(50% - 17px) round 17px);
+        transition: clip-path 250ms cubic-bezier(.77,0,.175,1); }
+      .face { display: flex; position: relative; align-items: center; min-height: 34px; box-sizing: border-box;
+        gap: 6px; padding: 4px 5px 4px 12px; transition: opacity 125ms ease; }
+      .on:not(.compact) .face { pointer-events: auto; }
+      .compact .face { opacity: 0; }
+      .check { position: absolute; inset: 0; margin: auto; color: var(--brand); opacity: 0;
+        transform: scale(.85); transition: opacity 125ms ease, transform 180ms var(--out); }
+      .check path { stroke-width: 2.6; }
+      .compact .check { opacity: 1; transform: none; transition-delay: 125ms; }
+      .announce { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+      .badge, button { display: grid; place-items: center; flex: none; color: var(--brand); }
+      .badge path, .to path { stroke-width: 2; }
+      .on.busy .badge { animation: spin .9s linear infinite; }
+      .warn .badge, .error .badge { color: light-dark(#b53428, #ffaca5); }
+      .warn, .error { max-width: 380px; }
+      .status { min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+      .busy .status { flex: none; min-width: 3em; text-align: center; }
+      .to { display: flex; align-items: center; position: relative; gap: 3px; min-width: 0; height: 26px;
+        padding: 0 4px; color: var(--muted); border-radius: 7px; font-weight: 400; }
+      .to[hidden] { display: none; }
+      .to > svg { flex: none; }
+      .to span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+      select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; font: inherit; }
+      @supports (appearance: base-select) and selector(select::picker(select)) {
+        select, select::picker(select) { appearance: base-select; }
+        select { anchor-name: --verso-target; opacity: 1; color: transparent; background: transparent; border: 0; outline: none; padding: 0; min-width: 0; }
+        select::picker-icon, option::checkmark { display: none; }
+        .to:has(select:open) { background: var(--hover); }
+        select::picker(select) {
+          position: fixed; position-anchor: --verso-target; position-area: bottom span-right; justify-self: start;
+          position-try-fallbacks: flip-inline;
+          box-sizing: border-box; width: min(192px, 100vw - 16px); min-width: 0; max-height: min(352px, 100dvh - 80px);
+          overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; margin: 9px 0 5px; padding: 5px;
+          border: 1px solid light-dark(#e4e5e7, #494a4e); border-radius: 12px; background: var(--panel);
+          color: var(--ink); font: inherit; box-shadow: 0 6px 24px #10131818, 0 1px 4px #1013180d;
+        }
+        option { display: flex; align-items: center; justify-content: space-between; gap: 8px; box-sizing: border-box;
+          height: 34px; padding: 0 10px; border-radius: 7px; background: transparent; color: var(--ink);
+          font: inherit; font-weight: 400; cursor: pointer; white-space: nowrap; outline: none; }
+        option:hover, option:focus-visible { background: var(--hover); }
+        option:checked { font-weight: 500; }
+        option svg { color: var(--muted); }
+        option:not(:checked) svg { visibility: hidden; }
+      }
+      button { border: 0; width: 26px; height: 26px; border-radius: 50%; background: transparent;
+        color: var(--muted); cursor: pointer; padding: 0; }
+      @media (hover: hover) and (pointer: fine) {
+        button:hover, .to:hover { background: var(--hover); color: var(--ink); }
+      }
+      .to:has(select:focus-visible), button:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
+      @keyframes spin { to { transform: rotate(360deg); } }
+      @media (prefers-color-scheme: dark) {
+        .bar { --ink: #f6f6f7; --muted: #c2c4ce; --brand: var(--brand-dark); --hover: #414248; --panel: #2b2c32; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .bar, .bar.on, .bar .check { transform: none; transition-property: opacity, visibility; }
+        .bar::before, .face { transition: none; }
+        .on.busy .badge { animation: none; }
+      }`;
+
+    function build() {
+      if (host?.isConnected) return;
+      host = document.createElement('ot-toast');
+      host.setAttribute('data-opentranslate-ignore', '');
+      const root = host.attachShadow({ mode: 'closed' });
+      const make = (tag, className, parent, text) => {
+        const el = document.createElement(tag);
+        el.className = className;
+        if (text) el.textContent = text;
+        parent.append(el);
+        return el;
+      };
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(css);
+      root.adoptedStyleSheets = [sheet];
+      box = make('div', 'bar', root);
+      applyTheme();
+      box.lang = 'zh-CN';
+      announce = make('span', 'announce', box);
+      announce.setAttribute('role', 'status');
+      announce.setAttribute('aria-atomic', 'true');
+      face = make('div', 'face', box);
+      badge = make('span', 'badge', face);
+      label = make('span', 'status', face);
+      label.setAttribute('aria-hidden', 'true');
+      const check = VersoIcon('tick', 21);
+      check.classList.add('check');
+      box.append(check);
+      const to = make('div', 'to', face);
+      current = make('span', '', to);
+      current.setAttribute('aria-hidden', 'true');
+      to.append(VersoIcon('down', 12));
+      select = make('select', '', to);
+      select.setAttribute('aria-label', '翻译为');
+      OpenTranslate.fillSelect(select);
+      if (customPicker) {
+        for (const option of select.options) option.append(VersoIcon('tick', 16));
+      }
+      select.addEventListener('change', async () => {
+        const code = select.value;
+        // Chromium restores focus after dispatching change from the native picker.
+        // Release it after the menu closes so a completed toast can still recede.
+        const picker = select;
+        requestAnimationFrame(() => {
+          if (picker === select && !pickerOpen()) picker.blur();
+        });
+        if (code === target) return;
+        current.textContent = select.title = OpenTranslate.language(code).label;
+        const result = await send({ type: 'OT_CHANGE_TARGET', target: code }).catch(() => null);
+        if (!result?.ok) {
+          select.value = target;
+          current.textContent = select.title = OpenTranslate.language(target).label;
+          show(result?.error || '切换语言失败，请重试', 'error', true);
+        }
+      });
+      const close = make('button', '', face);
+      close.type = 'button';
+      close.title = '收起提示（翻译会继续）';
+      close.setAttribute('aria-label', '收起翻译状态栏');
+      close.append(VersoIcon('close', 14));
+      close.addEventListener('click', dismiss);
+      box.addEventListener('keydown', (event) => {
+        event.stopPropagation();
+        if (event.key === 'Escape' && !pickerOpen() && event.target.localName !== 'option') dismiss();
+      });
+      box.addEventListener('pointerenter', () => clearTimeout(timer));
+      box.addEventListener('pointerleave', scheduleHide);
+      box.addEventListener('focusin', () => clearTimeout(timer));
+      box.addEventListener('focusout', () => queueMicrotask(scheduleHide));
+      flushPageMutations();
+      document.documentElement.append(host);
+      observer.takeRecords();
+    }
+
+    function scheduleHide() {
+      clearTimeout(timer);
+      if (!box?.classList.contains('on') || box.classList.contains('busy') ||
+          box.matches(':hover, :focus-within') || pickerOpen()) return;
+      // Keep the target picker usable if the translation finishes during a selection.
+      const compact = box.classList.contains('success');
+      if (compact) {
+        face.inert = true;
+        box.classList.add('compact');
+      }
+      timer = setTimeout(() => {
+        if (!pickerOpen() && !box?.matches(':hover, :focus-within')) hide();
+      }, compact ? 850 : box.classList.contains('done') ? 1450 : 5000);
+    }
+
+    function show(text, kind, page = false) {
+      if (window !== top) return;
+      if (kind === 'busy') dismissed = false;
+      else if (page && dismissed) return;
+      // 字幕或服务切换提示不抢走整页翻译的进度。
+      if (!page && mode === 'translating' && box?.classList.contains('busy')) return;
+      build();
+      const success = kind === 'success';
+      const to = select.parentElement;
+      if (!pickerOpen()) {
+        to.hidden = !page || (kind !== 'busy' && !success);
+        if (!to.hidden) {
+          current.textContent = OpenTranslate.language(target).label;
+          select.title = current.textContent;
+          select.value = target;
+        }
+      }
+      box.className = `bar on ${kind}`;
+      box.inert = face.inert = false;
+      announce.textContent = text;
+      scheduleHide();
+      // Fade the existing row unchanged while its background folds into the check.
+      if (box.classList.contains('compact')) return;
+      badge.replaceChildren(VersoIcon(kind === 'busy' ? 'spin' : success || kind === 'done' ? 'tick' : 'alert', 16));
+      label.textContent = success ? '已翻译' : text;
+      label.title = text;
+      update();
+    }
+
+    function update() {
+      if (!box?.matches('.on.busy') || mode !== 'translating') return;
+      const full = scope === 'full' && total;
+      const value = full && completed ? Math.floor(100 * completed / total) + '%' : '翻译中';
+      if (label.textContent !== value) label.textContent = value;
+      if (full) label.title = `已翻译 ${completed} / ${total} 段`;
+    }
+
+    function dismiss() {
+      if (mode === 'translating') dismissed = true;
+      hide();
+    }
+
+    function hide() {
+      clearTimeout(timer);
+      if (box) {
+        box.inert = true;
+        box.classList.remove('on');
+      }
+    }
+
+    function destroy() {
+      hide();
+      host?.remove();
+      host = box = null;
+    }
+
+    return { show, update, hide, destroy, setThemeColor };
+  })();
+
+  // ---------- 视频字幕：YouTube 中文字幕 ----------
+  // 优先使用播放器请求过的整条字幕轨，按播放位置提前翻译。直播、轨道迟到或缺段时读取屏幕上的字幕。
+  // 仅在能显示当前译文时隐藏原生字幕。
+  const subtitles = (() => {
+    const isYouTube = () => /(^|\.)youtube\.com$/.test(location.hostname);
+    const CHUNK = 16;              // 每次请求翻译的整句数
+    const AHEAD = 3;               // 从当前位置起提前翻译的批数
+    const FONT = '"YouTube Noto", Roboto, Arial, Helvetica, Verdana, sans-serif';
+    const CJK = '"PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
+    const TAG = /^[[(（【♪].*[\])）】♪]$/;           // [Music]、(Laughter) 这类声音标注，单独成句
+    const END = /[.?!。？！…][”"')\]]*$/;             // 句末
+    const trackUrls = new Map();   // 视频 ID -> 播放器请求过的字幕轨地址
+    const own = new Set();         // 自己下载字幕产生的请求，不当作播放器换轨
+    let offsets = {};              // 控制栏显示 / 隐藏时，原生字幕离播放器底部的距离
+    let enabled = false;
+    let visible = false;
+    let engine = 'google';
+    let generation = 0;            // 换视频、换语言、换翻译服务后，旧请求的结果作废
+    let activeId = '';
+    let activeKey = '';
+    let language = '';
+    let activatedButton = null;
+    let track = null;
+    let attempted = null;          // 每次播放器请求最多跟进一次，即使重试时地址相同也能恢复
+    let loading = null;
+    let warned = false;
+    let live = null;               // 退回模式：读屏幕上的字幕
+    let resources = null;          // 监听页面资源请求（字幕轨地址）
+    let look = null;               // 从原生字幕取到的样式
+    let host, wrap, line, hideSheet, timer = 0;
+
+    const CSS = `
+      :host { all: initial; }
+      .wrap { position: absolute; left: 0; right: 0; bottom: 2%; z-index: 40; display: flex; justify-content: center; pointer-events: none; }
+      .wrap[hidden] { display: none; }
+      .text { max-width: min(92%, 22em); text-align: center; text-wrap: balance; line-height: 1.45; -webkit-font-smoothing: antialiased;
+        font-family: var(--font); font-size: var(--size); font-weight: var(--weight, 400); color: var(--color, #fff); text-shadow: var(--shadow, none); }
+      .text span { padding: 0 .25em; background: var(--bg, rgba(8, 8, 8, .75)); -webkit-box-decoration-break: clone; box-decoration-break: clone; }`;
+
+    const player = () => (location.pathname.startsWith('/shorts/') &&
+      document.querySelector('ytd-reel-video-renderer[is-active] .html5-video-player, ytm-reel-video-renderer[is-active] .html5-video-player')) ||
+      document.querySelector('#movie_player') || document.querySelector('.html5-video-player');
+    const videoId = () => (location.pathname === '/watch' && new URLSearchParams(location.search).get('v')) ||
+      location.pathname.match(/^\/(?:shorts|live|embed)\/([\w-]+)/)?.[1] || '';
+    const trackKey = (url) => ['lang', 'kind', 'name', 'tlang'].map((key) => url.searchParams.get(key) || '').join('|');
+    const videoContext = () => ({
+      title: (document.querySelector('h1.ytd-watch-metadata')?.textContent || document.title.replace(/ - YouTube$/, '')).replace(/\s+/g, ' ').trim().slice(0, 120),
+      host: 'youtube.com'
+    });
+
+    // 记下播放器请求的字幕轨地址；当前视频换了字幕轨（在播放器里改了语言）就重新载入
+    function remember(entries) {
+      for (const entry of entries) {
+        if (!entry.name.includes('/api/timedtext') || own.delete(entry.name)) continue;
+        try {
+          const url = new URL(entry.name);
+          if (url.origin !== location.origin || url.pathname !== '/api/timedtext') continue;
+          const id = url.searchParams.get('v');
+          if (!id || !url.searchParams.get('lang')) continue;
+          trackUrls.delete(id);
+          trackUrls.set(id, url);
+          if (trackUrls.size > 24) trackUrls.delete(trackUrls.keys().next().value);
+        } catch {}
+      }
+    }
+
+    // 首次可用时打开一次。不要反复切换 CC，也不因按钮未就绪而永久跳过这个视频。
+    function captionsOn(playerEl) {
+      const button = playerEl.querySelector('.ytp-subtitles-button');
+      if (!button || activatedButton === button || button.disabled ||
+        button.getAttribute('aria-disabled') === 'true' || button.style.display === 'none') return;
+      const pressed = button.getAttribute('aria-pressed');
+      if (pressed !== 'true' && pressed !== 'false') return;
+      activatedButton = button;
+      if (pressed === 'false') button.click();
+    }
+
+    async function load(url) {
+      attempted = url;
+      const run = generation;
+      const controller = new AbortController();
+      loading = controller;
+      const timeout = setTimeout(() => controller.abort(), 7000);
+      try {
+        const result = await download(url, controller.signal);
+        if (run === generation && videoId() === activeId) track = result;
+      } catch {
+        // 空响应、超时和直播都可以继续用读屏字幕
+      } finally {
+        clearTimeout(timeout);
+        if (loading === controller) loading = null;
+      }
+    }
+
+    async function download(url, signal) {
+      const address = new URL(url.href);
+      address.searchParams.set('fmt', 'json3');
+      address.searchParams.delete('tlang'); // YouTube 自带的自动翻译：取原文，由我们来翻
+      own.add(address.href);
+      if (own.size > 24) own.delete(own.values().next().value);
+      const response = await fetch(address.href, { credentials: 'same-origin', signal });
+      const body = response.ok ? await response.text() : '';
+      const data = body ? JSON.parse(body) : null;
+      if (!Array.isArray(data?.events)) throw new Error('字幕为空');
+      const result = build({ kind: address.searchParams.get('kind'), events: data.events });
+      if (!result.cues.length) throw new Error('字幕为空');
+      return result;
+    }
+
+    // 人工字幕合并成整句；自动生成的字幕按停顿和长度切成句
+    function build(current) {
+      current.cues = current.kind === 'asr' ? fromWords(current.events) : fromLines(current.events);
+      current.chunks = new Array(Math.ceil(current.cues.length / CHUNK)).fill(0);
+      current.pauseUntil = 0;
+      current.inflight = 0;
+      return current;
+    }
+
+    // 人工字幕：一条常是半句话，按句末标点合并成整句（不超过约两行中文、7 秒）
+    function fromLines(events) {
+      const lines = events.filter((event) => event.segs && Number.isFinite(event.tStartMs)).map((event) => ({
+        start: event.tStartMs,
+        end: event.tStartMs + (event.dDurationMs || 0),
+        text: event.segs.map((seg) => seg.utf8 || '').join('').replace(/\s+/g, ' ').trim()
+      })).filter((item) => item.text).sort((a, b) => a.start - b.start);
+      const cues = [];
+      for (const [index, item] of lines.entries()) {
+        if (item.end <= item.start) {
+          const next = lines[index + 1]?.start;
+          item.end = next > item.start ? Math.min(next, item.start + 5000) : item.start + 2500;
+        }
+        const last = cues.at(-1);
+        if (last && (last.start === item.start || (!END.test(last.text) && !TAG.test(last.text) && !TAG.test(item.text)
+          && item.start - last.end < 1500 && last.text.length + item.text.length <= 90 && item.end - last.start <= 7000))) {
+          last.text += ` ${item.text}`;
+          last.end = Math.max(last.end, item.end);
+        } else {
+          cues.push({ ...item });
+        }
+      }
+      return cues;
+    }
+
+    // 自动生成的字幕：逐词、没有标点，按停顿和长度切成句
+    function fromWords(events) {
+      const words = [];
+      for (const event of events) {
+        // aAppend 既可能是换行，也可能带有补充词，按实际文字过滤
+        if (!event.segs || !Number.isFinite(event.tStartMs)) continue;
+        event.segs.forEach((seg, index) => {
+          const text = (seg.utf8 || '').replace(/\n/g, ' ');
+          if (text.trim()) words.push({ at: event.tStartMs + (seg.tOffsetMs || 0), text: index === 0 ? ` ${text.trim()}` : text });
+        });
+      }
+      words.sort((a, b) => a.at - b.at);
+      const groups = [];
+      let current = null;
+      for (const word of words) {
+        const gap = current ? word.at - current.last : 0;
+        const size = current ? current.text.length : 0;
+        if (!current || (word.at > current.last && (TAG.test(word.text.trim()) || TAG.test(current.text) || END.test(current.text) ||
+          gap > 900 || size >= 80 || word.at - current.start >= 6500 || (size >= 45 && gap > 280)))) {
+          if (current) groups.push(current);
+          current = { start: word.at, last: word.at, text: word.text.trim() };
+        } else {
+          current.text += word.text;
+          current.last = word.at;
+        }
+      }
+      if (current) groups.push(current);
+      for (let index = groups.length - 2; index >= 0; index -= 1) {
+        const group = groups[index];
+        const next = groups[index + 1];
+        if (group.text.length < 20 && !TAG.test(group.text) && !TAG.test(next.text) && next.start - group.last < 1500 &&
+          next.last - group.start <= 7000 && group.text.length + next.text.length <= 80) {
+          next.start = group.start;
+          next.text = `${group.text} ${next.text}`;
+          groups.splice(index, 1);
+        }
+      }
+      return groups.map((group, index) => ({
+        start: group.start,
+        end: Math.min(groups[index + 1]?.start ?? Infinity, group.last + 2200),
+        text: group.text.replace(/\s+/g, ' ').trim()
+      }));
+    }
+
+    function findCue(cues, time) {
+      let low = 0;
+      let high = cues.length - 1;
+      let found = -1;
+      while (low <= high) {
+        const middle = (low + high) >> 1;
+        if (cues[middle].start <= time) { found = middle; low = middle + 1; } else high = middle - 1;
+      }
+      return found;
+    }
+
+    // 简体中文不用逗号和句号，改为一个空格；繁体中文只去掉句末的
+    function polish(text) {
+      let value = text.replace(/\s+/g, ' ').trim();
+      if (language === 'zh-CN') value = value.replace(/[，。]+/gu, ' ').replace(/(^|\s)呃+(?=\s|$)/gu, ' '); // “呃”是口头语，不上字幕
+      return value.replace(/[\s，。、]+$/u, '').replace(/ {2,}/g, ' ').trim();
+    }
+
+    function schedule(index) {
+      if (!track || Date.now() < track.pauseUntil) return;
+      const first = Math.floor(Math.max(0, index) / CHUNK);
+      // 快进落在新的批次时，旧位置的两批预译可能还在路上，给当前字幕留一个优先位置。
+      if (track.inflight === 2 && track.chunks[first] === 0) translateChunk(track, first);
+      for (let chunk = first; chunk < Math.min(track.chunks.length, first + AHEAD) && track.inflight < 2; chunk += 1) {
+        if (!track.chunks[chunk]) translateChunk(track, chunk);
+      }
+    }
+
+    function translateChunk(current, chunk) {
+      const run = generation;
+      const part = current.cues.slice(chunk * CHUNK, (chunk + 1) * CHUNK);
+      current.chunks[chunk] = 1;
+      current.inflight += 1;
+      Promise.resolve(send({ type: 'OT_TRANSLATE_TEXTS', target: language, engine, kind: 'subtitle', context: videoContext(), texts: part.map((cue) => escapeHTML(cue.text)) }))
+        .then((response) => {
+          if (response?.error) throw new Error(response.error);
+          if (run !== generation) return;
+          if (response?.translations?.length !== part.length) throw new Error('翻译服务连接中断');
+          part.forEach((cue, index) => { cue.tr = polish(decodeHTML(response.translations[index] || '')); });
+          current.chunks[chunk] = 2;
+          if (visible && response.notice && !warned) {
+            warned = true;
+            toast.show(response.notice, 'warn');
+          }
+        })
+        .catch((error) => {
+          if (run !== generation) return;
+          current.chunks[chunk] = 0;
+          current.pauseUntil = Date.now() + 5000; // 过一会儿再试，不连续请求
+          if (visible && !warned) {
+            warned = true;
+            toast.show(`字幕翻译失败：${error.message}`, 'error');
+          }
+        })
+        .finally(() => { current.inflight -= 1; });
+    }
+
+    // ----- 退回模式：读取播放器正在显示的字幕 -----
+    function startLive() {
+      live = { cache: new Map(), pending: new Set(), last: '', changedAt: 0, nextRequest: 0, latest: null };
+    }
+
+    function readCaptions(playerEl) {
+      const container = playerEl.querySelector('.ytp-caption-window-container');
+      if (!container) return { text: '', rollup: false };
+      const lines = [...container.querySelectorAll('.caption-visual-line')];
+      const raw = lines.length ? lines.map((item) => item.textContent).join(' ') : container.textContent;
+      return { text: raw.replace(/\s+/g, ' ').trim(), rollup: Boolean(container.querySelector('.ytp-caption-window-rollup')) };
+    }
+
+    async function translateLive(state, text) {
+      if (state.pending.has(text)) return;
+      const requestedAt = Date.now();
+      state.pending.add(text);
+      try {
+        const response = await send({ type: 'OT_TRANSLATE_TEXTS', target: language, engine, kind: 'subtitle', context: videoContext(), texts: [escapeHTML(text)] });
+        if (live !== state) return;
+        if (response?.error) throw new Error(response.error);
+        const tr = polish(decodeHTML(response?.translations?.[0] || ''));
+        if (!tr) {
+          state.nextRequest = Date.now() + 1500;
+          return;
+        }
+        state.cache.set(text, tr);
+        if (!state.latest || requestedAt > state.latest.requestedAt) state.latest = { text, tr, requestedAt };
+        while (state.cache.size > 400) state.cache.delete(state.cache.keys().next().value);
+      } catch (error) {
+        if (live !== state) return;
+        state.nextRequest = Date.now() + 3000;
+        if (visible && !warned) {
+          warned = true;
+          toast.show(`字幕翻译失败：${error.message}`, 'error');
+        }
+      } finally {
+        state.pending.delete(text);
+      }
+    }
+
+    // 滚动字幕即使连续更新也定期取样，避免永远等不到停顿。只沿用仍在画面里的前半句。
+    function liveText(playerEl, request = true, nativeChinese = false) {
+      const { text, rollup } = readCaptions(playerEl);
+      const now = Date.now();
+      if (text !== live.last) {
+        live.last = text;
+        live.changedAt = now;
+      }
+      if (!text || (nativeChinese && /\p{Script=Han}/u.test(text)) || !/\p{L}/u.test(text.replace(/\p{Script=Han}/gu, ''))) return '';
+      if (live.cache.has(text)) return live.cache.get(text);
+      if (request && now >= live.nextRequest && live.pending.size < 2 && !live.pending.has(text) &&
+        (!rollup || now - live.changedAt >= 200 || now - live.nextRequest >= 250)) {
+        live.nextRequest = now + (rollup ? 650 : 0);
+        translateLive(live, text);
+      }
+      const recent = live.latest;
+      if (!rollup || !recent || now - recent.requestedAt >= 3000) return '';
+      // 滚动换行后，原来的第一行可能离开画面，末尾几个词仍在下一行开头。
+      const tail = recent.text.split(' ').slice(-4).join(' ');
+      return text.includes(recent.text) || (tail.length >= 12 && text.includes(tail)) ? recent.tr : '';
+    }
+
+    // ----- 显示 -----
+    function hideNative(on) {
+      try {
+        if (!on && !hideSheet) return;
+        if (!hideSheet) {
+          hideSheet = new CSSStyleSheet();
+          hideSheet.replaceSync(':is(#movie_player, .html5-video-player):has(> ot-subtitles) .ytp-caption-window-container { opacity: 0 !important; }');
+        }
+        if (on === document.adoptedStyleSheets.includes(hideSheet)) return;
+        document.adoptedStyleSheets = on ? [...document.adoptedStyleSheets, hideSheet] : document.adoptedStyleSheets.filter((item) => item !== hideSheet);
+      } catch {}
+    }
+
+    function mount(playerEl) {
+      if (host?.isConnected && host.parentElement === playerEl) return true;
+      host?.remove();
+      host = document.createElement('ot-subtitles');
+      host.setAttribute('data-opentranslate-ignore', '');
+      const root = host.attachShadow({ mode: 'closed' });
+      try {
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync(CSS);
+        root.adoptedStyleSheets = [sheet];
+      } catch {
+        const style = document.createElement('style');
+        style.textContent = CSS;
+        root.append(style);
+      }
+      wrap = document.createElement('div');
+      wrap.className = 'wrap';
+      wrap.hidden = true;
+      const text = document.createElement('div');
+      text.className = 'text';
+      line = document.createElement('span');
+      text.append(line);
+      wrap.append(text);
+      root.append(wrap);
+      flushPageMutations();
+      playerEl.append(host);
+      observer.takeRecords();
+      return true;
+    }
+
+    // 字体、字号、颜色、底色、位置跟随原生字幕（含用户在 YouTube 里改过的字幕样式）
+    function follow(playerEl) {
+      const height = playerEl.clientHeight || 360;
+      const segment = playerEl.querySelector('.ytp-caption-segment');
+      if (segment) {
+        const style = getComputedStyle(segment);
+        look = {
+          font: style.fontFamily.replace(/,\s*sans-serif\s*$/i, ''),
+          ratio: parseFloat(style.fontSize) / height,
+          color: style.color,
+          bg: style.backgroundColor,
+          weight: style.fontWeight,
+          shadow: style.textShadow
+        };
+      }
+      wrap.style.setProperty('--font', `${look?.font || FONT}, ${CJK}`);
+      wrap.style.setProperty('--size', `${Math.max(14, Math.round((look?.ratio || 16 / 360) * height))}px`);
+      if (look) {
+        wrap.style.setProperty('--color', look.color);
+        wrap.style.setProperty('--bg', look.bg);
+        wrap.style.setProperty('--weight', look.weight);
+        wrap.style.setProperty('--shadow', look.shadow);
+      }
+      const controls = !playerEl.classList.contains('ytp-autohide');
+      const native = playerEl.querySelector('.caption-window');
+      if (native) {
+        const box = native.getBoundingClientRect();
+        if (box.height) offsets[controls] = Math.max(0, Math.round(playerEl.getBoundingClientRect().bottom - box.bottom));
+      }
+      const bottom = Math.min(height * .8, offsets[controls] ?? Math.round(height * 0.02) + (controls ? 61 : 0));
+      const before = parseFloat(wrap.style.bottom) || 0;
+      if (bottom !== before) {
+        wrap.style.transition = bottom > before ? 'bottom .25s cubic-bezier(0, 0, .2, 1)' : 'bottom .1s cubic-bezier(.4, 0, 1, 1)';
+        wrap.style.bottom = `${bottom}px`;
+      }
+    }
+
+    function render(text) {
+      hideNative(Boolean(text));
+      if (!line) return;
+      if (line.textContent !== text) line.textContent = text;
+      wrap.hidden = !text;
+    }
+
+    function tick() {
+      if (!visible) return;
+      if (document.hidden) return render('');
+      const id = videoId();
+      const url = trackUrls.get(id);
+      const key = url ? trackKey(url) : '';
+      if (id !== activeId || (activeKey && key !== activeKey)) {
+        if (id !== activeId) {
+          activatedButton = null;
+          look = null;
+          offsets = {};
+        }
+        reset(true);
+      } else if (language !== subtitleTarget()) reset();
+      activeId = id;
+      activeKey = key;
+
+      // 站内跳转、Shorts 滑动不一定发 yt-navigate-finish。每轮校验当前地址和活动播放器。
+      if (!id) return render('');
+      const playerEl = player();
+      const video = playerEl?.querySelector('video');
+      if (!video || video.seeking || playerEl.classList.contains('ad-showing')) return render('');
+      mount(playerEl);
+      captionsOn(playerEl);
+
+      // 原生中文轨无需整轨翻译，若其中有完整外语字幕，仍可通过读屏补译。
+      const nativeChinese = /^zh\b/i.test(url?.searchParams.get('tlang') || url?.searchParams.get('lang') || '');
+      if (url && !nativeChinese && !track && !loading && attempted !== url &&
+        !url.searchParams.has('seq') && !url.searchParams.has('sq')) load(url);
+      let text = '';
+      let source = 'live';
+      if (track) {
+        const time = video.currentTime * 1000;
+        const index = findCue(track.cues, time);
+        const cue = track.cues[index];
+        const current = cue && time < cue.end;
+        schedule(current ? index : index + 1);
+        if (current) {
+          source = 'track';
+          text = cue.tr || liveText(playerEl, track.chunks[Math.floor(index / CHUNK)] === 2);
+        }
+      }
+      if (source === 'live') text = liveText(playerEl, true, nativeChinese);
+      if (host.dataset.source !== source) host.dataset.source = source;
+      if (text) follow(playerEl);
+      render(text);
+    }
+
+    function reset(sourceChanged = false) {
+      generation += 1;
+      language = subtitleTarget();
+      warned = false;
+      loading?.abort();
+      loading = null;
+      attempted = null;
+      // 换服务或目标语言时可复用原始字幕。每次新建翻译任务，旧请求不会占用新视频的并发数。
+      track = !sourceChanged && track ? build({ kind: track.kind, events: track.events }) : null;
+      startLive();
+      render('');
+    }
+
+    function show() {
+      if (!enabled || visible) return;
+      visible = true;
+      if (!resources) {
+        resources = new PerformanceObserver((list) => remember(list.getEntries()));
+        try { resources.observe({ type: 'resource', buffered: true }); } catch {}
+      }
+      timer = setInterval(tick, 100);
+      tick();
+    }
+
+    // 查看原文时只暂停渲染和预译。恢复时 tick 会先校验视频和轨道，再复用已有译文。
+    function pause() {
+      if (!visible) return;
+      visible = false;
+      clearInterval(timer);
+      timer = 0;
+      render('');
+      host?.remove();
+      host = wrap = line = null;
+    }
+
+    function hide() {
+      if (!enabled) return;
+      pause();
+      reset(true);
+      activatedButton = null;
+      resources?.disconnect();
+      resources = null;
+      enabled = false;
+    }
+
+    return {
+      player,
+      isVisible: () => visible,
+      start(options = {}) {
+        if (!isYouTube() || window !== top) return;
+        const nextEngine = options.subtitleEngine || engine;
+        const changed = !enabled || language !== subtitleTarget() || nextEngine !== engine;
+        enabled = true;
+        engine = nextEngine;
+        if (changed) reset();
+        if (!visible && !options.paused) show();
+      },
+      setEngine(value) {
+        if (!value || value === engine) return;
+        engine = value;
+        if (enabled) reset();
+      },
+      pause,
+      hide,
+      destroy: hide
+    };
+  })();
+
+  // 其他站点的字幕只在用户主动开启后随本页译文一起恢复。
+  let videoActive = false;
+  let videoAllowed = false;
+  let videoEngine = 'google';
+  let videoLanguage = '';
+  let videoWarned = false;
+  const videoTracks = /(^|\.)youtube\.com$/.test(location.hostname) ? null : OTVideoTracks({
+    async translate(texts) {
+      const result = await send({
+        type: 'OT_TRANSLATE_TEXTS', kind: 'subtitle', engine: videoEngine, target: videoLanguage,
+        context: { host: location.hostname }, texts: texts.map(escapeHTML)
+      });
+      if (result?.error || result?.translations?.length !== texts.length) throw new Error(result?.error || '翻译服务连接中断');
+      if (result.notice && !videoWarned && videoActive) {
+        videoWarned = true;
+        toast.show(result.notice, 'warn');
+      }
+      return result.translations.map((value) => decodeHTML(value || '').trim());
+    },
+    warn: (message) => toast.show(message, 'warn')
+  });
+
+  function setVideo(active, engine = videoEngine) {
+    if (!videoTracks) return;
+    const reset = engine !== videoEngine || videoLanguage !== subtitleTarget();
+    videoEngine = engine;
+    videoLanguage = subtitleTarget();
+    if (!active && !videoActive) return;
+    videoActive = active;
+    if (!active) {
+      videoTracks.hide();
+      videoWarned = false;
+    } else {
+      if (reset) videoTracks.hide();
+      videoTracks.start();
+    }
+  }
+
+  // ---------- 模式 ----------
+  function countBlockedFrames() {
+    if (window !== top) return 0;
+    let count = 0;
+    for (const frame of document.querySelectorAll('iframe')) {
+      let blocked = false;
+      try { blocked = !frame.contentDocument; } catch { blocked = true; }
+      if (blocked && frame.offsetWidth * frame.offsetHeight > 60000) count += 1;
+    }
+    return count;
+  }
+
+  function applySettings(options) {
+    if (options.display) display = options.display;
+    if (options.scope) scope = options.scope;
+  }
+
+  function start(options) {
+    const firstScan = !watched.has(document.documentElement);
+    flushPageMutations();
+    watch(document.documentElement);
+    applySettings(options);
+    if (options.target !== target) {
+      run += 1;
+      inflight = 0; // 旧语言的请求可以晚到，但不再占用新一轮的页面队列
+      memo.clear();
+      now.clear();
+      hot.clear();
+      cold.clear();
+      for (const unit of units) {
+        unit.state = 0;
+        unit.counted = false;
+        unit.flow = null;
+        for (const record of unit.records) record.translated = null;
+      }
+      total = completed = failed = 0;
+    }
+    target = options.target;
+    const titleUnit = textUnits.get(document.querySelector('head > title'));
+    // 页面上下文：标题、站点、主标题、简介，帮助模型判断领域、选对术语（取原文，不取已翻译的内容）
+    const clip = (text, size) => (text || '').replace(/\s+/g, ' ').trim().slice(0, size);
+    const heading = document.querySelector('h1');
+    const headingUnit = heading && textUnits.get(blockOf(heading));
+    context = {
+      title: clip(titleUnit?.records[0]?.source ?? document.title, 120),
+      host: location.hostname.replace(/^www\./, ''),
+      heading: clip(headingUnit ? headingUnit.records.map((record) => record.source).join('') : heading?.textContent, 120),
+      description: clip(document.querySelector('meta[name="description"], meta[property="og:description"]')?.content, 300)
+    };
+    traditionalPage = /^zh-(tw|hk|mo|hant)/i.test(document.documentElement.lang);
+    mode = 'translating';
+    lastError = '';
+    notice = '';
+    blockedFrames = countBlockedFrames();
+    scanAll();
+    if (firstScan && watchers.size) {
+      warmup = true;
+      warmupTimer = setTimeout(() => { warmup = false; schedulePump(); }, 400);
+    }
+    if (firstScan && document.body) {
+      checkShadows([document.body]);
+      lateShadowTimer = setTimeout(() => { if (document.body) checkShadows([document.body], 0); }, 5000);
+    }
+    sortTouched();
+    touched.clear();
+    for (const unit of units) enqueue(unit);
+    schedulePump();
+    paintAll();
+    report('正在翻译可见内容');
+    toast.show('翻译中', 'busy', true);
+    youtubeSwitch?.resume(options);
+    setVideo(videoAllowed, options.subtitleEngine);
+  }
+
+  function retry() {
+    mode = 'translating';
+    lastError = '';
+    for (const unit of units) if (unit.state === FAILED) enqueue(unit);
+    schedulePump();
+    report('正在重试未完成的段落');
+    toast.show('正在重试…', 'busy', true);
+  }
+
+  function showOriginal() {
+    if (!active()) return;
+    mode = 'original';
+    paintAll();
+    youtubeSwitch?.pause();
+    setVideo(false);
+    report('已显示原文');
+    toast.show('已显示原文', 'done');
+  }
+
+  function showTranslation() {
+    if (!target) return;
+    mode = 'translating';
+    paintAll();
+    youtubeSwitch?.resume();
+    setVideo(videoAllowed);
+    for (const unit of units) if (unit.state === 0 || unit.state === FAILED) enqueue(unit);
+    report('已显示译文');
+    toast.show('已显示译文', 'busy', true);
+    schedulePump();
+  }
+
+  // ---------- 监听页面变化（SPA、无限滚动、懒加载） ----------
+  function handleMutations(mutations) {
+    if (mode === 'idle') return;
+    let removed = false;
+    for (const mutation of mutations) {
+      if (mutation.type === 'characterData') {
+        const record = recordOf.get(mutation.target);
+        if (record) {
+          const data = mutation.target.data;
+          if (data === record.shown) continue;
+          if (mutation.target.parentElement?.isContentEditable) {
+            detachRecord(record);
+            continue;
+          }
+          // 框架重渲染把原文写回：直接换回已有译文，不重新请求
+          if (data === record.source && record.translated != null) {
+            record.shown = data;
+            repaintQueue.add(record.unit);
+            continue;
+          }
+          record.source = record.shown = data;
+          invalidate(record.unit);
+        } else if (mutation.target.parentNode) {
+          pendingRoots.add(mutation.target);
+        }
+      } else if (mutation.type === 'attributes') {
+        const el = mutation.target;
+        const name = mutation.attributeName;
+        if (name === 'type' || name === 'name') {
+          if (el.localName !== 'input') continue;
+          const button = attrUnits.get(el)?.get('value');
+          if (button && !attributeAllowed(el, 'value')) {
+            const record = button.records[0];
+            // 站点临时给提交按钮添加 name 时，表单必须提交原值。
+            if (/^(button|reset|submit)$/i.test(el.type) && record.shown !== record.source &&
+                el.getAttribute('value') === record.shown) el.setAttribute('value', record.source);
+            discardUnit(button);
+          } else if (!button && attributeAllowed(el, 'value')) pendingRoots.add(el);
+          continue;
+        }
+        const unit = attrUnits.get(el)?.get(name);
+        if (!unit) {
+          if (el.isConnected && el.hasAttribute(name) && attributeAllowed(el, name) &&
+              !ignored(el, true) && !insideIgnored(parentOf(el))) addAttribute(el, name);
+          continue;
+        }
+        const value = el.getAttribute(name);
+        const record = unit.records[0];
+        if (value === record.shown) continue;
+        if (!value || !attributeAllowed(el, name) || !LETTER.test(value) || alreadyTarget(value)) {
+          discardUnit(unit);
+          continue;
+        }
+        if (value === record.source && record.translated != null) {
+          record.shown = value;
+          repaintQueue.add(unit);
+          continue;
+        }
+        record.source = record.shown = value;
+        invalidate(unit);
+      } else {
+        for (const node of mutation.addedNodes) if (node.nodeType === 1 || node.nodeType === 3) pendingRoots.add(node);
+        for (const node of mutation.removedNodes) {
+          const unit = node.localName === 'ot-tr' && unitOfTranslation.get(node);
+          if (unit && unit.tr === node) repaintQueue.add(unit); // 页面重渲染删掉了译文，补回
+          else removed = true;
+        }
+      }
+    }
+    if (touched.size) commitTouched();
+    if (repaintQueue.size) scheduleRepaint();
+    if (pendingRoots.size && !scanTimer) scanTimer = setTimeout(scanPending, 250);
+    if (removed && !pruneTimer) pruneTimer = setTimeout(prune, 3000);
+  }
+
+  function flushPageMutations() {
+    const records = observer.takeRecords();
+    if (records.length) handleMutations(records);
+  }
+
+  function scanPending() {
+    scanTimer = 0;
+    const roots = [];
+    for (const root of pendingRoots) {
+      if (!root.isConnected) continue;
+      let parent = parentOf(root);
+      while (parent && !pendingRoots.has(parent)) parent = parentOf(parent);
+      if (parent) continue; // 父树会覆盖这个节点，只扫描一次
+      scanRoot(root);
+      if (root.nodeType === 1) roots.push(root);
+    }
+    pendingRoots.clear();
+    checkShadows(roots);
+    if (touched.size) commitTouched();
+  }
+
+  function dropDisconnected(unit) {
+    if (!unit.records.some(record => record.node && !record.node.isConnected)) return false;
+    unit.records = unit.records.filter(record => {
+      if (record.node.isConnected) return true;
+      recordOf.delete(record.node);
+      return false;
+    });
+    return true;
+  }
+
+  function discardUnit(unit) {
+    units.delete(unit);
+    for (const record of unit.records) if (record.node) recordOf.delete(record.node);
+    now.delete(unit);
+    hot.delete(unit);
+    cold.delete(unit);
+    touched.delete(unit);
+    repaintQueue.delete(unit);
+    paintQueue.delete(unit);
+    removeTranslation(unit);
+    if (unit.kind === 'attr') attrUnits.get(unit.anchor)?.delete(unit.records[0].attr);
+    else textUnits.delete(unit.anchor);
+    for (const el of [unit.anchor, unit.proxied]) {
+      const list = watchers.get(el)?.filter(item => item !== unit);
+      if (list?.length) watchers.set(el, list);
+      else if (list) {
+        watchers.delete(el);
+        released.delete(el);
+        intersection.unobserve(el);
+        viewport.unobserve(el);
+      }
+    }
+  }
+
+  function prune() {
+    pruneTimer = 0;
+    for (const unit of units) {
+      const changed = unit.anchor.isConnected && dropDisconnected(unit);
+      if (!unit.anchor.isConnected || !unit.records.length) discardUnit(unit);
+      else if (changed) invalidate(unit);
+    }
+    if (touched.size) commitTouched();
+    observer.takeRecords();
+    report();
+  }
+
+  const OPTIONS = { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: [...ATTRS, 'type', 'name'] };
+  const observer = new MutationObserver(handleMutations);
+  const watched = new WeakSet();
+
+  // 晚挂上的 Shadow DOM：元素先插入、稍后才 attachShadow（自定义元素升级晚于插入）时，变更观察器看不到影子树。
+  // 新内容扫描后过一会儿，再在这些子树里找没见过的影子宿主补扫；开始翻译后也对整页补看两次
+  const shadowCandidates = new Set();
+  const queuedShadows = new WeakSet(); // 每个影子树只补扫一次（宿主在忽略区域里时扫描会跳过，不能反复排队）
+  let shadowTimer = 0;
+  function checkShadows(roots, delay = 1200) {
+    for (const root of roots) if (root.nodeType === 1) shadowCandidates.add(root);
+    if (!shadowTimer && shadowCandidates.size) shadowTimer = setTimeout(sweepShadows, delay);
+  }
+  function sweepShadows() {
+    shadowTimer = 0;
+    const stack = [...shadowCandidates];
+    shadowCandidates.clear();
+    if (mode === 'idle') return;
+    while (stack.length) {
+      const root = stack.pop();
+      if (!root.isConnected) continue;
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+      for (let el = walker.currentNode; el; el = walker.nextNode()) {
+        const shadow = el.shadowRoot;
+        if (!shadow) continue;
+        if (watched.has(shadow)) stack.push(shadow); // 已知的影子树里也可能有晚挂上的
+        else if (!queuedShadows.has(shadow)) {
+          queuedShadows.add(shadow);
+          pendingRoots.add(el);
+        }
+      }
+    }
+    if (pendingRoots.size && !scanTimer) scanTimer = setTimeout(scanPending, 0);
+  }
+  function watch(root) {
+    if (watched.has(root)) return;
+    watched.add(root);
+    observer.observe(root, OPTIONS);
+  }
+
+  // restore=true：被新版本替换时把页面恢复原样
+  function shutdown(restore = true) {
+    run += 1;
+    removeEventListener('pagehide', pageHidden);
+    if (restore) {
+      try {
+        mode = 'original';
+        paintAll();
+      } catch {}
+    }
+    clearTimeout(warmupTimer);
+    clearTimeout(lateShadowTimer);
+    clearTimeout(reportTimer);
+    clearTimeout(scanTimer);
+    clearTimeout(pruneTimer);
+    clearTimeout(repaintTimer);
+    clearTimeout(pumpTimer);
+    clearTimeout(shadowTimer);
+    if (paintAsTimer) clearTimeout(paintFrame);
+    else if (paintFrame) cancelAnimationFrame(paintFrame);
+    observer.disconnect();
+    intersection.disconnect();
+    viewport.disconnect();
+    toast.destroy();
+    subtitles.destroy();
+    videoTracks?.destroy();
+    try { chrome.storage.onChanged.removeListener(onStorage); } catch {}
+    try { youtubeSwitch?.destroy(); } catch {}
+    mode = 'idle';
+    try { chrome.runtime.onMessage.removeListener(onMessage); } catch {}
+    if (globalThis.__openTranslate?.shutdown === shutdown) delete globalThis.__openTranslate;
+  }
+
+  // 显示方式 / 翻译范围变化：本页立即生效（工具栏弹窗、设置页改的都会走到这里）
+  function settingsChanged(changes) {
+    const before = display;
+    applySettings(changes);
+    if (before !== display) paintAll();
+    if (active()) {
+      for (const unit of units) enqueue(unit);
+      schedulePump();
+      report();
+    }
+  }
+  function onStorage(changes, area) {
+    if (area !== 'local') return;
+    if (changes.themeColor && window === top) toast.setThemeColor(changes.themeColor.newValue);
+    if (mode === 'idle' && changes.target?.newValue) target = changes.target.newValue;
+    if (changes.subtitleEngine) {
+      const engine = changes.subtitleEngine.newValue || 'google';
+      subtitles.setEngine(engine);
+      setVideo(videoActive, engine);
+    } else if (changes.target) setVideo(videoActive);
+    if (mode === 'idle' && !changes.display && !changes.scope) return;
+    const next = {};
+    if (changes.display?.newValue) next.display = changes.display.newValue;
+    if (changes.scope?.newValue) next.scope = changes.scope.newValue;
+    if (next.display || next.scope) settingsChanged(next);
+  }
+  chrome.storage.onChanged.addListener(onStorage);
+
+  // ---------- 指令 ----------
+  function onMessage(request, _sender, reply) {
+    switch (request?.type) {
+      case 'OT_SUBTITLES':
+        if (mode === 'idle') target = request.target;
+        if (youtubeSwitch) youtubeSwitch.set(request.enabled, request.subtitleEngine);
+        else {
+          videoAllowed = request.enabled === true;
+          setVideo(videoAllowed, request.subtitleEngine);
+          toast.show(videoAllowed ? '已开启中文字幕' : '已关闭中文字幕', 'done');
+        }
+        reply({ ok: true });
+        break;
+      case 'OT_TRANSLATE':
+        if (mode === 'error' && request.target === target) retry();
+        else start(request);
+        reply({ ok: true });
+        break;
+      case 'OT_SET_MODE':
+        if (request.mode === 'original') showOriginal();
+        else showTranslation();
+        reply({ ok: true });
+        break;
+      case 'OT_STATUS':
+        reply(state());
+        break;
+      default:
+        return false;
+    }
+    return false;
+  }
+  chrome.runtime.onMessage.addListener(onMessage);
+  function pageHidden() {
+    if (mode !== 'idle' && window !== top) send({ type: 'OT_PROGRESS', state: { ...state(), mode: 'idle' } })?.catch(() => {});
+  }
+  addEventListener('pagehide', pageHidden);
+
+  // ---------- YouTube 播放器里的 Verso 按钮：单独开关中文字幕，记住开关状态 ----------
+  const youtubeSwitch = (() => {
+    if (!/(^|\.)youtube\.com$/.test(location.hostname) || window !== top) return null;
+    let on = false;
+    let engine = 'google';
+    let button = null;
+    let icon = null;
+    let placeTimer = 0;
+    let destroyed = false;
+    let toolbarBackground = true;
+    let toolbarTone = 'auto';
+    let lastSurface;
+    const keys = ['subtitleOn', 'target', 'subtitleEngine', 'toolbarBackground', 'toolbarTone'];
+    let pending = {}; // 首次读取期间的指令和设置变更优先于迟到的快照
+
+    // Aside 会根据 YouTube 顶栏改变工具栏明暗。复用播放器检查，只在变化时通知当前标签。
+    function syncToolbar(force = false) {
+      const auto = !toolbarBackground && toolbarTone === 'auto';
+      if (!auto && lastSurface === undefined) return;
+      if (document.hidden && !force) return;
+      const dark = auto && (document.documentElement?.hasAttribute('dark') ||
+        (location.pathname === '/watch' && !!document.querySelector('ytd-watch-flexy[theater]:not([hidden])')));
+      if (force || lastSurface !== dark) {
+        // 设置切回彩色或指定颜色时，也必须重新绘制已有的标签页专属图标。
+        lastSurface = dark;
+        send({ type: 'OT_TOOLBAR_SURFACE', dark }).catch(() => {});
+      }
+    }
+
+    const defaultTarget = () => {
+      const ui = (chrome.i18n?.getUILanguage?.() || 'zh-CN').toLowerCase();
+      return ui.startsWith('zh') ? (/tw|hk|mo|hant/.test(ui) ? 'zh-TW' : 'zh-CN') : ui.split('-')[0];
+    };
+
+    function render() {
+      if (!button) return;
+      const visible = subtitles.isVisible();
+      button.setAttribute('aria-pressed', String(visible));
+      button.title = visible ? 'Verso · 中文字幕已开启' : 'Verso · 中文字幕已关闭';
+      icon.style.opacity = visible ? '1' : '.62';
+      icon.style.filter = 'brightness(0) invert(1) drop-shadow(0 0 0 white)' + (visible ? ' drop-shadow(0 0 0 white)' : '');
+    }
+
+    function build() {
+      button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'ytp-button';
+      button.setAttribute('data-opentranslate-ignore', '');
+      button.setAttribute('translate', 'no');
+      button.setAttribute('aria-label', 'Verso 中文字幕');
+      icon = VersoIcon.mark(26, VersoIcon.markPNG);
+      icon.style.cssText = 'display:block;width:26px;height:26px;margin:0;padding:0;pointer-events:none;transition:opacity 150ms ease';
+      const holder = document.createElement('div'); // 结构同原生按钮：button > div > svg
+      holder.style.cssText = 'display:grid;place-items:center;height:100%';
+      holder.append(icon);
+      button.append(holder);
+      button.addEventListener('click', (event) => {
+        event.stopPropagation();
+        set(!subtitles.isVisible());
+      });
+    }
+
+    function place() {
+      // 扩展重载会废弃旧脚本的运行环境，但页面上的定时器可能仍在运行。
+      if (!chrome.runtime?.id) return shutdown(false);
+      syncToolbar();
+      const cc = subtitles.player()?.querySelector('.ytp-subtitles-button');
+      if (!cc?.parentElement) return;
+      if (!button) build();
+      if (button.isConnected && button.nextElementSibling === cc) return;
+      // 更早的版本可能反复把旧按钮放回 CC 前。让它保持隐藏，避免两个脚本争抢位置。
+      const previous = [...cc.parentElement.children].filter(node => node !== button &&
+        node.getAttribute('data-opentranslate-ignore') != null && node.getAttribute('aria-label') === 'Verso 中文字幕');
+      for (const node of previous) node.style.display = 'none';
+      const before = previous[0] || cc;
+      if (button.nextElementSibling === before) return;
+      cc.parentElement.insertBefore(button, before);
+      render();
+    }
+
+    function set(value, subtitleEngine) {
+      on = value === true;
+      if (subtitleEngine) engine = subtitleEngine;
+      chrome.storage.local.set({ subtitleOn: on }).catch(() => {});
+      if (pending) {
+        pending.subtitleOn = on;
+        if (subtitleEngine) pending.subtitleEngine = subtitleEngine;
+        pending.paused = false;
+      } else if (on) {
+        if (!target) target = defaultTarget();
+        subtitles.start({ subtitleEngine: engine });
+      } else {
+        subtitles.hide();
+      }
+      render();
+      toast.show(on ? '已开启中文字幕' : '已关闭中文字幕', 'done');
+    }
+
+    (async () => {
+      let stored = { subtitleOn: false };
+      try { stored = await chrome.storage.local.get(keys); } catch {}
+      if (destroyed) return;
+      const settings = { ...stored, ...pending };
+      pending = null;
+      toolbarBackground = settings.toolbarBackground !== false;
+      toolbarTone = settings.toolbarTone || 'auto';
+      on = settings.subtitleOn === true;
+      engine = settings.subtitleEngine || engine;
+      if (!target) target = settings.target || defaultTarget();
+      if (on && !settings.paused) subtitles.start({ subtitleEngine: engine });
+      place();
+      if (destroyed) return;
+      placeTimer = setInterval(place, 1000); // YouTube 站内跳转、切换剧场模式时会重建控制栏
+    })();
+
+    function onSettings(changes, area) {
+      if (area !== 'local') return;
+      if (pending) {
+        for (const key of keys) if (changes[key]) pending[key] = changes[key].newValue;
+        return;
+      }
+      if (changes.toolbarBackground || changes.toolbarTone || changes.themeColor) {
+        if (changes.toolbarBackground) toolbarBackground = changes.toolbarBackground.newValue !== false;
+        if (changes.toolbarTone) toolbarTone = changes.toolbarTone.newValue || 'auto';
+        syncToolbar(true);
+      }
+      if (changes.subtitleEngine) engine = changes.subtitleEngine.newValue || 'google';
+      if (changes.target?.newValue && mode === 'idle') target = changes.target.newValue;
+      if (changes.subtitleOn && on !== (changes.subtitleOn.newValue === true)) {
+        on = changes.subtitleOn.newValue === true;
+        if (on) subtitles.start({ subtitleEngine: engine, paused: mode === 'original' });
+        else subtitles.hide();
+        render();
+      }
+    }
+    chrome.storage.onChanged.addListener(onSettings);
+
+    return {
+      set,
+      pause() {
+        if (pending) pending.paused = true;
+        subtitles.pause();
+        render();
+      },
+      resume({ subtitleEngine } = {}) {
+        if (pending) {
+          pending.paused = false;
+          if (subtitleEngine) pending.subtitleEngine = subtitleEngine;
+          return;
+        }
+        if (subtitleEngine) engine = subtitleEngine;
+        if (on) subtitles.start({ subtitleEngine: engine });
+        render();
+      },
+      destroy() {
+        destroyed = true;
+        clearInterval(placeTimer);
+        button?.remove();
+        chrome.storage.onChanged.removeListener(onSettings);
+      }
+    };
+  })();
+
+  globalThis.__openTranslate = {
+    alive(version) {
+      try {
+        return version === VERSION && Boolean(chrome.runtime?.id);
+      } catch {
+        return false;
+      }
+    },
+    shutdown
+  };
+})();

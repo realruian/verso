@@ -1,0 +1,164 @@
+@font-face {
+  font-family: "Allura";
+  src: url("vendor/allura/allura.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+:root {
+  --font-body: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+  --font-display: "Allura", cursive;
+  --page: #fafafa;
+  --rail: #f6f6f6;
+  --panel: #fff;
+  --foreground: #1d1d1f;
+  --quiet: #68686d;
+  --hairline: #eaeaec;
+  --hover: #f3f3f4;
+  --active: #e9e9eb;
+  --brand: rgb(2, 133, 255);
+  --action: var(--brand);
+  --on-action: #fff;
+  --radius-control: 9px;
+  --danger: #b02528;
+}
+:root[data-theme="dark"] {
+  --page: #202022;
+  --rail: #1b1b1d;
+  --panel: #2a2a2d;
+  --foreground: #f6f6f7;
+  --quiet: #babac0;
+  --hairline: #3b3b3f;
+  --hover: #ffffff0d;
+  --active: #ffffff16;
+  --danger: #ff9a98;
+}
+:root, :root[data-theme="dark"] {
+  --control-on: var(--action);
+  --control-thumb-on: white;
+  --focus-outline: var(--brand);
+  --accent-strong: var(--focus-outline);
+  --success: var(--focus-outline);
+}
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--foreground);
+  font: 14px/1.45 var(--font-body);
+  -webkit-font-smoothing: antialiased;
+  font-synthesis: none;
+}
+*, *::before, *::after { box-sizing: border-box; }
+h1, h2, p { margin: 0; }
+.wordmark, .head h1 {
+  font: 400 29px/1 var(--font-display);
+  font-kerning: normal;
+  letter-spacing: normal;
+  transform: translateY(1px);
+}
+[hidden] { display: none !important; }
+[data-icon], .service-icon { display: inline-grid; flex: none; place-items: center; }
+.row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 48px; padding-block: 6px; }
+.rows > .row + .row { border-top: 1px solid var(--hairline); }
+.row > label, .row-title, .row-text, .shortcut { font-weight: 500; }
+.row-text { display: grid; gap: 1px; min-width: 0; }
+.feature-label { display: inline-flex; align-items: center; gap: 8px; }
+.feature-label > [data-icon] { color: var(--quiet); }
+small { font-size: 12px; color: var(--quiet); font-weight: 400; }
+.error { color: var(--danger); }
+
+/* Keep native menus, keyboard operation and type-ahead. The whole value is clickable. */
+.choice { display: inline-flex; position: relative; align-items: center; min-width: 0; border-radius: 7px; }
+.choice select {
+  field-sizing: content;
+  appearance: none;
+  background: transparent;
+  border: none;
+  border-radius: inherit;
+  cursor: pointer;
+  padding: 0 24px 0 8px;
+  min-width: 0;
+  max-width: 100%;
+  height: 32px;
+  color: inherit;
+  font: inherit;
+  text-align: right;
+  text-overflow: ellipsis;
+}
+.choice select:disabled { cursor: default; color: var(--quiet); }
+.choice select:enabled:hover { background: var(--hover); }
+.choice [data-icon="down"] { position: absolute; right: 4px; pointer-events: none; color: var(--quiet); }
+.choice [data-icon="down"] svg { width: 14px; height: 14px; }
+.choice [data-icon="down"] path { stroke-width: 2.2; }
+.service-icon { position: absolute; left: 9px; z-index: 1; pointer-events: none; }
+.service-icon + select { padding-left: 33px; }
+@supports not (field-sizing: content) {
+  .service-icon { display: none; }
+  .service-icon + select { padding-left: 7px; }
+}
+.switch-row { cursor: pointer; }
+.arc-switch-track { width: 34px; height: 20px; padding: 2px; pointer-events: none; }
+.arc-switch-thumb { width: 16px; height: 16px; }
+.arc-switch input { width: 100%; height: 100%; }
+.arc-switch input:checked + .arc-switch-track .arc-switch-thumb { transform: translateX(14px); }
+.arc-switch input:active + .arc-switch-track .arc-switch-thumb { width: 18px; }
+.arc-switch input:checked:active + .arc-switch-track .arc-switch-thumb { transform: translateX(12px); }
+.arc-btn--primary { color: var(--on-action); background: var(--action); border-color: var(--action); }
+.arc-btn--sm { min-height: 30px; }
+
+/* Strengthen subpixel strokes at 30–34 px, keeping the original silhouette. */
+[data-icon="mark"] image {
+  filter: drop-shadow(0 0 0 #111) drop-shadow(0 0 0 #111);
+}
+:root[data-theme="dark"] [data-icon="mark"] svg {
+  filter: invert(1);
+}
+.choice [data-icon="down"] { z-index: 1; }
+@supports (appearance: base-select) and selector(select::picker(select)) {
+  .choice select, .choice select::picker(select) { appearance: base-select; }
+  .choice select { display: flex; align-items: center; justify-content: flex-end; gap: 0; }
+  .choice select::picker-icon, .choice option::checkmark { display: none; }
+  .choice select:open { background: var(--hover); }
+  .choice:has(select:open) [data-icon="down"] { transform: rotate(180deg); }
+  .choice select::picker(select) {
+    position: fixed;
+    position-area: bottom span-left;
+    position-try-fallbacks: flip-block;
+    justify-self: end;
+    margin: 5px 0;
+    min-width: min(var(--menu-width, 174px), 100vw - 20px);
+    width: max-content;
+    max-width: calc(100vw - 20px);
+    max-height: min(340px, 63dvh);
+    overflow-y: auto;
+    scrollbar-width: thin;
+    overscroll-behavior: contain;
+    box-sizing: border-box;
+    padding: 5px;
+    border: 1px solid color-mix(in srgb, var(--foreground) 11%, var(--panel));
+    border-radius: 12px;
+    background: var(--panel);
+    color: var(--foreground);
+    box-shadow: 0 6px 24px #1013181a, 0 1px 4px #1013180a;
+    font: 14px/1.4 var(--font-body);
+    text-align: left;
+  }
+  .choice :is(#model-options, #engine, #subtitle-engine, #subtitle) { --menu-width: 206px; }
+  .choice #model-options { --menu-width: 232px; }
+  .choice #target { --menu-width: 192px; }
+  .choice option {
+    min-height: 35px; display: flex; align-items: center; gap: 9px;
+    border-radius: 7px; padding: 6px 10px; cursor: pointer; color: inherit;
+    text-align: left; background: transparent; font-weight: 400; white-space: nowrap;
+  }
+  .choice option:checked { font-weight: 500; }
+  .choice option:focus-visible, .choice option:hover { background: var(--hover); }
+  .choice option { --focus-outline-width: 0; }
+  .choice option .tick { margin-left: auto; color: var(--quiet); }
+  .choice option .tick path { stroke-width: 2.2; }
+  .choice option:not(:checked) .tick { visibility: hidden; }
+  .choice option[value="__custom__"] { margin-top: 4px; }
+  @media (forced-colors: active) {
+    .choice option { --focus-outline-width: 1px; --focus-outline: Highlight; }
+  }
+}
