@@ -17,7 +17,7 @@ async function translate(message, sender) {
   jobs.add(job);
   try {
     return await OpenTranslateProviders.translate(message.texts, message.target, message.context,
-      { engine: message.engine, kind, signal: controller.signal });
+      { engine: message.engine, kind, signal: controller.signal, prefetch: message.prefetch === true });
   } finally {
     jobs.delete(job);
     if (!jobs.size && requests.get(tabId) === jobs) requests.delete(tabId);

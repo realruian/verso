@@ -1,7 +1,7 @@
 <!doctype html>
 <meta charset="utf-8">
 <title></title>
-<!-- 在浏览器中单独打开，另测 ?bench、?lazy、?fling、?late、?recycle、?empty、?fields、?dynamic、?repeated、?retry、?reading、?viewport、?services、?toast、?speed、?position、?memory。翻译接口仅用本地替身。 -->
+<!-- 在浏览器中单独打开，另测 ?bench、?lazy、?fling、?late、?recycle、?empty、?fields、?dynamic、?repeated、?topics、?interrupt、?churn、?retry、?reading、?viewport、?services、?toast、?speed、?position、?memory。翻译接口仅用本地替身。 -->
 <pre id="log" data-opentranslate-ignore></pre>
 <main id="fixture"></main>
 <script>
@@ -20,7 +20,7 @@
         if (request.type === 'OT_CANCEL') cancellations.push(request);
         if (request.type !== 'OT_TRANSLATE_TEXTS') return;
         const { target, texts } = request;
-        calls.push({ target, texts });
+        calls.push({ target, texts, prefetch: request.prefetch });
         if (target === hold) await new Promise(resolve => release.push(resolve));
         return { translations: texts.map(text => text.replace(/[A-Za-z]+/g, word => {
           if (/^(a|i|class|notranslate|br)$/.test(word)) return word;
@@ -157,6 +157,7 @@
       const texts = calls[before].texts;
       check(scope + ' 首屏 300 字独立请求，屏外 3500 字并行预取',
         texts.length === 2 && texts.join('').length === 300 && release.length >= 2);
+      check(scope + ' 只有屏外内容标为预取', calls[before].prefetch === false && calls[before + 1].prefetch === true);
       release[0]();
       await until(() => first.textContent.includes(mark) && second.textContent.includes(mark));
       check(scope + ' 预取未完成时首屏已显示', !near.textContent.includes(mark) && statusOfPage().mode === 'translating');
@@ -370,6 +371,151 @@
     check('重复按钮均能独立还原', fixture.textContent === original);
     return { messages };
   }
+  async function topics() {
+    const meta = document.createElement('meta');
+    meta.name = 'description';
+    document.head.append(meta);
+    const visit = (heading, description) => {
+      history.pushState({}, '', '#' + heading);
+      meta.content = description;
+      fixture.innerHTML = '<h1>' + heading + '</h1><p>Bank</p>';
+    };
+    chrome.runtime.sendMessage = async request => {
+      if (request.type === 'OT_CANCEL') cancellations.push(request);
+      if (request.type !== 'OT_TRANSLATE_TEXTS') return;
+      const { texts, context: { title, heading, description } } = request;
+      calls.push({ texts, title, heading, description });
+      if (hold) await new Promise(resolve => release.push(resolve));
+      return { translations: texts.map(t => t === 'Bank' ? (heading === 'Rivers' ? '河岸' : '银行') : '译文') };
+    };
+    const begin = engine => message('OT_TRANSLATE', { target: 'zh-CN', display: 'replace', scope: 'full', engine });
+    const loaded = () => fixture.firstChild.textContent === '译文' && fixture.lastChild.textContent !== 'Bank';
+    visit('Finance', 'Money');
+    begin('ai');
+    await until(loaded);
+    check('金融页面首次翻译', fixture.lastChild.textContent === '银行');
+    visit('Rivers', 'Geography');
+    await until(loaded);
+    check('同一标签页切换文章后按新语境翻译同一个词', fixture.lastChild.textContent === '河岸' &&
+      calls.some(c => c.heading === 'Rivers' && c.description === 'Geography' && c.texts.includes('Bank')));
+    const n = calls.length;
+    fixture.insertAdjacentHTML('beforeend', '<p>Bank</p>');
+    await until(loaded);
+    check('文章未变时仍命中当前页面缓存', calls.length === n);
+    hold = 'pause';
+    visit('Finance', 'Credit');
+    await until(() => release.length);
+    hold = '';
+    visit('Rivers', 'Estuary');
+    await until(loaded);
+    release.forEach(resolve => resolve());
+    await new Promise(requestAnimationFrame);
+    fixture.insertAdjacentHTML('beforeend', '<p>Bank</p>');
+    await until(loaded);
+    check('旧文章请求被撤销，迟到的结果不写入新缓存', cancellations.some(c => c.kind === 'page') &&
+      fixture.lastChild.textContent === '河岸');
+    const reused = fixture.lastChild;
+    fixture.firstChild.firstChild.data = 'Finance';
+    reused.firstChild.data = 'Bank';
+    await until(loaded);
+    check('原节点被站点复用时也按新主题翻译', reused.textContent === '银行');
+    fixture.firstChild.firstChild.data = 'Rivers';
+    reused.firstChild.data = 'Bank';
+    await until(loaded);
+    check('复用同一节点切回上一主题不会串译', reused.textContent === '河岸');
+    fixture.firstChild.textContent = 'Finance';
+    reused.firstChild.data = 'Bank';
+    await until(loaded);
+    check('替换主标题子节点时同步核对复用的正文', reused.textContent === '银行');
+    document.title = 'Daily reports';
+    fixture.insertAdjacentHTML('beforeend', '<p>Bank</p>');
+    await until(loaded);
+    check('标签页标题变化时用新标题判断语境', calls.some(c => c.title === 'Daily reports' && c.texts.includes('Bank')));
+    const initial = calls.length;
+    document.title = '(2) Daily reports';
+    fixture.insertAdjacentHTML('beforeend', '<p>Bank</p>');
+    await until(loaded);
+    check('通知数字变化不清除本页译文缓存', !calls.slice(initial).some(c => c.texts.includes('Bank')));
+    begin('google');
+    await until(loaded);
+    const before = calls.length;
+    visit('Rivers', 'Water');
+    await until(loaded);
+    check('Google 不受 AI 上下文变化影响', calls.slice(before).every(c => !c.texts.includes('Bank')));
+  }
+
+  async function interrupt() {
+    log.hidden = true;
+    fixture.innerHTML = '<p>First screen</p><div style="height:4500px"></div><p>Second screen</p>';
+    const first = fixture.firstChild, last = fixture.lastChild;
+    const send = chrome.runtime.sendMessage, ids = [];
+    chrome.runtime.sendMessage = request => {
+      if (request.type === 'OT_TRANSLATE_TEXTS') ids.push(request.requestId);
+      return send(request);
+    };
+    hold = 'zh-CN';
+    start(hold, 'replace', 'lazy');
+    await until(() => release.length);
+    last.scrollIntoView();
+    await until(() => release.length === 2);
+    check('滚动停下后撤销远离视口的旧批次', ids[0] != null && cancellations.some(c => c.requestId === ids[0] && c.kind === 'page'));
+    mode('original');
+    check('切回原文立即撤销剩余网页请求', cancellations.length === 2 && cancellations.every(c => c.kind === 'page'));
+    hold = '';
+    mode('translated');
+    await until(() => last.textContent.includes('译'), 700).catch(() => {});
+    check('恢复翻译时当前视口不等待旧请求', last.textContent.includes('译') && calls.length === 3);
+    release.forEach(resolve => resolve());
+    await until(() => statusOfPage().mode === 'translated');
+    check('过期批次不再改写远处正文', first.textContent === 'First screen');
+    first.scrollIntoView();
+    await until(() => first.textContent.includes('译'));
+    check('回看时只补译被撤销的段落', calls.length === 4 && calls.at(-1).texts.join() === 'First screen');
+    mode('original');
+    mode('translated');
+    await until(() => statusOfPage().mode === 'translated');
+    check('已完成的段落仍可立即切换', calls.length === 4 && first.textContent.includes('译'));
+  }
+
+  async function churn() {
+    log.hidden = true;
+    const observers = new Map();
+    const { observe, unobserve } = IntersectionObserver.prototype;
+    IntersectionObserver.prototype.observe = function (el) {
+      if (!observers.has(this)) observers.set(this, new Set());
+      observers.get(this).add(el);
+      return observe.call(this, el);
+    };
+    IntersectionObserver.prototype.unobserve = function (el) {
+      observers.get(this)?.delete(el);
+      return unobserve.call(this, el);
+    };
+    const rows = count => Array.from({length: count}, (_, i) => '<p title="Row tooltip">Row name ' + i + '</p>').join('');
+    fixture.innerHTML = rows(400);
+    start();
+    await until(() => fixture.lastChild.title.includes('译') && fixture.lastChild.textContent.includes('译'));
+    const saved = fixture.firstChild;
+    const before = calls.length;
+    fixture.innerHTML = rows(20);
+    await until(() => fixture.lastChild.title.includes('译') && fixture.lastChild.textContent.includes('译'));
+    check('大量卸载后及时释放旧段落和属性', statusOfPage().total === 40 &&
+      saved.textContent === 'Row name 0' && saved.title === 'Row tooltip');
+    for (let i = 0; i < 20; i++) {
+      fixture.innerHTML = rows(160);
+      await until(() => fixture.lastChild.title.includes('译') && fixture.lastChild.textContent.includes('译'));
+    }
+    await until(() => statusOfPage().total === 320, 3800);
+    check('连续替换列表不累积旧任务，已翻内容沿用缓存', calls.length === before && statusOfPage().completed === 320);
+    fixture.insertAdjacentHTML('beforeend', '<p style="display:contents"><span>Proxy row</span></p>');
+    await until(() => fixture.lastChild.textContent.includes('译'));
+    const watching = [...observers.values()].reduce((sum, set) => sum + set.size, 0);
+    check('翻译完成后停止观察不可见容器及其代理节点', observers.size === 2 && watching === 0);
+    Object.assign(IntersectionObserver.prototype, { observe, unobserve });
+    mode('original');
+    check('反复替换后可还原当前列表', fixture.children[159].textContent === 'Row name 159' && fixture.children[159].title === 'Row tooltip');
+    return { watching, rows: 20 * 160 };
+  }
+
   async function retry() {
     fixture.innerHTML = '<p>Follow this <a href="#fixture">local link</a> with <code>inline</code> code</p><p>Plain text</p>';
     const [first, other] = fixture.children;
@@ -629,11 +775,16 @@
     for (let i = 0; i < 5; i++) { mode('original'); mode('translated'); }
     await until(() => statusOfPage().mode === 'translated');
     check('长页连续切换只重绘，不再请求', calls.length === n);
-    return { count, scanMs: +scan.toFixed(1), switchProbeMs: +switchMs.toFixed(1), requests: calls.length };
+    const then = performance.now();
+    let status;
+    for (let i = 0; i < 500; i++) status = statusOfPage();
+    const statusMs = performance.now() - then;
+    check('长页切换后进度与真实段数一致', status.total === count && status.completed === count && !status.failed);
+    return { count, scanMs: +scan.toFixed(1), switchProbeMs: +switchMs.toFixed(1), requests: calls.length, statusMs: +statusMs.toFixed(2) };
   }
   (async () => {
     try {
-      const scenario = { bench: benchmark, lazy, fling, late, recycle, empty, fields, dynamic, repeated, retry, reading, viewport, services, toast, speed, position, memory }[location.search.slice(1)] || regression;
+      const scenario = { bench: benchmark, lazy, fling, late, recycle, empty, fields, dynamic, repeated, topics, interrupt, churn, retry, reading, viewport, services, toast, speed, position, memory }[location.search.slice(1)] || regression;
       const metrics = await scenario();
       window.report = { results, metrics };
     } catch (error) {

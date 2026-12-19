@@ -409,7 +409,7 @@ test('字幕的 Google 回退按实时超时，重叠请求共享同一次补译
   assert.deepEqual(limits, [6000, 6000]);
 });
 
-test('长网页占满并发时，下一空位优先翻译实时字幕，随后继续翻译网页', async () => {
+test('长网页占满并发时，实时字幕和当前视口先于排队的预取内容', async () => {
   for (const [engine, limit] of [['ai', 16], ['google', 4]]) {
     const { context, run } = setup(texts => texts.map(t => '译' + t));
     const fetch = context.fetch;
@@ -420,7 +420,11 @@ test('长网页占满并发时，下一空位优先翻译实时字幕，随后�
       if (started.length <= limit) await new Promise(resolve => release.push(resolve));
       return fetch(url, init);
     };
-    const pages = Array.from({ length: limit + 1 }, (_, i) => run(['page' + i], 'page', {}, engine));
+    const pages = Array.from({ length: limit }, (_, i) => run(['page' + i], 'page', {}, engine));
+    await settle();
+    pages.push(context.OpenTranslateProviders.translate(['prefetch'], 'zh-CN', {}, {engine, kind:'page', prefetch:true}));
+    await settle();
+    pages.push(run(['viewport'], 'page', {}, engine));
     await settle();
     const caption = run(['cue'], 'subtitle', {}, engine);
     await settle();
@@ -428,7 +432,7 @@ test('长网页占满并发时，下一空位优先翻译实时字幕，随后�
     release.shift()();
     await caption;
     await settle();
-    assert.deepEqual(started.slice(limit), ['cue', 'page' + limit]);
+    assert.deepEqual(started.slice(limit), ['cue', 'viewport', 'prefetch']);
     for (const resume of release) resume();
     await Promise.all(pages);
   }
@@ -795,6 +799,48 @@ test('Google 直接翻译或补译时，同样拦截原样返回的整句，不�
   }
 });
 
+test('同一服务的网页请求共享限流等待，字幕优先，恢复时先试一批再逐步增加并发', async () => {
+  for (const engine of ['ai', 'google']) {
+    const p = setup(items => items.map(t => '译' + t));
+    let now = 1000;
+    const timers = new Map(), started = [], releases = [];
+    p.context.Date = { now: () => now };
+    p.context.setTimeout = (fn, ms) => { timers.set(fn, now + ms); return fn; };
+    p.context.clearTimeout = fn => timers.delete(fn);
+    const advance = async ms => {
+      now += ms;
+      for (const [fn, time] of [...timers]) if (time <= now) { timers.delete(fn); fn(); }
+      await settle();
+    };
+    const fetch = p.context.fetch;
+    p.context.fetch = async (url, init) => {
+      const [text] = init.body instanceof URLSearchParams ? init.body.getAll('q') : JSON.parse(JSON.parse(init.body).messages[1].content);
+      started.push(text);
+      if (text.startsWith('page') && now < 3000) return {ok:false, status:429, headers:{ get:() => '2' }};
+      if (text.startsWith('page') && started.length < 10) await new Promise(resolve => releases.push(resolve));
+      return fetch(url, init);
+    };
+    const jobs = Array.from({length:4}, (_, i) => p.run(['page' + i], 'page', {}, engine));
+    await settle();
+    assert.equal(started.length, 4);
+    assert.equal(timers.size, 1);
+    jobs.push(p.run(['pageLater'], 'page', {}, engine));
+    await p.run(['subtitle'], 'subtitle', {}, engine);
+    await p.run(['other'], 'page', {}, engine === 'ai' ? 'google' : 'ai');
+    await advance(1999);
+    assert.deepEqual(started.slice(4), ['subtitle', 'other']);
+    await advance(1);
+    assert.equal(releases.length, 1);
+    releases.shift()();
+    await settle();
+    assert.equal(releases.length, 2);
+    releases.splice(0).forEach(resolve => resolve());
+    await Promise.all(jobs);
+    assert.equal(timers.size, 0);
+    assert.equal(started.length, 11);
+  }
+});
+
 test('等待限流重试时取消，立即停止定时器，不触发暂停或 Google 补译', async () => {
   const p = setup(items => items.map(() => '完成'), {googleFallback:true});
   const original = p.context.fetch;
@@ -811,6 +857,7 @@ test('等待限流重试时取消，立即停止定时器，不触发暂停或 G
   assert.equal(timer, null);
   assert.equal(calls, 1);
   p.context.fetch = original;
+  p.context.Date = { now: () => Date.now() + 11000 };
   assert.deepEqual(await p.run(['new'], 'page'), ['完成']);
   assert.deepEqual(p.google, []);
 });

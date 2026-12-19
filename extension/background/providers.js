@@ -13,34 +13,72 @@
     if (serviceKeys.some(key => key in changes)) session = newSession();
   });
 
-  // 全局并发闸门：所有标签页共享，避免触发服务端限流
+  // 同一服务的网页共用一个限流窗口。字幕保留优先权，仍受服务总并发上限约束。
   function limiter(size) {
-    let active = 0;
-    const waiting = [], captions = [];
-    return async (task, realtime = false, signal) => {
+    let active = 0, capacity = size, successes = 0, resumeAt = 0, timer = 0;
+    const waiting = new Set(), preloads = new Set(), captions = new Set();
+
+    function drain() {
+      for (const resume of captions) {
+        if (active >= size) break;
+        resume();
+      }
+      if (!waiting.size && !preloads.size) {
+        if (timer) clearTimeout(timer);
+        timer = 0;
+        return;
+      }
+      const remaining = resumeAt - Date.now();
+      if (remaining > 0) {
+        if (!timer) timer = setTimeout(() => { timer = 0; drain(); }, remaining);
+        return;
+      }
+      for (const queue of [waiting, preloads]) {
+        for (const resume of queue) {
+          if (active >= capacity) return;
+          resume();
+        }
+      }
+    }
+
+    return async (task, { kind, signal, prefetch } = {}) => {
       signal?.throwIfAborted();
-      if (active < size) active += 1;
+      const realtime = kind === 'subtitle';
+      const available = realtime ? active < size : active < capacity && !waiting.size && Date.now() >= resumeAt;
+      if (available) active++;
       else await new Promise((resolve, reject) => {
-        const queue = realtime ? captions : waiting;
+        const queue = realtime ? captions : prefetch ? preloads : waiting;
         const resume = () => {
+          queue.delete(resume);
+          active++;
           signal?.removeEventListener('abort', cancel);
           resolve();
         };
         const cancel = () => {
-          queue.splice(queue.indexOf(resume), 1);
+          queue.delete(resume);
+          drain();
           reject(signal.reason);
         };
-        queue.push(resume);
+        queue.add(resume);
         signal?.addEventListener('abort', cancel, { once: true });
+        drain();
       });
       try {
         signal?.throwIfAborted();
-        return await task();
+        const result = await task();
+        if (kind === 'page' && result.status === 429) {
+          resumeAt = Math.max(resumeAt, Date.now() + result.wait);
+          capacity = 1;
+          successes = 0;
+        } else if (kind === 'page' && result.ok && capacity < size &&
+                   Date.now() >= resumeAt && ++successes >= capacity) {
+          capacity = Math.min(size, capacity * 2);
+          successes = 0;
+        }
+        return result;
       } finally {
-        // 不抢占正在处理的请求。释放的名额优先给有播放时限的字幕。
-        const next = captions.shift() || waiting.shift();
-        if (next) next();
-        else active -= 1;
+        active--;
+        drain();
       }
     };
   }
@@ -70,10 +108,11 @@
     return (h2 >>> 0).toString(36) + (h1 >>> 0).toString(36);
   }
 
-  async function fetchJSON(url, init, label, kind, signal, allowed) {
+  async function fetchJSON(gate, url, init, label, options) {
+    const { kind, signal, allowed } = options;
     const retry = kind === 'page';
     let delay = 800;
-    for (let attempt = 0; ; attempt += 1) {
+    const once = async () => {
       // 用户在排队或等待重试时可能已关闭补译。
       signal?.throwIfAborted();
       if (allowed && !allowed()) throw new Error('已关闭 Google 补译');
@@ -83,6 +122,25 @@
         response = await fetch(url, { ...init, signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
       } catch (error) {
         signal?.throwIfAborted();
+        return { error };
+      }
+      if (!response.ok) {
+        const seconds = Number(response.headers?.get('retry-after'));
+        return { status: response.status, wait: seconds > 0 ? Math.min(seconds * 1000, 10000) : delay };
+      }
+      try { return { ok: true, data: await response.json() }; }
+      catch (error) {
+        signal?.throwIfAborted();
+        if (error?.name === 'TimeoutError') throw new Error(`${label}响应超时`);
+        throw new Error(`${label}返回的数据格式有误`);
+      }
+    };
+    for (let attempt = 0; ; attempt++) {
+      // 测速在计时前已经排队。普通请求每次只占用一次网络往返的名额。
+      const response = kind === 'test' ? await once() : await gate(once, options);
+      if (response.ok) return response.data;
+      if ('error' in response) {
+        const { error } = response;
         if (!retry || attempt >= 2) {
           if (error?.name === 'TimeoutError') throw new Error(`${label}响应超时`);
           throw new Error(`${label}连接失败，请检查网络或代理`);
@@ -91,21 +149,13 @@
         delay *= 2;
         continue;
       }
-      if (response.ok) {
-        try { return await response.json(); }
-        catch (error) {
-          if (error?.name === 'TimeoutError') throw new Error(`${label}响应超时`);
-          throw new Error(`${label}返回的数据格式有误`);
-        }
-      }
       const retryable = response.status === 429 || response.status === 408 || response.status >= 500;
       if (!retry || !retryable || attempt >= 3) {
         if (response.status === 429) throw new Error(`${label}请求过于频繁，请稍后重试`);
         if (response.status === 401 || response.status === 403) throw new Error(`${label}拒绝访问（${response.status}），请检查密钥`);
         throw new Error(`${label}暂时不可用（${response.status}）`);
       }
-      const retryAfter = Number(response.headers.get('retry-after'));
-      await sleep(retryAfter > 0 ? Math.min(retryAfter * 1000, 10000) : delay, signal);
+      if (response.status !== 429) await sleep(response.wait, signal);
       delay *= 2;
     }
   }
@@ -246,25 +296,25 @@
   }
 
   // Google：一次请求翻译整批，format=html 保留 <a i=N> 行内标记
-  async function googleBatch(texts, target, kind, signal, allowed) {
+  async function googleBatch(texts, target, options) {
     const body = new URLSearchParams();
     for (const text of texts) body.append('q', text);
-    const data = await fetchJSON(`${GOOGLE_URL}?client=gtx&sl=auto&tl=${encodeURIComponent(target)}&format=html`, {
+    const data = await fetchJSON(googleGate, `${GOOGLE_URL}?client=gtx&sl=auto&tl=${encodeURIComponent(target)}&format=html`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
       body
-    }, 'Google 翻译', kind, signal, allowed);
+    }, 'Google 翻译', options);
     let list = Array.isArray(data) ? data : [data];
     if (texts.length === 1 && typeof list[0] === 'string') list = [list[0]];
     if (list.length !== texts.length) throw new Error('Google 翻译返回的条数不一致');
     const values = list.map(item => Array.isArray(item) ? item[0] : item);
     if (!values.some(validText)) throw new Error('Google 翻译返回了空白或非文本结果');
     return values.map((value, i) => preserved(texts[i], value, target) &&
-      (!target.startsWith('zh') || !echoed(texts[i], value, {}, kind)) ? value : '');
+      (!target.startsWith('zh') || !echoed(texts[i], value, {}, options.kind)) ? value : '');
   }
 
-  function google(texts, target, kind, signal, allowed) {
-    return runBatches(texts, 8000, 128, batch => googleGate(() => googleBatch(batch, target, kind, signal, allowed), kind === 'subtitle', signal));
+  function google(texts, target, options) {
+    return runBatches(texts, 8000, 128, batch => googleBatch(batch, target, options));
   }
 
   // AI（OpenAI 兼容接口，如 aihubmix）：JSON 数组进出；条数不一致时对半拆分重试
@@ -418,12 +468,12 @@
   }
 
   async function aiRequest(messages, config, kind) {
-    const data = await fetchJSON(`${config.aiBase}/chat/completions`, {
+    const data = await fetchJSON(aiGate, `${config.aiBase}/chat/completions`, {
       method: 'POST',
       redirect: 'error',
       headers: { Authorization: `Bearer ${config.aiKey}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ model: config.aiModel, temperature: 0.2, messages, ...OpenTranslate.modelOptions(config.aiModel) })
-    }, 'AI 翻译', kind, config.signal);
+    }, 'AI 翻译', { kind, signal: config.signal, prefetch: config.prefetch });
     // 服务端错误详情可能回显凭据，不能把原始消息带到网页状态栏。
     if (data?.error) throw new Error('AI 服务返回错误，请在设置中检查连接和模型');
     return data?.choices?.[0]?.message?.content || '';
@@ -471,8 +521,7 @@
   }
 
   async function aiBatch(texts, target, config, about, kind, maySplit = true) {
-    // 按实际请求限流，拆包重试前先释放当前名额。
-    const values = await aiGate(() => requestBatch(texts, target, config, about, kind), kind === 'subtitle', config.signal);
+    const values = await requestBatch(texts, target, config, about, kind);
     if (values.length === texts.length) return values.map(value => validText(value) ? value : '');
     // 字幕直接回退。网页只对条数不匹配的批次二分一次，绝不把原始响应作为译文。
     if (kind === 'subtitle' || !maySplit || texts.length === 1) throw new Error('AI 翻译返回的条数不一致');
@@ -503,7 +552,7 @@
   async function testGoogle() {
     return googleGate(async () => {
       const started = Date.now();
-      await googleBatch([testPhrase], 'zh-CN', 'test');
+      await googleBatch([testPhrase], 'zh-CN', {kind: 'test'});
       return { ms: Date.now() - started };
     });
   }
@@ -664,7 +713,9 @@
 
     async function request(texts) {
       const viaGoogle = (items = texts, owner = signal) => cached(items, `g|${target}|`, googlePending[kind],
-        (pending, _, shared) => google(pending, target, kind, shared, engine === 'ai' ? allowFallback : undefined),
+        (pending, _, shared) => google(pending, target, {
+          kind, signal: shared, prefetch: options.prefetch, allowed: engine === 'ai' ? allowFallback : undefined
+        }),
         null, kind === 'page' ? () => [] : null, owner);
       const recover = (items, owner) => allowFallback() ? viaGoogle(items, owner).catch(() => []) : [];
       if (engine !== 'ai') return { translations: await viaGoogle() };
@@ -684,7 +735,7 @@
         }) : null;
         const signature = `a|${kind}|${hash(JSON.stringify([service.aiBase, service.aiModel, target, service.glossary || '', service.useRecommendedGlossary, service.traditional, about, allowFallback()]))}|`;
         translations = await cached(texts, signature, current.pending, async (pending, preceding, shared) => {
-          const values = await ai(pending, target, { ...service, signal: shared }, about, kind, preceding);
+          const values = await ai(pending, target, { ...service, signal: shared, prefetch: options.prefetch }, about, kind, preceding);
           shared.throwIfAborted();
           const missing = [];
           values.forEach((value, i) => {

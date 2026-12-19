@@ -67,8 +67,11 @@
   let display = 'bilingual';
   let scope = 'lazy';
   let context = null;
-  let run = 0;
-  let inflight = 0;
+  let contextDirty = false;
+  let topicVersion = 0;
+  let mainHeading = null;
+  let pageSerial = 0;
+  const inflight = new Set();
   let total = 0;
   let completed = 0;
   let failed = 0;
@@ -85,13 +88,14 @@
   let reportTimer = 0;
   let scanTimer = 0;
   let pruneTimer = 0;
+  const pruneCandidates = new Set();
   let traditionalPage = false;
   const pendingRoots = new Set();
   const repaintQueue = new Set();
   const subtitleTarget = () => target === 'zh-TW' ? 'zh-TW' : 'zh-CN';
   const cjkTarget = () => /^(zh|ja|ko)/.test(target);
   const active = () => mode === 'translating' || mode === 'translated' || mode === 'error';
-  const backgroundBusy = () => !stale && mode === 'translated' && inflight > 0;
+  const backgroundBusy = () => !stale && mode === 'translated' && inflight.size > 0;
 
   // ---------- 与后台通信 ----------
   function send(payload) {
@@ -103,26 +107,41 @@
     }
   }
 
-  function stopPageRequests() {
-    run++;
-    if (inflight) send({ type: 'OT_CANCEL', kind: 'page' }).catch(() => {});
-    inflight = 0;
-    scrollUntil = deferredAt = 0;
-  }
-
-  // 计数按单元实际状态推导：任何路径改了状态都不会让数字漂移
-  function recount() {
-    total = completed = failed = 0;
-    for (const unit of units) {
-      if (!unit.counted) continue;
-      total += 1;
-      if (unit.state === DONE) completed += 1;
-      else if (unit.state === FAILED) failed += 1;
+  function releaseBatch(batch, resume) {
+    inflight.delete(batch);
+    for (const { unit } of batch.items) {
+      if (!units.has(unit) || unit.state !== INFLIGHT) continue;
+      setUnitState(unit, 0);
+      if (resume && active() && unit.anchor.isConnected) enqueue(unit);
     }
   }
 
+  function cancelBatch(batch) {
+    send({ type: 'OT_CANCEL', kind: 'page', requestId: batch.requestId }).catch(() => {});
+    releaseBatch(batch, true);
+  }
+
+  function stopPageRequests(resume = false) {
+    if (inflight.size) send({ type: 'OT_CANCEL', kind: 'page' }).catch(() => {});
+    if (resume && inflight.size && active()) schedulePump();
+    for (const batch of inflight) releaseBatch(batch, resume);
+    scrollUntil = deferredAt = 0;
+  }
+
+  // 进度只随单元状态变化，不为每次工具栏查询遍历整页。
+  function setUnitState(unit, next) {
+    const old = unit.state;
+    if (old === next) return;
+    if (!old) total++;
+    else if (!next) total--;
+    if (old === DONE) completed--;
+    if (old === FAILED) failed--;
+    if (next === DONE) completed++;
+    if (next === FAILED) failed++;
+    unit.state = next;
+  }
+
   function state() {
-    recount();
     return {
       mode: stale ? 'stale' : mode, total, completed, failed, target, display, scope, message, blockedFrames,
       error: !stale && mode === 'error' ? lastError : '', notice: stale ? '' : notice,
@@ -361,9 +380,30 @@
   const clip = (text, size) => (text || '').replace(/\s+/g, ' ').trim().slice(0, size);
 
   // 只使用扫描时允许翻译的原文。直接读 textContent 会带入编辑器草稿和双语译文。
-  function updateHeading() {
-    const heading = textUnits.get(document.querySelector('h1'));
-    context.heading = clip(heading?.records.map(record => record.source).join(''), 120);
+  function refreshContext() {
+    contextDirty = false;
+    mainHeading = document.querySelector('h1');
+    const heading = textUnits.get(mainHeading);
+    const title = document.querySelector('head > title')?.firstChild;
+    const originalTitle = title && recordOf.get(title);
+    const next = {
+      traditional: traditionalPage,
+      title: clip(originalTitle && originalTitle.shown === title.data ? originalTitle.source : document.title, 120),
+      host: location.hostname.replace(/^www\./, ''),
+      heading: clip(heading?.records.filter(r => r.node.isConnected).map(r => r.source).join(''), 120),
+      description: clip(document.querySelector('meta[name="description"], meta[property="og:description"]')?.content, 300)
+    };
+    const previous = context;
+    context = next;
+    if (!previous || pageEngine !== 'ai') return;
+    // 通知数量变化不代表切换文章。Google 不使用页面语境，继续沿用缓存。
+    const topic = title => title.replace(/^\(\d+\)\s*/, '');
+    if (topic(previous.title) === topic(next.title) && previous.heading === next.heading &&
+        previous.description === next.description && previous.traditional === next.traditional) return;
+    memo.clear();
+    memoChars = 0;
+    topicVersion++;
+    stopPageRequests(true);
   }
 
   function scanRoot(root) {
@@ -384,6 +424,7 @@
 
   function sortTouched() {
     for (const unit of touched) {
+      if (unit.kind === 'title' || unit.anchor.localName === 'h1') contextDirty = true;
       if (!unit.unsorted) continue;
       unit.records.sort((a, b) => (a.node.compareDocumentPosition(b.node) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
       unit.unsorted = false;
@@ -394,19 +435,19 @@
   // 新增或变化的内容：排序、重绘、入队
   function commitTouched() {
     sortTouched();
+    if (contextDirty) refreshContext();
     for (const unit of touched) {
+      // 站内跳转有时复用同一个文本节点。只重新检查被站点改写或挂回的部分。
+      if (unit.state === DONE && unit.topicVersion !== topicVersion) invalidate(unit);
       unit.invalidated = false;
-      if (unit.kind === 'title' && context && unit.records[0]) context.title = clip(unit.records[0].source, 120);
-      if (unit.kind === 'text' && unit.anchor.localName === 'h1') updateHeading();
       repaintQueue.add(unit);
       if (!translatable(unit)) {
         now.delete(unit);
         hot.delete(unit);
         cold.delete(unit);
-        if (unit.state !== INFLIGHT) unit.state = 0;
-        unit.counted = false;
+        if (unit.state !== INFLIGHT) setUnitState(unit, 0);
       } else if (active()) enqueue(unit);
-      else if (unit.state === DONE && !ready(unit)) unit.state = 0;
+      else if (unit.state === DONE && !ready(unit)) setUnitState(unit, 0);
     }
     touched.clear();
     scheduleRepaint();
@@ -419,13 +460,7 @@
     if (stale || unit.state === QUEUED || unit.state === INFLIGHT) return;
     if (unit.state === DONE && ready(unit)) return;
     if (!translatable(unit)) return;
-    if (unit.state === FAILED) failed = Math.max(0, failed - 1);
-    if (unit.state === DONE) completed = Math.max(0, completed - 1);
-    if (!unit.counted) {
-      unit.counted = true;
-      total += 1;
-    }
-    unit.state = QUEUED;
+    setUnitState(unit, QUEUED);
     rewatch(unit.anchor);
     place(unit);
     schedulePump();
@@ -444,7 +479,9 @@
 
   // 快速经过的段落先由观察器更新位置。滚动停下后用最新队列，整页翻译不等待。
   function scrolling() {
-    if (scope === 'lazy' && !stale && active()) scrollUntil = performance.now() + 80;
+    if (scope !== 'lazy' || stale || !active()) return;
+    scrollUntil = performance.now() + 80;
+    if (inflight.size) schedulePump();
   }
 
   // 两个观察器：near = 视口上下 800px 内（预取），view = 真正在屏幕上（最优先）
@@ -470,7 +507,7 @@
   // 块本身没有盒子（display: contents、被搬空的容器）时，改看其中文字所在的元素
   function watchProxy(anchor) {
     for (const unit of watchers.get(anchor) || []) {
-      if (unit.kind !== 'text' || unit.proxied) continue;
+      if (unit.kind !== 'text' || unit.proxied || unit.state === DONE) continue;
       const proxy = unit.records.find((record) => record.node.isConnected)?.node.parentElement;
       if (!proxy || proxy === anchor) continue;
       unit.proxied = proxy;
@@ -484,12 +521,29 @@
     }
   }
   const released = new WeakSet();
+  function unwatch(el, unit) {
+    const list = watchers.get(el);
+    if (!list) return;
+    const index = list.indexOf(unit);
+    if (index >= 0) list.splice(index, 1);
+    if (list.length) return;
+    watchers.delete(el);
+    released.delete(el);
+    intersection.unobserve(el);
+    viewport.unobserve(el);
+  }
+
   function releaseWatch(anchor) {
     const list = watchers.get(anchor);
     if (!list || list.some((unit) => unit.state !== DONE) || released.has(anchor)) return;
     released.add(anchor);
     intersection.unobserve(anchor);
     viewport.unobserve(anchor);
+    for (const unit of list) {
+      if (!unit.proxied) continue;
+      unwatch(unit.proxied, unit);
+      unit.proxied = null;
+    }
   }
   function rewatch(anchor) {
     if (!released.has(anchor)) return;
@@ -564,11 +618,7 @@
         const segments = unit.anchor.isConnected ? segmentsOf(unit) : [];
         if (!segments.length) {
           set.delete(unit);
-          unit.state = 0;
-          if (unit.counted) {
-            unit.counted = false;
-            total = Math.max(0, total - 1);
-          }
+          setUnitState(unit, 0);
           continue;
         }
         // 服务只接收未命中的唯一片段。重复按钮不挤占首屏名额，长段落仍整段更新。
@@ -591,7 +641,8 @@
           chars += html.length;
         }
         set.delete(unit);
-        unit.state = INFLIGHT;
+        setUnitState(unit, INFLIGHT);
+        batch.prefetch = set !== now;
         items.push({ unit, segments, version: unit.version });
         if (items.length >= 200) return batch; // 限制单次处理的 DOM 工作量
       }
@@ -604,34 +655,40 @@
   function pump() {
     pumpTimer = 0;
     if (stale || !active() || warmup) return;
+    flushPageMutations();
     const time = performance.now();
     const wait = scrollUntil - time;
     // 慢速连续阅读也会一直触发滚动，避免一直等不到停下。
-    if (scope === 'lazy' && wait > 0 && (now.size || hot.size) && (!deferredAt || time - deferredAt < 280)) {
+    if (scope === 'lazy' && wait > 0 && (now.size || hot.size || inflight.size) && (!deferredAt || time - deferredAt < 280)) {
       deferredAt ||= time;
       pumpTimer = setTimeout(pump, Math.ceil(wait));
       return;
     }
     deferredAt = 0;
-    while (inflight < MAX_INFLIGHT && (now.size || hot.size || (scope === 'full' && cold.size))) {
-      if (scope === 'lazy' && !now.size && inflight >= 2) break;
+    if (scope === 'lazy' && scrollUntil && wait <= 0) {
+      scrollUntil = 0;
+      for (const batch of inflight) {
+        // 只取消整批都已离开预取范围的任务，混有当前可读段落时继续等结果。
+        if (batch.items.some(({ unit }) => units.has(unit) && unit.anchor.isConnected && (unit.view || unit.near))) continue;
+        cancelBatch(batch);
+      }
+    }
+    while (inflight.size < MAX_INFLIGHT && (now.size || hot.size || (scope === 'full' && cold.size))) {
+      if (scope === 'lazy' && !now.size && inflight.size >= 2) break;
       const batch = takeBatch();
       if (!batch.items.length) break;
-      inflight += 1;
+      batch.requestId = ++pageSerial;
+      inflight.add(batch);
       // 滚动补译只更新工具栏，不再弹出进度提示。
-      if (inflight === 1 && backgroundBusy()) report(undefined, true);
-      const session = run;
-      translateBatch(batch, session).finally(() => {
-        if (session !== run) return;
-        inflight -= 1;
-        schedulePump();
+      if (inflight.size === 1 && backgroundBusy()) report(undefined, true);
+      translateBatch(batch).finally(() => {
+        if (inflight.delete(batch)) schedulePump();
       });
     }
-    if (!inflight && !now.size && !hot.size && (scope !== 'full' || !cold.size)) finish();
+    if (!inflight.size && !now.size && !hot.size && (scope !== 'full' || !cold.size)) finish();
   }
 
   function finish() {
-    recount();
     const first = mode === 'translating';
     const recovered = mode === 'error' && !failed;
     const newError = failed && mode !== 'error';
@@ -651,18 +708,21 @@
     }
   }
 
-  async function translateBatch({ items, unique, results }, session) {
+  async function translateBatch(batch) {
+    const { unique, results, requestId } = batch;
     try {
       if (unique.length) {
         if (results.size) {
-          const ready = items.filter(item => item.segments.every(s => results.has(s.html)));
+          const ready = batch.items.filter(item => item.segments.every(s => results.has(s.html)));
           if (ready.length) {
+            batch.items = batch.items.filter(item => item.segments.some(s => !results.has(s.html)));
             applyResults(ready, results);
-            items = items.filter(item => item.segments.some(s => !results.has(s.html)));
           }
         }
-        const response = await send({ type: 'OT_TRANSLATE_TEXTS', target, context, texts: unique });
-        if (session !== run) return;
+        const response = await send({ type: 'OT_TRANSLATE_TEXTS', requestId, target, context, texts: unique, prefetch: batch.prefetch });
+        if (!inflight.has(batch)) return;
+        flushPageMutations();
+        if (!inflight.has(batch)) return;
         if (response?.error) throw new Error(response.error);
         if (!Array.isArray(response?.translations) || response.translations.length !== unique.length) {
           throw new Error('翻译服务未返回完整译文，请重试');
@@ -689,29 +749,30 @@
         }
       }
     } catch (error) {
-      if (session !== run) return;
+      flushPageMutations();
+      if (!inflight.has(batch)) return;
       lastError = error.message;
     }
-    applyResults(items, results);
+    applyResults(batch.items, results);
   }
 
   function applyResults(batch, results) {
-    flushPageMutations();
     const painted = [];
     for (const { unit, segments, version } of batch) {
       if (!units.has(unit)) continue; // 在途期间已被清理
       if (unit.version !== version) {
-        unit.state = 0;
+        setUnitState(unit, 0);
         if (active()) enqueue(unit);
         continue;
       }
       // 以完整段落为单位显示，缺一段不拖累同批的译文和缓存命中项。
       if (segments.some(segment => !results.has(segment.html))) {
-        unit.state = FAILED;
+        setUnitState(unit, FAILED);
         continue;
       }
       apply(unit, segments, results);
-      unit.state = DONE;
+      unit.topicVersion = topicVersion;
+      setUnitState(unit, DONE);
       releaseWatch(unit.anchor);
       painted.push(unit);
     }
@@ -2066,25 +2127,14 @@
       for (const unit of units) {
         // 已译段落不再追踪位置。重新观察后等浏览器更新可见范围，避免先翻旧首屏。
         if (released.has(unit.anchor)) waitForViewport = true;
-        unit.state = 0;
-        unit.counted = false;
+        setUnitState(unit, 0);
         unit.flow = null;
         for (const record of unit.records) record.translated = null;
       }
-      total = completed = failed = 0;
     }
     pageEngine = options.engine || pageEngine;
     target = options.target;
-    const titleUnit = textUnits.get(document.querySelector('head > title'));
-    // 页面上下文：标题、站点、主标题、简介，帮助模型判断领域、选对术语（取原文，不取已翻译的内容）
     traditionalPage = /^zh-(tw|hk|mo|hant)/i.test(document.documentElement.lang);
-    context = {
-      traditional: traditionalPage,
-      title: clip(titleUnit?.records[0]?.source ?? document.title, 120),
-      host: location.hostname.replace(/^www\./, ''),
-      heading: '',
-      description: clip(document.querySelector('meta[name="description"], meta[property="og:description"]')?.content, 300)
-    };
     mode = 'translating';
     lastError = '';
     notice = '';
@@ -2098,7 +2148,7 @@
       lateShadowTimer = setTimeout(() => { if (document.body) checkShadows([document.body], 0); }, 5000);
     }
     sortTouched();
-    updateHeading();
+    refreshContext();
     touched.clear();
     for (const unit of units) enqueue(unit);
     if (waitForViewport && watchers.size) {
@@ -2126,6 +2176,7 @@
   function showOriginal() {
     if (!active()) return;
     mode = 'original';
+    stopPageRequests();
     paintAll();
     youtubeSwitch?.pause();
     setVideo(false);
@@ -2147,22 +2198,33 @@
   }
 
   // ---------- 监听页面变化（SPA、无限滚动、懒加载） ----------
-  // 编辑器可能从已翻译的正文原地切换而来。只撤回仍由插件显示的值，并让在途结果失效。
-  function releaseSubtree(root) {
+  // 切入编辑状态立即退出翻译。列表移除的节点可能很快挂回，只登记受影响的单元。
+  function releaseSubtree(root, detached = false) {
     const stack = [root];
     while (stack.length) {
       const node = stack.pop();
+      if (detached) {
+        pendingRoots.delete(node);
+        shadowCandidates.delete(node);
+      }
       if (node.nodeType === 3) {
         const record = recordOf.get(node);
-        if (record) { // 行内元素只退出所在段落的一部分
+        if (record && detached) pruneCandidates.add(record.unit);
+        else if (record) { // 行内元素只退出所在段落的一部分
           setShown(record, record.source);
           detachRecord(record);
         }
         continue;
       }
       const unit = textUnits.get(node);
-      if (unit) discardUnit(unit, true);
-      for (const attr of attrUnits.get(node)?.values() || []) discardUnit(attr, true);
+      if (unit) {
+        if (detached) pruneCandidates.add(unit);
+        else discardUnit(unit, true);
+      }
+      for (const attr of attrUnits.get(node)?.values() || []) {
+        if (detached) pruneCandidates.add(attr);
+        else discardUnit(attr, true);
+      }
       if (node.shadowRoot) stack.push(node.shadowRoot);
       for (let child = node.lastChild; child; child = child.previousSibling) stack.push(child);
     }
@@ -2170,7 +2232,7 @@
 
   function handleMutations(mutations) {
     if (mode === 'idle') return;
-    let removed = false;
+    let removed = false, headingChanged = false;
     for (const mutation of mutations) {
       if (mutation.type === 'characterData') {
         const record = recordOf.get(mutation.target);
@@ -2182,10 +2244,10 @@
             detachRecord(record);
             continue;
           }
-          // 框架重渲染把原文写回：直接换回已有译文，不重新请求
+          // 框架重渲染把原文写回，语境未变时直接恢复已有译文。
           if (data === record.source && record.translated != null) {
             record.shown = data;
-            repaintQueue.add(record.unit);
+            touched.add(record.unit);
             continue;
           }
           record.source = record.shown = data;
@@ -2196,6 +2258,10 @@
       } else if (mutation.type === 'attributes') {
         const el = mutation.target;
         const name = mutation.attributeName;
+        if (name === 'content') {
+          if (el.localName === 'meta' && (el.name === 'description' || el.getAttribute('property') === 'og:description')) contextDirty = true;
+          continue;
+        }
         if (TRANSLATION_FLAGS.includes(name)) {
           if (name === 'translate' && (el === document.documentElement || el === document.body)) continue;
           if (ignored(el, true)) releaseSubtree(el);
@@ -2224,24 +2290,46 @@
         }
         if (value === record.source && record.translated != null) {
           record.shown = value;
-          repaintQueue.add(unit);
+          touched.add(unit);
           continue;
         }
         record.source = record.shown = value;
         invalidate(unit);
       } else {
+        if (mutation.target === document.head || mutation.target.localName === 'title') contextDirty = true;
+        if (mainHeading?.contains(mutation.target)) headingChanged = true;
         for (const node of mutation.addedNodes) if (node.nodeType === 1 || node.nodeType === 3) pendingRoots.add(node);
+        if (mutation.removedNodes.length) {
+          // 纯数字计数器可能长期没有相邻正文，不让旧数字挂在仍存活的块上。
+          const early = leadingNumbers.get(blockOf(mutation.target));
+          if (early) for (const node of early) if (!node.isConnected) early.delete(node);
+        }
         for (const node of mutation.removedNodes) {
           const unit = node.localName === 'ot-tr' && unitOfTranslation.get(node);
           if (unit && unit.tr === node) repaintQueue.add(unit); // 页面重渲染删掉了译文，补回
-          else removed = true;
+          else if (!node.isConnected) {
+            removed = true;
+            releaseSubtree(node, true);
+          }
         }
       }
     }
-    if (touched.size) commitTouched();
+    // 列表可能保留正文节点却整体替换标题。先读新标题，不等待下一轮延迟扫描。
+    if (headingChanged || (removed && mainHeading && !mainHeading.isConnected)) {
+      const heading = document.querySelector('h1');
+      if (heading) scanRoot(heading);
+      contextDirty = true;
+    }
+    if (touched.size || contextDirty) commitTouched();
     if (repaintQueue.size) scheduleRepaint();
     if (pendingRoots.size && !scanTimer) scanTimer = setTimeout(scanPending, 250);
-    if (removed && !pruneTimer) pruneTimer = setTimeout(prune, 3000);
+    if (removed && pruneCandidates.size) {
+      // 小批搬移保留复用窗口，大批卸载不让旧列表积压数秒。
+      if (pruneCandidates.size >= 256) {
+        clearTimeout(pruneTimer);
+        pruneTimer = setTimeout(prune, 0);
+      } else if (!pruneTimer) pruneTimer = setTimeout(prune, 3000);
+    }
   }
 
   function flushPageMutations() {
@@ -2284,6 +2372,8 @@
 
   function discardUnit(unit, restore = false) {
     units.delete(unit);
+    setUnitState(unit, 0);
+    pruneCandidates.delete(unit);
     if (restore || !unit.anchor.isConnected) {
       for (const record of unit.records) setShown(record, record.source);
     }
@@ -2297,32 +2387,29 @@
     removeTranslation(unit);
     if (unit.kind === 'attr') attrUnits.get(unit.anchor)?.delete(unit.records[0].attr);
     else textUnits.delete(unit.anchor);
-    if (unit.kind === 'text' && unit.anchor.localName === 'h1') updateHeading();
-    for (const el of [unit.anchor, unit.proxied]) {
-      const list = watchers.get(el)?.filter(item => item !== unit);
-      if (list?.length) watchers.set(el, list);
-      else if (list) {
-        watchers.delete(el);
-        released.delete(el);
-        intersection.unobserve(el);
-        viewport.unobserve(el);
-      }
-    }
+    if (unit.anchor === mainHeading || unit.kind === 'title') contextDirty = true;
+    unwatch(unit.anchor, unit);
+    if (unit.proxied) unwatch(unit.proxied, unit);
   }
 
   function prune() {
     pruneTimer = 0;
-    for (const unit of units) {
+    for (const unit of pruneCandidates) {
       const changed = unit.anchor.isConnected && dropDisconnected(unit);
       if (!unit.anchor.isConnected || !unit.records.length) discardUnit(unit);
       else if (changed) invalidate(unit);
     }
-    if (touched.size) commitTouched();
-    observer.takeRecords();
+    pruneCandidates.clear();
+    if (touched.size || contextDirty) commitTouched();
+    for (const batch of inflight) {
+      if (batch.items.some(({ unit }) => units.has(unit))) continue;
+      cancelBatch(batch);
+      schedulePump();
+    }
     report();
   }
 
-  const OPTIONS = { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: [...ATTRS, ...TRANSLATION_FLAGS, 'type', 'name'] };
+  const OPTIONS = { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: [...ATTRS, ...TRANSLATION_FLAGS, 'type', 'name', 'content'] };
   const observer = new MutationObserver(handleMutations);
   const watched = new WeakSet();
 

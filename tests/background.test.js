@@ -266,6 +266,24 @@ test('翻译失败复用已经打开的设置，不导航到其他扩展或普�
   assert.deepEqual(calls, [[24, true, 'chrome-extension://verso/options/options.html#services']]);
 });
 
+test('滚动撤销只影响指定的网页批次，预取优先级传递给后台服务', async () => {
+  const {send, providers} = extension();
+  const jobs = [];
+  providers.translate = async (_, __, ___, options) => {
+    jobs.push(options);
+    await new Promise(resolve => options.signal.addEventListener('abort', resolve, {once:true}));
+    return {translations:[]};
+  };
+  const page = {type:'OT_TRANSLATE_TEXTS', requestId:1, texts:['sample']};
+  const pending = [send({...page, prefetch:true}), send({...page, requestId:2}), send({...page, kind:'subtitle'})];
+  await send({type:'OT_CANCEL', kind:'page', requestId:1});
+  assert.deepEqual(jobs.map(j => j.prefetch), [true,false,false]);
+  assert.deepEqual(jobs.map(j => j.signal.aborted), [true,false,false]);
+  await send({type:'OT_CANCEL', kind:'page'});
+  await send({type:'OT_CANCEL', kind:'subtitle'});
+  await Promise.all(pending);
+});
+
 test('撤销请求只影响来源标签页、框架和对应任务，关闭标签页统一终止', async () => {
   const {send, providers, removed} = extension();
   const signals = [];
