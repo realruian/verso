@@ -1,7 +1,7 @@
 # Verso 隐私说明 · Privacy notice
 
-适用于 Verso 2.4.0 至 2.4.5。英文版见下方。
-Applies to Verso 2.4.0 through 2.4.5. English follows below.
+适用于 Verso 2.4.0 至 2.4.6。英文版见下方。
+Applies to Verso 2.4.0 through 2.4.6. English follows below.
 
 ## 哪些内容会离开浏览器
 
@@ -21,7 +21,8 @@ Verso 在浏览器里提取文字，直接向你选择的翻译服务发出请�
 
 ## 本机存储和清除
 
-- 导出的 JSON 文件包含偏好、所选模型、字幕开关和术语表，请妥善保存。导入和恢复默认设置会保留本机 API 地址和密钥，恢复默认同时会清空术语表。
+- 导出的 JSON 文件包含偏好、所选模型、字幕开关和自定义译法，请妥善保存。导入和恢复默认设置会保留本机 API 地址和密钥，恢复默认同时会清空自定义译法。
+- 自 2.4.6 起，推荐译法默认开启。词表随扩展提供，在本机匹配，仅在 AI 译成简体中文时附上匹配的词条。导出的偏好中只记录推荐译法开关。
 - 扩展通过 `chrome.storage.local` 保存选项、服务地址、API Key、模型、术语和 YouTube 字幕开关。Verso 不做额外加密，也不通过浏览器同步这些设置。请使用限额密钥。在「管理连接」中清空密钥并保存可以移除本机副本。泄露的密钥应在服务商处撤销。
 - 为恢复工具栏图标，Verso 在当前浏览器会话中记录用过独立图标的标签页 ID 和明暗偏好。译文缓存在内存中的 `chrome.storage.session`，不同标签页可复用。原文和译文也可能留在当前页面。关闭相关标签页并完全退出浏览器可清理会话数据。卸载扩展会删除它的本地设置。见 [Chrome 存储说明](https://developer.chrome.com/docs/extensions/reference/api/storage)。
 - 显示在网页中的译文可能被该网页的脚本读取。关闭字幕或切回原文后，刷新网页可结束该页面的翻译会话。
@@ -51,7 +52,9 @@ Providers can see network information including your IP address. Their own polic
 
 Settings, endpoint, API key, model, glossary and YouTube caption preference live in `chrome.storage.local`. Verso does not apply additional encryption or sync them across browsers. Use a limited key. Clear and save the key field to remove the local copy. Revoke exposed keys with your provider.
 
-Exported JSON includes preferences, the selected model, the caption switch and the glossary. Store it privately. Importing or resetting preferences keeps your local endpoint and key. A reset clears the glossary.
+Exported JSON includes preferences, the selected model, the caption switch and your custom terms. Store it privately. Importing or resetting preferences keeps your local endpoint and key. A reset clears custom terms.
+
+Since 2.4.6, recommended translations are on by default. The list ships with the extension. Verso matches entries on your device and includes only matching recommendations in AI requests targeting Simplified Chinese. Exports record only the on/off setting for recommendations.
 
 To restore toolbar icons, Verso keeps the tab IDs and tones of per-tab icons for this browser session. Translated text is cached across tabs in `chrome.storage.session`. Original and translated text can also remain on the page, where site scripts may read it. Close the relevant tabs and quit the browser completely to clear session data. Uninstalling removes local preferences. See [Chrome storage](https://developer.chrome.com/docs/extensions/reference/api/storage).
 

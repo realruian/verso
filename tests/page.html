@@ -267,7 +267,7 @@
   async function services() {
     fixture.innerHTML = '<p>Top section</p><div style="height:4500px"></div><p>Bottom section</p>';
     const [top, , bottom] = fixture.children;
-    const change = (key, newValue) => listeners.forEach(fn => fn({ [key]: { newValue } }, 'local'));
+    const change = (key, newValue, oldValue) => listeners.forEach(fn => fn({ [key]: { newValue, oldValue } }, 'local'));
     const translate = engine => message('OT_TRANSLATE', { target: 'zh-CN', scope: 'lazy', display: 'replace', engine });
     let answer = '谷歌译文';
     chrome.runtime.sendMessage = async request => {
@@ -281,6 +281,7 @@
     await until(() => top.textContent === answer && statusOfPage().mode === 'translated');
     change('aiModel', 'other');
     change('subtitleEngine', 'ai');
+    change('useRecommendedGlossary', false);
     check('改模型和字幕服务不影响 Google 网页', statusOfPage().mode === 'translated' && calls.length === 1);
     change('engine', 'ai');
     bottom.scrollIntoView();
@@ -311,6 +312,12 @@
     mode('translated');
     await until(() => bottom.textContent === answer);
     check('恢复译文会使用新服务', calls.length === 5);
+    change('useRecommendedGlossary', true, false);
+    check('切换推荐译法保留简中 AI 译文，不自动发起请求', statusOfPage().mode === 'stale' && calls.length === 5 && bottom.textContent === answer);
+    message('OT_TRANSLATE', { target: 'zh-TW', scope: 'lazy', display: 'replace', engine: 'ai' });
+    await until(() => statusOfPage().mode === 'translated' && calls.length === 6);
+    change('useRecommendedGlossary', false);
+    check('繁中 AI 网页不因推荐开关变为待重译', statusOfPage().mode === 'translated' && calls.length === 6);
   }
   async function toast() {
     fixture.innerHTML = '<p>First paragraph.</p><p>Second paragraph.</p>';

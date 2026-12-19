@@ -11,6 +11,7 @@
     engine: oneOf('google', 'ai'),
     subtitleEngine: oneOf('google', 'ai'),
     googleFallback: flag,
+    useRecommendedGlossary: flag,
     subtitleOn: flag,
     aiModel: validModelId,
     glossary: text => typeof text === 'string',
@@ -26,9 +27,11 @@
     ]));
   }
   function validate(data) {
-    const prefs = data?.preferences;
+    // Settings exported before 2.4.6 omit this flag. Validate all other fields as before.
+    if (!data?.preferences || typeof data.preferences !== 'object') throw new Error('Invalid Verso settings');
+    const prefs = { useRecommendedGlossary: OpenTranslate.defaults.useRecommendedGlossary, ...data.preferences };
     if (data?.type !== 'verso-settings' || data.version !== 1 || Object.keys(data).length !== 3 ||
-        !prefs || Object.keys(prefs).length !== keys.length ||
+        Object.keys(prefs).length !== keys.length ||
         !keys.every(key => Object.hasOwn(prefs, key) && fields[key](prefs[key]))) {
       throw new Error('Invalid Verso settings');
     }
@@ -74,7 +77,7 @@
     error.hidden = true;
     $('#confirm-title').textContent = tr(reset ? '恢复默认设置？' : '导入配置？');
     const details = [tr(reset
-      ? '将重置所有偏好并清空术语表。保留本机的 API 地址和密钥。'
+      ? '将重置所有偏好并清空自定义译法。保留本机的 API 地址和密钥。'
       : '将覆盖当前偏好和术语表。保留本机的 API 地址和密钥。')];
     if (!reset) {
       const engineName = value => value === 'ai' ? tr('AI 翻译') : tr('Google 翻译');

@@ -22,7 +22,7 @@ offscreen/scheme.html offscreen/scheme.js
 options/options.css options/options.html options/options.js options/appearance-options.js
 options/options-i18n.js options/config.js options/speed.js
 popup/popup.css popup/popup.html popup/popup.js
-shared/app.css shared/appearance.js shared/languages.js shared/preferences.js shared/theme.js shared/ui-icons.js
+shared/app.css shared/appearance.js shared/glossary.js shared/languages.js shared/preferences.js shared/theme.js shared/ui-icons.js
 icons/icon-16.png icons/icon-32.png icons/icon-48.png icons/icon-128.png
 icons/radial-16.png icons/radial-24.png icons/radial-32.png icons/radial-48.png
 icons/icon.svg icons/mark.svg icons/wordmark.svg icons/verso-tab-three.png

@@ -1,4 +1,4 @@
-importScripts('../shared/languages.js', 'providers.js');
+importScripts('../shared/languages.js', '../shared/glossary.js', 'providers.js');
 importScripts('../shared/appearance.js', 'toolbar.js');
 
 // tabId -> Map(frameId -> 内容脚本上报的状态)。Service Worker 被回收后会丢失，

@@ -113,6 +113,36 @@
       initial === actions() && dialog.scrollWidth === dialog.clientWidth);
     doc.querySelector('#cancel-connection').click();
     check(prefix + '关闭连接弹窗恢复焦点', doc.activeElement.id === 'manage');
+    doc.querySelector('#services').hidden = true;
+    doc.querySelector('#terms').hidden = false;
+    const toggle = doc.querySelector('#recommended');
+    const editor = doc.querySelector('#glossary');
+    const termLayout = () => boxes(doc, '#recommended, #recommended-help, #term-count, #glossary, #format');
+    const box = termLayout();
+    check(prefix + '默认启用推荐译法，未写入个人编辑区', toggle.checked && !editor.value && toggle.offsetWidth > 0);
+    toggle.click();
+    await next();
+    check(prefix + '推荐开关和说明不推移编辑区', !toggle.checked && termLayout() === box);
+    doc.querySelector('#recommended-terms summary').click();
+    // The toggle event is queued separately from the click.
+    for (let i = 0; i < 20 && !doc.querySelector('#term-list dt'); i++) await next();
+    const count = doc.querySelectorAll('#term-list dt').length;
+    const list = doc.querySelector('#term-list');
+    check(prefix + '可查看完整推荐词条，按界面语言显示保留标记', count === 200 &&
+      doc.querySelector('#term-count').textContent.includes(String(count)) &&
+      list.textContent.includes(lang === 'en' ? 'Keep original' : '保留原文') &&
+      list.textContent.includes('上下文窗口') && doc.body.scrollWidth <= width && list.scrollWidth <= list.clientWidth);
+    check(prefix + '分类标题本地化，列表内可浏览全部词条', list.querySelectorAll('h3').length === 6 &&
+      list.textContent.includes(lang === 'en' ? 'Design and interaction' : '设计与交互') &&
+      list.textContent.includes(lang === 'en' ? 'Web and digital products' : '互联网与数字产品') &&
+      list.scrollHeight > list.clientHeight && list.clientHeight <= 420);
+    const expanded = termLayout();
+    list.scrollTop = list.scrollHeight;
+    await next();
+    check(prefix + '浏览列表到底部不推移编辑区', list.scrollTop > 0 && expanded === termLayout() &&
+      list.querySelector('div:last-child dd:last-child').getBoundingClientRect().bottom <= list.getBoundingClientRect().bottom + 1);
+    doc.querySelector('#recommended-terms summary').click();
+    check(prefix + '收起词条后编辑区位置还原', termLayout() === box);
   }
   (async () => {
     try {

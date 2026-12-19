@@ -117,7 +117,7 @@
             </div>
           </div>
           <div class="row config-row">
-            <span class="row-text">恢复默认设置<small>重置偏好并清空术语表，保留本机的 API 连接。</small></span>
+            <span class="row-text">恢复默认设置<small>重置偏好并清空自定义译法，保留本机的 API 连接。</small></span>
             <button class="arc-btn arc-btn--sm arc-btn--secondary" type="button" id="reset-settings" aria-haspopup="dialog">恢复默认</button>
           </div>
         </div>
@@ -185,10 +185,20 @@
     </div>
 
     <div class="pane" id="terms" hidden>
+      <section class="rows">
+        <label class="row switch-row">
+          <span class="row-text">推荐译法<small id="recommended-help">AI 译成简体中文时使用，优先采用自定义译法。</small></span>
+          <span class="arc-switch"><input type="checkbox" id="recommended" role="switch" aria-label="推荐译法" aria-describedby="recommended-help" checked><span class="arc-switch-track"><span class="arc-switch-thumb"></span></span></span>
+        </label>
+        <details id="recommended-terms">
+          <summary><span id="term-count"></span><span data-icon="down"></span></summary>
+          <div id="term-list" role="region" aria-labelledby="term-count" tabindex="0"></div>
+        </details>
+      </section>
       <section>
         <h2><label for="glossary">自定义译法</label></h2>
-        <textarea class="arc-input" id="glossary" rows="9" aria-describedby="format" spellcheck="false" placeholder="Milky Way = 银河系&#10;Andromeda = 仙女座"></textarea>
-        <p class="hint" id="format">每行一条，按「原文 = 译文」填写。仅在 AI 翻译时使用。</p>
+        <textarea class="arc-input" id="glossary" rows="9" aria-describedby="format" spellcheck="false" placeholder="Release Notes = 版本说明&#10;Verso = 保留"></textarea>
+        <p class="hint" id="format">仅用于 AI 翻译。每行填写一条「原文 = 译文」，无需翻译的词写成「原文 = 保留」。</p>
       </section>
     </div>
   </main>
@@ -222,6 +232,7 @@
     </div>
   </dialog>
   <script src="../shared/languages.js"></script>
+  <script src="../shared/glossary.js"></script>
   <script src="options-i18n.js"></script>
   <script src="../shared/ui-icons.js"></script>
   <script src="../shared/preferences.js"></script>

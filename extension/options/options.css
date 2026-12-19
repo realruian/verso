@@ -84,6 +84,34 @@ dialog .hint { font-size: 12px; }
 .shortcut [data-icon] { color: var(--quiet); }
 .shortcut:hover [data-icon="open"] { color: var(--foreground); }
 #shortcut { flex-wrap: wrap; justify-content: end; max-width: 150px; }
+#recommended-terms { border-top: 1px solid var(--hairline); container-type: inline-size; }
+#recommended-terms summary {
+  display: flex; align-items: center; justify-content: space-between; cursor: pointer;
+  color: var(--text-secondary); min-height: 42px; font-size: 13px; border-radius: var(--radius-small);
+}
+#recommended-terms summary:hover { color: var(--foreground); }
+#recommended-terms summary svg { width: 15px; height: 15px; }
+#recommended-terms[open] summary svg { transform: rotate(180deg); }
+#term-list {
+  display: grid; gap: 18px 40px; padding: 0 0 14px; margin-bottom: 6px;
+  max-height: clamp(240px, 42vh, 420px); overflow-y: auto; scrollbar-gutter: stable;
+}
+#term-list:focus-visible { outline: 2px solid var(--focus-outline); outline-offset: 2px; }
+@container (min-width: 640px) {
+  #term-list { grid-template-columns: 1fr 1fr; }
+  #term-list > div:nth-child(even) { border-left: 1px solid var(--hairline); margin-left: -20px; padding-left: 19px; }
+}
+#term-list h3 {
+  position: sticky; top: 0; background: var(--panel); display: flex; justify-content: space-between;
+  font-size: 13px; font-weight: 580; margin: 0 0 10px; padding: 8px 0; border-bottom: 1px solid var(--hairline);
+}
+#term-list h3 span { color: var(--quiet); font-weight: 400; font-variant-numeric: tabular-nums; }
+#term-list dl {
+  display: grid; grid-template-columns: minmax(0, 1fr) fit-content(42%); gap: 9px 12px; margin: 0;
+  font-size: 13px; color: var(--text-secondary); overflow-wrap: anywhere;
+}
+#term-list dd { margin: 0; text-align: right; }
+#term-list dd[lang] { color: var(--foreground); }
 #glossary { display: block; line-height: 1.8; font-size: 14px; padding: 12px 16px; min-height: 160px; resize: vertical; }
 .arc-input, #glossary { background: var(--panel); color: var(--foreground); }
 .arc-input:focus, #glossary:focus { border-color: var(--focus-outline); box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus-outline) 20%, transparent); }
@@ -121,6 +149,7 @@ dialog .arc-input { min-height: 36px; font-size: 13px; }
 #confirm-description { line-height: 1.6; white-space: pre-line; }
 #confirm-config h2 { text-align: left; margin-bottom: 12px; }
 @media (prefers-reduced-motion: no-preference) {
+  #recommended-terms summary svg { transition: transform var(--duration-fast) var(--ease-standard); }
   nav a, #saved, .shortcut [data-icon="open"] {
     transition: background-color var(--duration-fast) var(--ease-standard), color var(--duration-fast) var(--ease-standard), opacity var(--duration-fast) ease;
   }

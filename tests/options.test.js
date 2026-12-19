@@ -73,7 +73,7 @@ async function setup(request = async () => true, duringRead) {
   };
   context.self = context;
   vm.createContext(context);
-  for (const file of ['shared/languages.js', 'shared/appearance.js', 'options/options-i18n.js',
+  for (const file of ['shared/languages.js', 'shared/glossary.js', 'shared/appearance.js', 'options/options-i18n.js',
     'options/options.js', 'options/config.js', 'options/speed.js']) {
     vm.runInContext(fs.readFileSync(require.resolve('../extension/' + file), 'utf8'), context, { filename: file });
   }
@@ -95,6 +95,34 @@ async function setup(request = async () => true, duringRead) {
     local: chrome.storage.local, runtime: chrome.runtime, languages: context.OpenTranslate,
     exportSettings, importSettings, reloads: () => reloads };
 }
+
+test('推荐译法默认开启，词条按需展示，切换或同步设置时保留自定义草稿', async () => {
+  const { $, fire, settings, change, writes, local, languages } = await setup();
+  const toggle = $('#recommended');
+  assert.equal((await settings()).useRecommendedGlossary, true);
+  assert.equal(toggle.checked, true);
+  assert.equal(writes.length, 0);
+  assert.equal($('#term-list').children.length, 0);
+  $('#recommended-terms').open = true;
+  await fire('#recommended-terms', 'toggle');
+  await fire('#recommended-terms', 'toggle');
+  const groups = Object.values(languages.recommendedTerms);
+  assert.equal($('#term-list').children.length, groups.length);
+  assert.ok($('#term-count').textContent.includes(String(groups.flat().length)));
+  await fire('#glossary', 'input', 'Release Notes = 版本说明');
+  toggle.checked = false;
+  await fire('#recommended', 'change');
+  assert.deepEqual({ ...writes[0] }, { useRecommendedGlossary: false });
+  local.set = async () => { throw new Error('quota'); };
+  toggle.checked = true;
+  await fire('#recommended', 'change');
+  assert.equal(toggle.checked, false);
+  assert.equal(toggle.disabled, false);
+  change({ useRecommendedGlossary: undefined });
+  assert.equal(toggle.checked, true);
+  assert.equal($('#glossary').value, 'Release Notes = 版本说明');
+  assert.equal(writes.length, 1);
+});
 
 test('Google 补译默认关闭，只保存用户选择，外部变更同步，保存失败恢复原状态', async () => {
   const { $, fire, settings, change, storage, writes, local } = await setup();
@@ -303,10 +331,12 @@ test('配置只导出偏好，确认导入前明确字幕和补译范围，保�
   const { $, storage, exportSettings, importSettings, fire, writes, reloads } = await setup();
   Object.assign(storage, { aiKey: 'fake-key', aiBase: 'https://example.invalid/api', other: 'private',
     uiLanguage: 'en', googleFallback: true, subtitleOn: true, scope: 'full', aiModel: 'acme/abc:v3',
-    themeColor: '#123456', toolbarBackground: false, glossary: 'a = b' });
+    themeColor: '#123456', toolbarBackground: false, glossary: 'a = b', useRecommendedGlossary: false });
   const data = await exportSettings();
   assert.doesNotMatch(JSON.stringify(data), /fake-key|example.invalid|private|aiKey|aiBase/);
   assert.equal(data.preferences.glossary, 'a = b');
+  assert.equal(data.preferences.useRecommendedGlossary, false);
+  assert.doesNotMatch(JSON.stringify(data), /Release Notes|Visual Studio Code/);
   assert.equal(data.preferences.aiModel, 'acme/abc:v3');
   Object.assign(storage, { aiKey: 'new-key', glossary: '', uiLanguage: 'zh-CN' });
   await importSettings(data);
@@ -325,6 +355,17 @@ test('配置只导出偏好，确认导入前明确字幕和补译范围，保�
   assert.equal(reloads(), 1);
 });
 
+test('旧版导出的配置可直接导入并默认开启推荐译法', async () => {
+  const { importSettings, exportSettings, fire, storage } = await setup();
+  const data = await exportSettings();
+  delete data.preferences.useRecommendedGlossary;
+  data.preferences.glossary = 'GitHub = 保留';
+  await importSettings(data);
+  await fire('#apply-config');
+  assert.equal(storage.useRecommendedGlossary, true);
+  assert.equal(storage.glossary, 'GitHub = 保留');
+});
+
 test('拒绝未知字段、注入地址或密钥、无效枚举、版本和过大配置，始终不写入', async () => {
   const { $, exportSettings, importSettings, fire, writes } = await setup();
   const config = await exportSettings();
@@ -332,6 +373,7 @@ test('拒绝未知字段、注入地址或密钥、无效枚举、版本和过�
   const invalid = [null, [], {}, { ...config, version: 2 }, { ...config, extra: true },
     ...[{ aiKey: 'test' }, { aiBase: 'https://example.invalid' }, { uiLanguage: 'fr' },
       { scope: true }, { glossary: null }, { subtitleOn: 1 }, { googleFallback: 'false' },
+      { useRecommendedGlossary: 1 }, { useRecommendedGlossary: null },
       { themeColor: 'orange' }, { aiModel: '  ' }, { target: 'test' }, { engine: 'custom' },
       { toolbarTone: 'blue' }, { ['__proto__']: { value: true } }, { display: undefined }]
       .map(changes => ({ ...config, preferences: { ...preferences, ...changes } }))];
@@ -349,7 +391,7 @@ test('拒绝未知字段、注入地址或密钥、无效枚举、版本和过�
 test('恢复默认先确认，失败可以重试，重置偏好和术语，保留本机连接和其他数据', async () => {
   const { $, storage, local, fire, writes, reloads } = await setup();
   Object.assign(storage, { aiBase: 'https://example.invalid', aiKey: 'fake', engine: 'ai',
-    other: 'local', glossary: 'x = y', toolbarTone: 'light', themeColor: '#222222', subtitleOn: true });
+    other: 'local', glossary: 'x = y', useRecommendedGlossary: false, toolbarTone: 'light', themeColor: '#222222', subtitleOn: true });
   await fire('#reset-settings');
   assert.equal(writes.length, 0);
   const set = local.set;
@@ -365,6 +407,7 @@ test('恢复默认先确认，失败可以重试，重置偏好和术语，保�
   assert.equal(storage.themeColor, '#0285FF');
   assert.equal(storage.subtitleOn, false);
   assert.equal(storage.glossary, '');
+  assert.equal(storage.useRecommendedGlossary, true);
   assert.equal(storage.aiKey, 'fake');
   assert.equal(storage.aiBase, 'https://example.invalid');
   assert.equal(storage.other, 'local');

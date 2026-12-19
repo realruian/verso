@@ -6,7 +6,7 @@
   const newSession = () => ({ settings: null, pending: new Map(), pauses: new Map() });
   let session = newSession();
   let fallbackRevision = 0;
-  const serviceKeys = ['engine', 'subtitleEngine', 'aiModel', 'aiBase', 'aiKey', 'glossary', 'googleFallback'];
+  const serviceKeys = ['engine', 'subtitleEngine', 'aiModel', 'aiBase', 'aiKey', 'glossary', 'useRecommendedGlossary', 'googleFallback'];
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') return;
     if ('googleFallback' in changes) fallbackRevision++;
@@ -148,7 +148,7 @@
   function aiPrompt(target, count, about, terms, kind) {
     const tail = [
       about ? `\nPage context — use it only to choose meanings and terms; never translate or mention it:\n${about}` : '',
-      terms.length ? `\nGlossary — you MUST use these translations wherever the term appears (KEEP = leave the term untranslated):\n${terms.map(([source, result]) => `${source} => ${result || 'KEEP'}`).join('\n')}` : ''
+      terms.length ? `\nGlossary — use the specified wording when the meaning matches, including plural, spacing and hyphen variants. Prefer an explicit form over a variant. KEEP means preserve the original text:\n${terms.map(([source, result]) => `${source} => ${result || 'KEEP'}`).join('\n')}` : ''
     ];
     if (kind === 'subtitle') {
       // 视频字幕：整句、口语、前后连贯；逐条对齐，便于按时间显示
@@ -183,37 +183,74 @@
     return '';
   }
 
-  // 术语表：每行 “原文 = 译文”，译文写“保留”或留空表示不翻译
-  let glossaryCache = { text: null, entries: [] };
+  const escapeTerm = source => source.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // Do not merge separate items in the translation batch or match parts of identifiers.
+  const normalizeTerm = source => source.toLowerCase().replace(/[\p{Zs}\t\u2010\u2011-]+/gu, ' ');
+  const wholeTerms = forms => new RegExp('(?<![\\p{L}\\p{M}\\p{N}_])(?:' +
+    [...forms].sort((a, b) => b.length - a.length).map(escapeTerm).join('|') + ')(?![\\p{L}\\p{M}\\p{N}_])', 'gu');
+
+  // One scan per batch, with longer phrases first. Only the listed forms share an entry.
+  let termIndex;
+  function recommendations() {
+    if (termIndex) return termIndex;
+    const byForm = new Map();
+    for (const [source, result, ...aliases] of Object.values(OpenTranslate.recommendedTerms).flat()) {
+      const forms = [source, ...aliases].map(normalizeTerm);
+      const entry = { source, result, forms };
+      for (const form of forms) byForm.set(form, entry);
+    }
+    termIndex = { byForm, pattern: wholeTerms(byForm.keys()) };
+    return termIndex;
+  }
+
+  let glossaryCache = { text: null, entries: [], variants: [] };
   function glossary(text = '') {
-    if (glossaryCache.text === text) return glossaryCache.entries;
+    if (glossaryCache.text === text) return glossaryCache;
     const entries = [];
     for (const line of text.split(/\r?\n/)) {
       const match = line.match(/^\s*(.+?)\s*(?:=>|=|→|：|:)\s*(.*?)\s*$/);
       if (!match || !match[1] || match[1].startsWith('#')) continue;
+      const source = match[1];
       const result = /^(保留|不翻译|keep|-)?$/i.test(match[2]) ? '' : match[2];
-      const latin = /^[\p{Script=Latin}\d\s.+#&'’-]+$/u.test(match[1]);
-      const escaped = match[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      entries.push({ source: match[1], result, pattern: latin ? new RegExp(`(^|[^\\p{L}\\d])${escaped}(?=$|[^\\p{L}\\d])`, 'iu') : null });
+      const latin = /^[\p{Script=Latin}\d\s.+#&'’-]+$/u.test(source);
+      const escaped = escapeTerm(source);
+      const pattern = latin ? new RegExp('(?<![\\p{L}\\d])' + escaped + '(?![\\p{L}\\d])', 'giu') : new RegExp(escaped, 'gi');
+      entries.push({ source, result, pattern });
     }
-    entries.sort((a, b) => b.source.length - a.source.length); // 长词优先：Spring Boot 先于 Spring
-    glossaryCache = { text, entries };
-    return entries;
-  }
-  // 长词先匹配，命中后从文本里抹掉，避免 “Spring Boot” 里的 “Spring” 再被单独命中
-  function matchTerms(texts, entries) {
-    if (!entries.length) return [];
-    let rest = texts.join('\n').replace(/<[^>]+>/g, ' ');
-    const found = [];
+    entries.sort((a, b) => b.source.length - a.source.length);
+    const variants = [];
+    const explicit = new Set(entries.map(entry => normalizeTerm(entry.source)));
     for (const entry of entries) {
-      const flags = entry.pattern ? 'giu' : 'gi';
-      const finder = entry.pattern ? new RegExp(entry.pattern.source, flags) : new RegExp(entry.source.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), flags);
-      if (!finder.test(rest)) continue;
-      found.push([entry.source, entry.result]);
-      finder.lastIndex = 0;
-      rest = rest.replace(finder, (match) => ' '.repeat(match.length));
+      const key = normalizeTerm(entry.source);
+      const known = recommendations().byForm.get(key);
+      if (!known) continue;
+      const forms = known.forms.filter(form => form === key || !explicit.has(form));
+      variants.push({ entry, pattern: wholeTerms(forms) });
     }
-    return found;
+    glossaryCache = { text, entries, variants };
+    return glossaryCache;
+  }
+
+  function matchTerms(texts, config) {
+    const custom = glossary(config.glossary);
+    if (!custom.entries.length && !config.useRecommendedGlossary) return [];
+    let rest = texts.join('\n').replace(/<\/?a\b[^>]*>/gi, '').replace(/<[^>]+>/g, ' ');
+    const found = new Set();
+    function take(entry, pattern) {
+      pattern.lastIndex = 0;
+      if (!pattern.test(rest)) return;
+      found.add(entry);
+      rest = rest.replace(pattern, '\0');
+    }
+    // Exact user rules, then their known spelling variants, then recommendations.
+    for (const entry of custom.entries) take(entry, entry.pattern);
+    if (custom.variants.length || config.useRecommendedGlossary) rest = normalizeTerm(rest);
+    for (const { entry, pattern } of custom.variants) take(entry, pattern);
+    if (config.useRecommendedGlossary) {
+      const { byForm, pattern } = recommendations();
+      for (const form of rest.match(pattern) || []) found.add(byForm.get(form));
+    }
+    return Array.from(found, ({ source, result }) => [source, result]);
   }
 
   function validText(value) {
@@ -251,7 +288,7 @@
 
   async function requestBatch(texts, target, config, about, kind) {
     const content = await aiRequest([
-      { role: 'system', content: aiPrompt(target, texts.length, about, matchTerms(texts, glossary(config.glossary)), kind) },
+      { role: 'system', content: aiPrompt(target, texts.length, about, matchTerms(texts, config), kind) },
       { role: 'user', content: JSON.stringify(texts) }
     ], config, kind);
     const values = parseArray(content);
@@ -292,7 +329,7 @@
   }
 
   async function testAI(config) {
-    const service = aiConfig({ ...config, glossary: '' });
+    const service = aiConfig({ ...config, glossary: '', useRecommendedGlossary: false });
     return aiGate(async () => {
       const started = Date.now();
       const result = await requestBatch([testPhrase], 'zh-CN', service, '', 'test');
@@ -346,7 +383,7 @@
     const words = (s) => (s.match(/[a-z]+/gi) || []).join(' ').toLowerCase();
     const phrase = words(source);
     if (phrase.split(' ').length < 3 || phrase !== words(value)) return false;
-    return !glossary(config.glossary).some(({ source: term, result }) => !result && words(term) === phrase);
+    return !matchTerms([source], config).some(([name, result]) => !result && words(name) === phrase);
   }
 
   // 只有用户明确允许补译，才把 AI 失败或漏译的文本发送给 Google。
@@ -369,14 +406,15 @@
     let translations;
     try {
       const service = aiConfig(config);
+      service.useRecommendedGlossary = target === 'zh-CN' && config.useRecommendedGlossary === true;
       // 只使用实际参与提示词的页面上下文，避免同一短词在不同页面串译。
       const about = pageContext(context);
-      const signature = `a|${kind}|${hash(JSON.stringify([service.aiBase, service.aiModel, target, service.glossary || '', about, allowFallback()]))}|`;
+      const signature = `a|${kind}|${hash(JSON.stringify([service.aiBase, service.aiModel, target, service.glossary || '', service.useRecommendedGlossary, about, allowFallback()]))}|`;
       translations = await cached(texts, signature, current.pending, async (pending) => {
         const values = await ai(pending, target, service, about, kind);
         const missing = [];
         values.forEach((value, i) => {
-          if (!value || (kind === 'subtitle' && missingSubtitle(pending[i], value, target, config))) missing.push(i);
+          if (!value || (kind === 'subtitle' && missingSubtitle(pending[i], value, target, service))) missing.push(i);
         });
         if (!missing.length) return values;
         // 补译服务失败时不能连带扔掉已正确翻译的句子。空项不进缓存，播放器仍可显示原文。

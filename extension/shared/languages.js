@@ -96,6 +96,7 @@
     aiKey: '',
     aiBase: 'https://aihubmix.com/v1',
     aiModel: models[0].id,
+    useRecommendedGlossary: true,
     glossary: ''            // AI 术语表：每行 “原文 = 译文”
   };
 

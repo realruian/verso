@@ -2196,9 +2196,12 @@
     if (changes.themeColor && window === top) toast.setThemeColor(changes.themeColor.newValue);
     if (changes.uiLanguage && window === top) toast.setLanguage(changes.uiLanguage.newValue);
     const aiChanged = ['aiModel', 'aiBase', 'aiKey', 'glossary', 'googleFallback'].some(key => key in changes);
+    const preset = changes.useRecommendedGlossary;
+    const presetChanged = preset && (preset.oldValue === false) !== (preset.newValue === false);
+    const pageAIChanged = aiChanged || (presetChanged && target === 'zh-CN');
     const engine = changes.engine ? changes.engine.newValue || 'google' : pageEngine;
     // 保留现有视图，停止旧队列。只有下次主动翻译，才把网页发给新服务。
-    if (!stale && mode !== 'idle' && (engine !== pageEngine || (engine === 'ai' && aiChanged))) {
+    if (!stale && mode !== 'idle' && (engine !== pageEngine || (engine === 'ai' && pageAIChanged))) {
       stale = true;
       run += 1;
       inflight = 0;
@@ -2208,7 +2211,8 @@
     pageEngine = engine;
     if (mode === 'idle' && changes.target?.newValue) target = changes.target.newValue;
     const subtitleEngine = changes.subtitleEngine && (changes.subtitleEngine.newValue || 'google');
-    if (subtitleEngine || aiChanged) subtitles.setEngine(subtitleEngine, aiChanged);
+    const subtitleAIChanged = aiChanged || (presetChanged && subtitleTarget() === 'zh-CN');
+    if (subtitleEngine || subtitleAIChanged) subtitles.setEngine(subtitleEngine, subtitleAIChanged);
     if (subtitleEngine || changes.target) setVideo(videoActive, subtitleEngine);
     if (mode === 'idle' && !changes.display && !changes.scope) return;
     const next = {};

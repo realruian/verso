@@ -30,7 +30,7 @@ function setup(reply, { failGoogle = false, googleFallback = false } = {}) {
   };
   context.self = context;
   vm.createContext(context);
-  for (const file of ['shared/languages.js', 'background/providers.js']) {
+  for (const file of ['shared/languages.js', 'shared/glossary.js', 'background/providers.js']) {
     vm.runInContext(fs.readFileSync(require.resolve('../extension/' + file), 'utf8'), context, { filename: file });
   }
   return {
@@ -42,6 +42,153 @@ function setup(reply, { failGoogle = false, googleFallback = false } = {}) {
     }
   };
 }
+
+test('推荐译法默认仅附上本批次命中的完整词组，忽略大小写，保留较长的品牌名', async () => {
+  const prompts = [];
+  const { run, context } = setup((texts, prompt) => {
+    prompts.push(prompt);
+    return texts.map(() => '译文');
+  });
+  const entries = Object.values(context.OpenTranslate.recommendedTerms).flat();
+  assert.equal(new Set(entries.map(([source]) => source.toLowerCase())).size, entries.length);
+  await run(['Check the <a i=0>release notes</a> for GitHub Actions and Image-to-Video.'], 'page');
+  assert.match(prompts[0], /Release Notes => 更新说明/);
+  assert.match(prompts[0], /GitHub Actions => KEEP/);
+  assert.match(prompts[0], /Image-to-Video => 图生视频/);
+  assert.equal(prompts[0].match(/ => /g).length, 3);
+  await run(['Apple Cursor Agent Token Model Claude Shorts Open an issue on GitHubber.', 'Large Language', 'Model'], 'page');
+  assert.doesNotMatch(prompts[1], /Glossary/);
+  await run(['The context window on GitHub is new.']);
+  assert.match(prompts[2], /Context Window => 上下文窗口/);
+  assert.match(prompts[2], /GitHub => KEEP/);
+});
+
+test('六类 200 条推荐词及所有收录的写法逐条匹配，变体不单独计数', async () => {
+  let matches;
+  const { run, context } = setup((texts, prompt) => {
+    matches = prompt.split('\n').filter(line => line.includes(' => '));
+    return ['译文'];
+  });
+  const groups = Object.values(context.OpenTranslate.recommendedTerms);
+  assert.deepEqual(groups.map(group => group.length), [50, 40, 25, 30, 25, 30]);
+  const seen = new Set();
+  for (const [name, result, ...aliases] of groups.flat()) {
+    for (const form of [name, ...aliases]) {
+      const normalized = form.toLowerCase().replaceAll('-', ' ');
+      assert.ok(!seen.has(normalized), form);
+      seen.add(normalized);
+      matches = null;
+      await run(['See ' + form + '.'], 'page');
+      assert.deepEqual(matches, [name + ' => ' + (result || 'KEEP')], form);
+    }
+  }
+});
+
+test('AI 请求去重常见复数、空格、拼写与连字符变体，网页与字幕均保持原始输入', async () => {
+  const prompts = [];
+  const { run, ai, google } = setup((texts, prompt) => {
+    prompts.push(prompt);
+    return texts.map(() => '译文');
+  });
+  const input = ['AI agents, AI Agent, Large Language Models, keyframes and KEY FRAMES.',
+    'text to video, Image‑to‑Video, open-source, frame\u00a0 rates, frame-rate.',
+    'Request bodies, component libraries, accent colours.'];
+  for (const kind of ['page', 'subtitle']) await run(input, kind);
+  assert.deepEqual(ai, [input, input]);
+  assert.deepEqual(google, []);
+  for (const prompt of prompts) {
+    assert.match(prompt, /meaning matches.*plural/);
+    const lines = prompt.split('\n').filter(line => line.includes(' => '));
+    assert.deepEqual(lines, ['AI Agent => AI 智能体', 'Large Language Model => 大语言模型',
+      'Keyframe => 关键帧', 'Text-to-Video => 文生视频', 'Image-to-Video => 图生视频',
+      'Open Source => 开源', 'Frame Rate => 帧率', 'Request Body => 请求体',
+      'Component Library => 组件库', 'Accent Color => 强调色']);
+  }
+});
+
+test('术语不跨片段、不匹配标识符和无关词，不把品牌和不可数词机械加 s', async () => {
+  const { run } = setup((texts, prompt) => {
+    assert.doesNotMatch(prompt, /Glossary/);
+    return texts.map(() => '译文');
+  });
+  await run(['AI', 'Agents', 'Text to', 'Video', 'Frame\nRate', 'MyKeyframes, KEYFRAME_ID, _GitHub, OpenAI2.',
+    'AI agencies, ChatGPTs, Open Sources, Training Datas, Deep Learnings, API Keyboard, UI, Apple, Cursor, Token.'], 'page');
+});
+
+test('个人译法优先覆盖已知变体，可分别指定单复数，关闭推荐仍可用', async () => {
+  const prompts = [];
+  const { run, update } = setup((texts, prompt) => {
+    prompts.push(prompt);
+    return ['译文'];
+  });
+  update({ glossary: 'AI Agent = 智能体\nKeyframe = 保留\nCommand Line = 命令列' });
+  const input = ['AI Agents, AI-agent, key frames and a command-line interface.'];
+  await run(input, 'page');
+  update({ useRecommendedGlossary: false });
+  await run(input, 'page');
+  for (const prompt of prompts) {
+    assert.match(prompt, /AI Agent => 智能体/);
+    assert.match(prompt, /Keyframe => KEEP/);
+    assert.match(prompt, /Command Line => 命令列/);
+    assert.equal(prompt.match(/ => /g).length, 3);
+  }
+  update({ useRecommendedGlossary: true, glossary: 'AI Agent = 单个智能体\nAI Agents = 多个智能体' });
+  await run(['AI-Agent'], 'page');
+  await run(['AI‑Agents'], 'page');
+  assert.match(prompts[2], /AI Agent => 单个智能体/);
+  assert.match(prompts[3], /AI Agents => 多个智能体/);
+});
+
+test('自定义译法、保留和短词优先，跨批次复用匹配规则时不会漏词', async () => {
+  const prompts = [];
+  const { run, update } = setup((texts, prompt) => {
+    prompts.push(prompt);
+    return ['我的译文'];
+  });
+  update({ glossary: 'release notes = 版本说明\nGitHub = 代码平台\nFrame Rate = 保留\nAI Agent =\nC++ = KEEP' });
+  for (const n of [1, 2]) {
+    await run(['GitHub Actions, AI Agent, C++, Release Notes, RELEASE NOTES, frame rate, ChatGPT ' + n], 'page');
+  }
+  for (const prompt of prompts) {
+    assert.match(prompt, /release notes => 版本说明/);
+    assert.match(prompt, /GitHub => 代码平台/);
+    assert.match(prompt, /Frame Rate => KEEP/);
+    assert.match(prompt, /AI Agent => KEEP/);
+    assert.match(prompt, /C\+\+ => KEEP/);
+    assert.match(prompt, /ChatGPT => KEEP/);
+    assert.doesNotMatch(prompt, /更新说明|GitHub Actions =>|帧率|智能体/);
+  }
+});
+
+test('开关隔离简中 AI 缓存，关闭仍使用自定义译法，其他语言和 Google 不受影响', async () => {
+  const { context, run, update, ai, google } = setup((texts, prompt) => {
+    assert.match(prompt, /Verso => KEEP/);
+    return [prompt.includes('Keyframe => 关键帧') ? '推荐' : '自定义'];
+  });
+  update({ glossary: 'Verso = 保留' });
+  const input = ['Verso Keyframe'];
+  const other = target => context.OpenTranslateProviders.translate(input, target, '', { engine: 'ai' });
+  assert.deepEqual(await run(input, 'page'), ['推荐']);
+  for (const target of ['zh-TW', 'en', 'ja']) assert.equal((await other(target)).translations[0], '自定义');
+  update({ useRecommendedGlossary: false });
+  assert.deepEqual(await run(input, 'page'), ['自定义']);
+  assert.equal((await other('zh-TW')).translations[0], '自定义');
+  update({ useRecommendedGlossary: true });
+  assert.deepEqual(await run(input, 'page'), ['推荐']);
+  await run(input, 'page', {}, 'google');
+  assert.equal(ai.length, 5);
+  assert.deepEqual(google, [input]);
+});
+
+test('AI 字幕保留产品名不会触发 Google 补译，关闭推荐后再按普通字幕处理', async () => {
+  const { run, update, google } = setup(texts => texts, { googleFallback: true });
+  const input = ['Visual Studio Code'];
+  assert.deepEqual(await run(input), input);
+  assert.deepEqual(google, []);
+  update({ useRecommendedGlossary: false });
+  assert.deepEqual(await run(input), ['补译Visual Studio Code']);
+  assert.deepEqual(google, [input]);
+});
 
 test('未允许 Google 补译时，AI 失败、空译文和漏译字幕不会发给 Google', async () => {
   const { run, google, update } = setup(texts => texts.map(t => t === 'Good' ? '好' : t === 'Blank' ? '' : t));
@@ -341,7 +488,7 @@ test('缓存写入失败保留已有译文及其他会话数据，照常返回�
 
 test('连接测速实际请求固定短句，不使用正文、术语、缓存、自动重试或 Google 补译', async () => {
   const { context, ai, google } = setup((texts, prompt) => {
-    assert.doesNotMatch(prompt, /PRIVATE/);
+    assert.doesNotMatch(prompt, /PRIVATE|Glossary/);
     return ['测试'];
   }, { googleFallback: true });
   const { testAI, testGoogle } = context.OpenTranslateProviders;

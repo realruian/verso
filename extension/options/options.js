@@ -7,7 +7,7 @@ const keyField = $('#ai-key');
 const baseField = $('#ai-base');
 const testButton = $('#test');
 const saveButton = $('#save-connection');
-const googleFallback = $('#google-fallback');
+const toggles = { googleFallback: $('#google-fallback'), useRecommendedGlossary: $('#recommended') };
 const uiLanguage = $('#ui-language');
 const tr = (key, params) => OpenTranslate.t(key, params);
 const drafts = new Set();
@@ -74,15 +74,16 @@ uiLanguage.addEventListener('change', async () => {
     uiLanguage.disabled = false;
   }
 });
-googleFallback.addEventListener('change', async () => {
-  const enabled = googleFallback.checked;
-  googleFallback.disabled = true;
-  if (!await save({ googleFallback: enabled })) googleFallback.checked = !enabled;
-  googleFallback.disabled = false;
-});
+for (const [key, toggle] of Object.entries(toggles)) {
+  toggle.addEventListener('change', async () => {
+    toggle.disabled = true;
+    if (!await save({ [key]: toggle.checked })) toggle.checked = committed[key];
+    toggle.disabled = false;
+  });
+}
 
 // 同步其他标签页的修改，保留正在编辑的草稿。连接摘要只需要知道是否有密钥。
-const preferenceKeys = [...Object.keys(preferences), 'scope', 'googleFallback', 'glossary', 'aiModel', 'uiLanguage', 'aiBase', 'aiKey'];
+const preferenceKeys = [...Object.keys(preferences), ...Object.keys(toggles), 'scope', 'glossary', 'aiModel', 'uiLanguage', 'aiBase', 'aiKey'];
 let changedDuringLoad = new Map();
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') return;
@@ -110,8 +111,8 @@ chrome.storage.onChanged.addListener((changes, area) => {
       }
       continue;
     }
-    if (key === 'googleFallback') {
-      googleFallback.checked = value === true;
+    if (key in toggles) {
+      toggles[key].checked = committed[key] = value === true;
       continue;
     }
     if (key === 'scope') {
@@ -151,6 +152,32 @@ model.addEventListener('change', () => {
 });
 custom.addEventListener('input', () => drafts.add('aiModel'));
 custom.addEventListener('change', saveModel);
+
+// Build the read-only list on first expansion, using the same data as the worker.
+$('#recommended-terms').addEventListener('toggle', ({ target }) => {
+  const list = $('#term-list');
+  if (!target.open || list.children.length) return;
+  for (const [name, pairs] of Object.entries(OpenTranslate.recommendedTerms)) {
+    const group = document.createElement('div');
+    const heading = document.createElement('h3');
+    heading.textContent = tr(name);
+    const count = document.createElement('span');
+    count.textContent = String(pairs.length);
+    heading.append(count);
+    const terms = document.createElement('dl');
+    for (const [source, result] of pairs) {
+      const label = document.createElement('dt');
+      label.lang = 'en';
+      label.textContent = source;
+      const value = document.createElement('dd');
+      if (result) value.lang = 'zh-CN';
+      value.textContent = result || tr('保留原文');
+      terms.append(label, value);
+    }
+    group.append(heading, terms);
+    list.append(group);
+  }
+});
 
 let glossaryTimer;
 async function saveGlossary() {
@@ -394,7 +421,10 @@ async function load() {
   }
   committed.scope = settings.scope;
   if (!changedDuringLoad.has('scope')) $('#lazy').checked = settings.scope !== 'full';
-  if (!changedDuringLoad.has('googleFallback')) googleFallback.checked = settings.googleFallback === true;
+  for (const [key, toggle] of Object.entries(toggles)) {
+    toggle.checked = committed[key] = settings[key] === true;
+  }
+  $('#term-count').textContent = tr('全部词条（{count}）', { count: Object.values(OpenTranslate.recommendedTerms).flat().length });
   changedDuringLoad = null;
   if (!drafts.has('glossary')) $('#glossary').value = settings.glossary;
   if (!drafts.has('aiModel')) renderModel(settings.aiModel);
