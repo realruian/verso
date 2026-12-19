@@ -15,11 +15,11 @@
     '翻译中': 'Translating',
     '正在重试…': 'Retrying…',
     '翻译完成': 'Translation complete',
-    '可见内容已翻译': 'Visible text translated',
+    '当前内容已翻译': 'Visible text translated',
     '无需翻译': 'No translation needed',
     '已翻译': 'Translated',
     '已翻译 {done} / {total} 段': 'Translated {done} of {total} sections',
-    '已显示原文': 'Showing original',
+    '已显示原文': 'Showing original text',
     '已显示译文': 'Showing translation',
     '翻译为': 'Translate to',
     '收起提示（翻译会继续）': 'Dismiss and keep translating',
@@ -29,10 +29,9 @@
     '刷新页面': 'Reload page',
     '检查翻译服务': 'Check services',
     '无法打开设置，请从 Verso 弹窗进入翻译服务。': 'Open Services from the Verso popup.',
-    '{count} 段未完成。{reason}': '{count} segments could not be translated. {reason}',
     '字幕翻译失败。{reason}': 'Caption translation failed. {reason}',
-    '已开启中文字幕': 'Chinese captions on',
-    '已关闭中文字幕': 'Chinese captions off',
+    '已开启中文字幕': 'Chinese captions enabled',
+    '已关闭中文字幕': 'Chinese captions disabled',
     'Verso 中文字幕': 'Verso Chinese captions',
     'Verso · 中文字幕已开启': 'Verso · Chinese captions on',
     'Verso · 中文字幕已关闭': 'Verso · Chinese captions off'
@@ -765,7 +764,7 @@
       : notice || (blockedFrames ? `已完成，${blockedFrames} 个嵌入框架无法访问` : pendingScroll ? '已翻译可见内容，滚动时自动继续' : '整页翻译完成');
     report(text, true);
     if (first || newError || recovered) {
-      toast.show(failed ? lastError : notice || (pendingScroll ? '可见内容已翻译' : '翻译完成'), failed ? 'error' : notice ? 'warn' : 'success', true);
+      toast.show(failed ? lastError : notice || (pendingScroll ? '当前内容已翻译' : '翻译完成'), failed ? 'error' : notice ? 'warn' : 'success', true);
     }
   }
 
@@ -1192,27 +1191,30 @@
       .bar {
         --brand-light: ${defaultColor}; --brand-dark: ${defaultColor}; --brand: var(--brand-light);
         --ink: #1d1d1f; --muted: #68686d; --panel: #fff; --hover: #f3f3f4; --danger: #b02528;
-        --out: cubic-bezier(.23,1,.32,1);
+        --out: cubic-bezier(.22,1,.36,1);
+        --menu-shadow: 0 8px 24px #10131817, 0 2px 5px #1013180a;
+        --shadow: drop-shadow(0 1px 2px #10131821) drop-shadow(0 3px 9px #10131812);
         font: 500 13px/1.45 -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
         position: relative; color: var(--ink); color-scheme: light dark; direction: ltr;
-        filter: drop-shadow(0 1px 2px #10131821) drop-shadow(0 3px 9px #10131812);
-        visibility: hidden; opacity: 0; transform: translateY(-5px);
-        transition: opacity 150ms ease, transform 200ms var(--out), visibility 0s 200ms;
+        filter: var(--shadow);
+        visibility: hidden; opacity: 0; transform: translateY(-4px);
+        transition: opacity 140ms ease, transform 140ms ease, visibility 0s 140ms;
       }
-      .bar.on { visibility: visible; opacity: 1; transform: none; transition-delay: 0s; }
-      @starting-style { .bar.on { opacity: 0; transform: translateY(-5px); } }
+      .bar.on { visibility: visible; opacity: 1; transform: none; transition: opacity 160ms ease, transform 200ms var(--out); }
+      @starting-style { .bar.on { opacity: 0; transform: translateY(-4px); } }
       /* Clip only the background so the label and the check keep their proportions. */
       .bar::before { content: ""; position: absolute; inset: 0; background: var(--panel);
-        clip-path: inset(0 0 round 17px); transition: clip-path 220ms var(--out); }
+        clip-path: inset(0 0 round 17px); }
+      .on.compact::before { transition: clip-path 200ms var(--out); }
       .compact::before { clip-path: inset(0 calc(50% - 17px) round 17px); }
       .face { display: flex; position: relative; align-items: center; min-height: 34px; box-sizing: border-box;
-        gap: 6px; padding: 4px 5px 4px 12px; transition: opacity 125ms ease; }
+        gap: 6px; padding: 4px 5px 4px 12px; transition: opacity 120ms ease; }
       .on:not(.compact) .face { pointer-events: auto; }
       .compact .face { opacity: 0; }
       .check { position: absolute; inset: 0; margin: auto; color: var(--brand); opacity: 0;
-        transform: scale(.85); transition: opacity 125ms ease, transform 180ms var(--out); }
+        transform: scale(.9); }
       .check path { stroke-width: 2.6; }
-      .compact .check { opacity: 1; transform: none; transition-delay: 125ms; }
+      .compact .check { opacity: 1; transform: none; transition: opacity 120ms ease 100ms, transform 160ms var(--out) 100ms; }
       .announce { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
       .badge, button { display: grid; place-items: center; flex: none; color: var(--brand); }
       .badge path, .to path { stroke-width: 2; }
@@ -1222,7 +1224,7 @@
       :is(.warn, .error)::before { clip-path: inset(0 0 round 14px); }
       :is(.warn, .error) .face { padding: 6px 6px 6px 12px; gap: 8px; }
       :is(.warn, .error) .status { padding-block: 2px; font-weight: 400; }
-      .status { min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+      .status { min-width: 0; overflow-wrap: anywhere; text-wrap: pretty; font-variant-numeric: tabular-nums; }
       :is(.busy, .success) .status { flex: none; min-width: 5em; text-align: center; }
       :is(.busy, .success):lang(en) .status { min-width: 6.5em; }
       .to { display: flex; align-items: center; position: relative; gap: 3px; min-width: 0; height: 26px;
@@ -1243,7 +1245,11 @@
           overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; margin: 9px 0 5px; padding: 5px;
           border: 1px solid color-mix(in srgb, var(--ink) 11%, var(--panel)); border-radius: 14px; background: var(--panel);
           color: var(--ink); font: inherit; font-size: 14px; line-height: 1.4;
-          box-shadow: 0 6px 24px #1013181a, 0 1px 4px #1013180a;
+          box-shadow: var(--menu-shadow);
+        }
+        @media (prefers-reduced-motion: no-preference) {
+          select:open::picker(select) { animation: menu-in 160ms var(--out); }
+          @keyframes menu-in { from { opacity: 0; } }
         }
         option { display: flex; align-items: center; justify-content: space-between; gap: 8px; box-sizing: border-box;
           min-height: 35px; padding: 6px 10px; border-radius: 7px; background: transparent; color: var(--ink);
@@ -1255,7 +1261,8 @@
         option:not(:checked) svg { visibility: hidden; }
       }
       button { border: 0; width: 26px; height: 26px; border-radius: 50%; background: transparent;
-        color: var(--muted); cursor: pointer; padding: 0; transition: background 120ms ease, color 120ms ease; }
+        color: var(--muted); cursor: pointer; padding: 0; }
+      button, .to { transition: background-color 120ms ease, color 120ms ease; }
       .fix { width: auto; padding-inline: 9px; border-radius: 7px; color: var(--ink);
         font: inherit; white-space: nowrap; background: var(--hover); }
       @media (hover: hover) and (pointer: fine) {
@@ -1272,11 +1279,13 @@
       }
       @keyframes spin { to { transform: rotate(360deg); } }
       @media (prefers-color-scheme: dark) {
-        .bar { --ink: #f6f6f7; --muted: #babac0; --brand: var(--brand-dark); --hover: #ffffff0d; --panel: #2a2a2d; --danger: #ff9a98; }
+        .bar { --ink: #f6f6f7; --muted: #babac0; --brand: var(--brand-dark); --hover: #ffffff0d; --panel: #2a2a2d; --danger: #ff9a98;
+          --menu-shadow: 0 8px 24px #0004, 0 2px 5px #0002;
+          --shadow: drop-shadow(0 1px 2px #0004) drop-shadow(0 3px 9px #0003); }
       }
       @media (prefers-reduced-motion: reduce) {
         .bar, .bar.on, .bar .check { transform: none; transition: none; }
-        .bar::before, .face, button, .compact .check { transition: none; }
+        .on.compact::before, .face, button, .to, .compact .check { transition: none; }
         .on.busy .badge { animation: none; }
       }`;
 
@@ -1350,6 +1359,8 @@
       face.addEventListener('pointerenter', () => clearTimeout(timer));
       face.addEventListener('pointerleave', scheduleHide);
       document.addEventListener('visibilitychange', scheduleHide);
+      // An inactive window can lose control focus without firing focusout.
+      window.addEventListener('focus', scheduleHide);
       flushPageMutations();
       document.documentElement.append(host);
       observer.takeRecords();
@@ -1373,9 +1384,11 @@
         face.inert = true;
         box.classList.add('compact');
       }
+      // The check is recognizable at a glance. Text confirmations need reading time.
+      const delay = view.kind === 'success' ? 850 : Math.min(4000, 1800 + label.textContent.length * 35);
       timer = setTimeout(() => {
         if (!paused()) hide();
-      }, view.kind === 'success' ? 850 : 1450);
+      }, delay);
     }
 
     function copy() {
@@ -1389,10 +1402,10 @@
         const problem = ui.problem(text);
         const reason = problem.message;
         description = kind === 'warn' ? reason : page
-          ? ui.t('{count} 段未完成。{reason}', { count, reason })
+          ? ui.failureText(count, reason)
           : ui.t('字幕翻译失败。{reason}', { reason });
         // 字幕已按退避时间自动重试。提供服务设置入口，避免清空整段字幕缓存。
-        view.action = problem.action === 'reload' ? 'reload'
+        view.action = !problem.action || problem.action === 'reload' ? problem.action
           : page && kind === 'error' && problem.action !== 'services' && problem.action !== 'access' ? 'retry' : 'services';
       }
       fix.hidden = !view.action;
@@ -1498,6 +1511,7 @@
     function destroy() {
       hide();
       document.removeEventListener('visibilitychange', scheduleHide);
+      window.removeEventListener('focus', scheduleHide);
       host?.remove();
       host = box = null;
     }
@@ -2088,8 +2102,8 @@
       button.setAttribute('aria-label', ui.t('Verso 中文字幕'));
       button.setAttribute('aria-pressed', String(visible));
       button.title = ui.t(visible ? 'Verso · 中文字幕已开启' : 'Verso · 中文字幕已关闭');
-      icon.style.opacity = visible ? '1' : '.62';
-      icon.style.transition = reducedMotion?.matches ? 'none' : 'opacity 150ms ease';
+      icon.style.opacity = visible ? '1' : '.72';
+      icon.style.transition = reducedMotion?.matches ? 'none' : 'opacity 120ms ease';
     }
 
     function build() {

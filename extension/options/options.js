@@ -25,16 +25,20 @@ function applyPendingLanguage() {
 for (const { id, label } of OpenTranslate.models) model.append(new Option(label, id));
 
 let savedTimer;
-function feedback(text, error = false) {
-  const el = $('#saved');
+const saved = $('#saved');
+function hideLater() {
   clearTimeout(savedTimer);
-  el.classList.toggle('error', error);
-  el.textContent = text;
-  el.classList.add('on');
-  savedTimer = setTimeout(() => {
-    el.classList.remove('on');
-    el.textContent = '';
-  }, error ? 4500 : 1500);
+  if (document.hidden || !saved.classList.contains('on')) return;
+  savedTimer = setTimeout(() => saved.classList.remove('on'), saved.classList.contains('error') ? 5000 : 1500);
+}
+saved.addEventListener('pointerenter', () => clearTimeout(savedTimer));
+saved.addEventListener('pointerleave', hideLater);
+document.addEventListener('visibilitychange', hideLater);
+function feedback(text, error = false) {
+  saved.classList.toggle('error', error);
+  saved.textContent = text;
+  saved.classList.add('on');
+  hideLater();
 }
 
 async function save(values) {
@@ -76,9 +80,11 @@ uiLanguage.addEventListener('change', async () => {
 });
 for (const [key, toggle] of Object.entries(toggles)) {
   toggle.addEventListener('change', async () => {
+    const focused = document.activeElement === toggle;
     toggle.disabled = true;
     if (!await save({ [key]: toggle.checked })) toggle.checked = committed[key];
     toggle.disabled = false;
+    if (focused && document.activeElement === document.body) toggle.focus({ preventScroll: true });
   });
 }
 
@@ -359,7 +365,7 @@ async function applyConnection(testOnly) {
     }
     const ms = await measureConnection({ ...config, aiModel: selectedModel() });
     if (run !== revision) return;
-    setResult(tr('已连接，用时 {ms} 毫秒', { ms }), 'ok');
+    setResult(tr('连接成功 · {ms} ms', { ms }), 'ok');
   } catch (error) {
     if (run === revision) {
       const message = error.message || tr('操作失败，请重试。');

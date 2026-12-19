@@ -90,11 +90,11 @@
             </div>
           </div>
           <label class="row switch-row">
-            <span class="row-text">随滚动翻译<small id="lazy-help">关闭后一次翻译整页</small></span>
+            <span class="row-text">随滚动翻译<small id="lazy-help">关闭后将一次翻译整页。</small></span>
             <span class="arc-switch"><input type="checkbox" id="lazy" role="switch" aria-label="随滚动翻译" aria-describedby="lazy-help"><span class="arc-switch-track"><span class="arc-switch-thumb"></span></span></span>
           </label>
         </div>
-        <p class="hint">翻译时，网页文字会发送给所选服务，默认使用 Google。<a href="#services">管理翻译服务</a></p>
+        <p class="hint">网页文字会发送给所选翻译服务，默认为 Google。<a href="#services">管理翻译服务</a></p>
       </section>
       <section>
         <h2>快捷键</h2>
@@ -146,7 +146,7 @@
             </div>
           </div>
         </div>
-        <p class="hint">网页文字和已开启的字幕会发送给对应的翻译服务。YouTube 会记住字幕开关。</p>
+        <p class="hint">网页文字和启用的字幕会发送给各自的翻译服务。Verso 会记住 YouTube 字幕开关的状态。</p>
         <p class="hint">使用 AI 翻译时，服务商还会收到页面标题、域名、简介和匹配的术语。</p>
       </section>
       <section>
@@ -171,14 +171,14 @@
             <button id="manage" type="button" class="arc-btn arc-btn--sm arc-btn--secondary" aria-haspopup="dialog">管理连接</button>
           </div>
           <label class="row switch-row">
-            <span class="row-text">允许 Google 补译<small id="google-fallback-help">AI 翻译失败时暂时改用 Google。漏译的网页文字或字幕也会发送给 Google 补译。</small></span>
+            <span class="row-text">允许 Google 补译<small id="google-fallback-help">AI 翻译失败时临时使用 Google。AI 漏译的网页文字和字幕也会发送给 Google。</small></span>
             <span class="arc-switch"><input type="checkbox" id="google-fallback" role="switch" aria-label="允许 Google 补译" aria-describedby="google-fallback-help"><span class="arc-switch-track"><span class="arc-switch-thumb"></span></span></span>
           </label>
         </div>
       </section>
       <section>
         <h2>连接测速</h2>
-        <p class="hint" id="speed-hint">每次测试用固定短句测量完整翻译耗时，不会切换当前模型。AI 服务可能收费。</p>
+        <p class="hint" id="speed-hint">用同一句话测试翻译耗时，当前模型保持不变。AI 服务可能收费。</p>
         <div class="rows" id="speed-list"></div>
         <div id="speed-errors" role="status"></div>
       </section>
@@ -187,7 +187,7 @@
     <div class="pane" id="terms" hidden>
       <section class="rows">
         <label class="row switch-row">
-          <span class="row-text">推荐译法<small id="recommended-help">AI 译成简体中文时使用，优先采用自定义译法。</small></span>
+          <span class="row-text">推荐译法<small id="recommended-help">仅在 AI 翻译为简体中文时使用。自定义译法优先。</small></span>
           <span class="arc-switch"><input type="checkbox" id="recommended" role="switch" aria-label="推荐译法" aria-describedby="recommended-help" checked><span class="arc-switch-track"><span class="arc-switch-thumb"></span></span></span>
         </label>
         <details id="recommended-terms">

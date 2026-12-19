@@ -20,6 +20,8 @@ globalThis.VersoTheme = (() => {
     root.style.setProperty('--action-hover', `color-mix(in srgb, var(--action) 93%, ${light ? 'white' : 'black'})`);
     root.style.setProperty('--on-action', light ? '#000' : '#fff');
     root.style.setProperty('--control-thumb-on', light ? '#1d1d1f' : '#fff');
+    const blendWithPanel = media.matches ? y < .18 : light;
+    root.style.setProperty('--on-edge', blendWithPanel ? 'var(--track-edge)' : 'transparent');
     const lowContrast = media.matches ? y < .24 : y > .24;
     root.style.setProperty('--focus-outline', lowContrast ? 'var(--foreground)' : color);
     for (const update of listeners) update(settings, media.matches);

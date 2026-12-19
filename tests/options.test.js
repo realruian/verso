@@ -9,7 +9,11 @@ class Control extends EventTarget {
   value = '';
   dataset = {};
   children = [];
-  classList = { add() {}, remove() {}, toggle() {} };
+  classList = Object.assign(new Set(), {
+    contains(name) { return this.has(name); },
+    remove(name) { this.delete(name); },
+    toggle(name, on) { if (on) this.add(name); else this.delete(name); }
+  });
   append(...args) {
     this.children.push(...args);
     for (const child of args) if (child instanceof Control) child.parentElement = this;
@@ -258,6 +262,7 @@ test('测试连接只使用草稿，保存后才写入新服务和密钥，也�
   assert.equal(tests[0].type, 'OT_TEST_AI');
   assert.equal(tests[0].config.aiBase, 'https://example.invalid/v1');
   assert.equal(tests[0].config.aiKey, 'fake-new');
+  assert.equal($('#test-result').textContent, '连接成功 · 100 ms');
   assert.deepEqual(storage, {});
   assert.equal($('#connection').open, true);
   await fire('#save-connection');

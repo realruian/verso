@@ -745,6 +745,19 @@
       picker.blur();
       await until(() => statusOfPage().mode === 'translated' && !bar.classList.contains('on'));
       check('翻译完成后提示自动消失，页面保留译文', bar.inert && fixture.textContent.includes('译'));
+      mode('original');
+      const shown = performance.now();
+      check('显示原文后移除紧凑对勾并显示完整提示', bar.matches('.on.done:not(.compact)') && label.textContent === '已显示原文');
+      const dismiss = bar.querySelector('button:not(.fix)');
+      dismiss.focus();
+      await until(() => performance.now() - shown > 2050);
+      check('键盘操作时确认提示不自动消失', bar.classList.contains('on') && root.activeElement === dismiss);
+      dismiss.blur();
+      // A background window won't dispatch focusout until it becomes active again.
+      if (!document.hasFocus()) window.dispatchEvent(new Event('focus'));
+      const resumed = performance.now();
+      await until(() => !bar.classList.contains('on'), 4000);
+      check('离开确认提示后留足阅读时间并自动收起', performance.now() - resumed >= 1900 && bar.inert);
     } finally {
       Element.prototype.attachShadow = attach;
       chrome.runtime.sendMessage = send;

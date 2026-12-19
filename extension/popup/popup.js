@@ -4,24 +4,23 @@ const { t, problem } = OpenTranslate;
 OpenTranslate.addMessages({
   '设置': 'Settings', '网页': 'Page', '视频': 'Video', '翻译为': 'Translate to',
   '自动检测': 'Auto-detect', '显示方式': 'Display', '双语对照': 'Bilingual', '仅译文': 'Translation only',
-  '网页翻译': 'Pages', '随滚动翻译': 'Translate as you scroll',
+  '网页翻译': 'Translator', '随滚动翻译': 'Translate as you scroll',
   '中文字幕': 'Chinese captions', '字幕翻译服务': 'Caption service',
-  '开启后发送至': 'When on, sent to', '字幕将发送至': 'Captions sent to',
+  '开启后字幕将发给': 'If on, captions go to', '字幕会发送给': 'Captions are sent to',
   '本地文件': 'Local file', '浏览器页面': 'Browser page',
   '自定义模型': 'Custom model', 'Google 翻译': 'Google Translate',
   '翻译中 · {done} / {total} 段': 'Translating · {done} of {total}',
   '翻译中…': 'Translating…', '翻译此页': 'Translate page', '重新翻译': 'Translate again',
   '显示原文': 'Show original', '显示译文': 'Show translation',
-  '翻译完成': 'Translated', '可见内容已翻译': 'Visible text translated',
-  '页面已是目标语言': 'Language matches',
-  '翻译设置已更改': 'Translation settings changed',
-  '有 {count} 个嵌入框架无法访问': 'Could not access {count} embedded frame(s).',
-  '未能保存偏好，请重试': 'Could not save this change. Try again.',
-  '暂时无法读取标签页，请重新打开扩展': 'Reopen Verso to try reading this tab again.',
-  '当前页面没有可翻译的文字。': 'There is no translatable text on this page.',
+  '翻译完成': 'Translated', '当前内容已翻译': 'Visible text translated',
+  '无需翻译': 'No translation needed',
+  '设置已更新，重新翻译后生效。': 'Translate again to apply the new settings.',
+  '有 {count} 处嵌入内容无法翻译。': 'Embedded content skipped: {count}.',
+  '保存失败，请重试': 'Couldn’t save. Try again.',
+  '无法读取当前页面，请重新打开 Verso。': 'Can’t read this page. Reopen Verso and try again.',
+  '当前页面没有可翻译的文字。': 'No text to translate on this page.',
   '检查翻译服务': 'Check services', '扩展详情': 'Extension details',
-  '刷新页面': 'Reload page', '重试': 'Retry', '无法打开，请从扩展设置中查看。': 'Open Settings from the extension menu.',
-  '{count} 段未完成。{reason}': '{count} segments could not be translated. {reason}'
+  '刷新页面': 'Reload page', '重试': 'Retry', '无法打开，请从扩展设置中查看。': 'Open Settings from the extension menu.'
 });
 const ui = {
   host: $('#host'), target: $('#target'), primary: $('#primary'), action: $('#action'), key: $('#key'),
@@ -52,7 +51,7 @@ function hostLabel(url) {
 function feedback() {
   if (blocked || failure) {
     const text = blocked || failure;
-    if (['未能保存偏好，请重试', '暂时无法读取标签页，请重新打开扩展', '当前页面没有可翻译的文字。', '无法打开，请从扩展设置中查看。'].includes(text)) {
+    if (['保存失败，请重试', '无法读取当前页面，请重新打开 Verso。', '当前页面没有可翻译的文字。', '无法打开，请从扩展设置中查看。'].includes(text)) {
       return { message: t(text) };
     }
     return problem(text);
@@ -63,15 +62,15 @@ function feedback() {
   }
   if (page.mode === 'error') {
     const { message, action } = problem(page.error || page.message);
-    return { action, message: page.failed > 1 ? t('{count} 段未完成。{reason}', { count: page.failed, reason: message }) : message };
+    return { action, message: OpenTranslate.failureText(page.failed, message) };
   }
-  if (page.mode === 'stale') return { message: t('翻译设置已更改') };
+  if (page.mode === 'stale') return { message: t('设置已更新，重新翻译后生效。') };
   if (page.mode !== 'translated') return {};
   if (page.notice) return problem(page.notice);
-  if (page.blockedFrames) return { message: t('有 {count} 个嵌入框架无法访问', { count: page.blockedFrames }) };
+  if (page.blockedFrames) return { message: t('有 {count} 处嵌入内容无法翻译。', { count: page.blockedFrames }) };
   if (successHidden) return {};
-  const text = page.message === '页面已是目标语言' ? page.message :
-    page.message === '已翻译可见内容，滚动时自动继续' ? '可见内容已翻译' : '翻译完成';
+  const text = page.message === '页面已是目标语言' ? '无需翻译' :
+    page.message === '已翻译可见内容，滚动时自动继续' ? '当前内容已翻译' : '翻译完成';
   return { message: t(text), success: true, brief: true };
 }
 
@@ -86,7 +85,7 @@ function renderFeedback(starting) {
       successTimer = null;
       successHidden = true;
       renderFeedback(false);
-    }, 1500);
+    }, 2000);
   }
   // Brief updates borrow the domain slot. A persistent error follows the controls
   // so neither its arrival nor a retry can move the button under the pointer.
@@ -283,12 +282,12 @@ async function change(key, value) {
   try {
     await chrome.storage.local.set({ [key]: value });
     if (key === 'engine' && settings.engine !== value && page.mode !== 'idle') {
-      page = { ...page, mode: 'stale', message: '翻译设置已更改' };
+      page = { ...page, mode: 'stale' };
     }
     settings[key] = value;
     if (key === 'target' && page.mode !== 'idle') return action('OT_START', { target: value });
   } catch {
-    failure = '未能保存偏好，请重试';
+    failure = '保存失败，请重试';
   }
   if (key === 'engine' || key === 'subtitleEngine') renderServices();
   render();
@@ -307,7 +306,7 @@ $('#settings').addEventListener('click', () => {
 });
 load().catch(() => {
   settings ||= OpenTranslate.defaults;
-  blocked = '暂时无法读取标签页，请重新打开扩展';
+  blocked = '无法读取当前页面，请重新打开 Verso。';
 }).finally(() => {
   renderServices();
   render();

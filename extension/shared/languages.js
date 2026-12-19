@@ -32,7 +32,7 @@
     if (/浏览器内部|没有可翻译的页面/.test(text)) return result('', '浏览器内部页面无法翻译，请打开普通网页。', 'Open a web page to translate it. Browser pages are restricted.');
     if (/文件网址/.test(text)) return result('access', '请在扩展详情中开启「允许访问文件网址」。', 'Turn on “Allow access to file URLs” in the extension details.');
     if (/PDF/i.test(text)) return result('', '暂不支持翻译 PDF，请打开网页版。', 'PDF translation is unavailable. Open the web version instead.');
-    if (/字幕为空/.test(text)) return result('', '没有可用的字幕，请先打开视频的英文字幕。', 'No captions found. Turn on English captions in the player.');
+    if (/字幕为空/.test(text)) return result('', '没有可用的字幕，请先打开播放器字幕。', 'No captions found. Turn on captions in the player.');
     if (/无法访问此页面|刷新|context invalidated|Receiving end|message (port|channel)|Could not establish/i.test(text)) {
       return result('reload', '网页与扩展的连接已中断，请刷新页面。', 'The page lost its connection to Verso. Reload the page.');
     }
@@ -102,6 +102,11 @@
 
   root.OpenTranslate = {
     t, addMessages, setLocale, locale: () => locale, problem,
+    failureText(count, reason) {
+      if (!count) return reason;
+      if (locale === 'en') return `Couldn’t translate ${count} ${count === 1 ? 'section' : 'sections'}. ${reason}`;
+      return `有 ${count} 段内容未能翻译。${reason}`;
+    },
     languages,
     models,
     defaults,

@@ -28,8 +28,12 @@ test('浅深模式切换和实时换色时，默认蓝底用白字，白底用�
     media.dispatchEvent(new Event('change'));
     assert.equal(root.dataset.theme, dark ? 'dark' : undefined);
     assert.deepEqual(colors(), ['#0285FF', '#fff']);
+    assert.equal(style.get('--on-edge'), 'transparent');
     setColor('#ffffff');
     assert.deepEqual(colors(), ['#FFFFFF', '#000']);
+    assert.equal(style.get('--on-edge'), dark ? 'transparent' : 'var(--track-edge)');
+    setColor('#000000');
+    assert.equal(style.get('--on-edge'), dark ? 'var(--track-edge)' : 'transparent');
     setColor('#0285FF');
     assert.deepEqual(colors(), ['#0285FF', '#fff']);
   }

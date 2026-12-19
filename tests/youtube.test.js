@@ -15,7 +15,7 @@ function setup(path = '/watch?v=one') {
   let now = 10000, tick, remember, line;
   const calls = [], downloads = [], notices = [];
   const state = {
-    lang: 'zh-CN', text: '', rollup: false, clicks: 0, disabled: true, pressed: 'false', recovered: 0,
+    lang: 'zh-CN', text: '', rollup: false, clicks: 0, disabled: true, pressed: 'false', recovered: 0, motion: { matches: false },
     video: { currentTime: 0, paused: false, playbackRate: 1 }, events: [cue(0, 'Hello world.')],
     fetch: async () => response(state.events),
     send: async ({ texts }) => ({ translations: texts.map(() => '你好。') }),
@@ -36,7 +36,8 @@ function setup(path = '/watch?v=one') {
   };
   const player = {
     querySelector: (s) => ({ video: state.video, '.ytp-subtitles-button': cc, '.ytp-caption-window-container': captions })[s],
-    classList: { contains: () => false }, append(node) { node.parentElement = player; node.isConnected = true; }
+    classList: { contains: name => name === 'ytp-autohide' && state.autoHide },
+    append(node) { node.parentElement = player; node.isConnected = true; }
   };
   const document = {
     title: 'Demo', adoptedStyleSheets: [],
@@ -44,12 +45,13 @@ function setup(path = '/watch?v=one') {
     createElement(name) {
       const node = { dataset: {}, style: { setProperty() {} }, attachShadow: () => node, setAttribute() {}, append() {}, remove() {} };
       if (name === 'span') line = node;
+      if (name === 'div') state.wrap ||= node;
       return node;
     }
   };
   const window = {};
   state.api = vm.runInNewContext(moduleCode + '\nOTYouTubeCaptions(globalThis)', {
-    location, window, top: window, document, URL, URLSearchParams, AbortController, reducedMotion: null,
+    location, window, top: window, document, URL, URLSearchParams, AbortController, reducedMotion: state.motion,
     setTimeout, clearTimeout, setInterval: (fn) => { tick = fn; }, clearInterval() {},
     Date: { now: () => now },
     mountHost(player, host) { player.append(host); },
@@ -68,6 +70,26 @@ function setup(path = '/watch?v=one') {
   state.api.start();
   return state;
 }
+
+test('字幕首次显示不滑入，控制栏显隐只做位移，减少动态效果时直接定位', async () => {
+  const p = setup();
+  p.track('v=one&lang=en');
+  await p.advance();
+  await p.advance();
+  const { style } = p.wrap;
+  assert.equal(style.transition, 'none');
+  assert.equal(style.translate, '0 -68px');
+  p.autoHide = true;
+  await p.advance();
+  assert.match(style.transition, /^translate 140ms/);
+  assert.equal(style.translate, '0 -7px');
+  p.motion.matches = true;
+  p.autoHide = false;
+  await p.advance();
+  assert.equal(style.transition, 'none');
+  assert.equal(style.translate, '0 -68px');
+  assert.equal(p.calls.length, 1);
+});
 
 test('CC 晚于 6 秒出现仍能读屏，等待与失败时保持原字幕，失败后再试', async () => {
   const p = setup();

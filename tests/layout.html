@@ -69,30 +69,43 @@
     const prefix = lang + ' ' + width + 'px ';
     const layout = () => boxes(doc, 'body, #primary, #lazy, #captions, #subtitle-row, #subtitle');
     const before = layout();
+    const fits = el => el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1;
+    const thumb = doc.querySelector('.arc-switch-thumb');
+    const motion = !frame.contentWindow.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    check(prefix + '开关切换时长遵循系统偏好', getComputedStyle(thumb).transitionDuration.split(',')[0] === (motion ? '0.2s' : '0s'));
     check(prefix + '关闭字幕时可见服务说明', service.disabled && service.offsetWidth > 0 && hint().length === 1 &&
-      hint()[0].textContent === (lang === 'en' ? 'When on, sent to' : '开启后发送至'));
+      hint()[0].textContent === (lang === 'en' ? 'If on, captions go to' : '开启后字幕将发给'));
     caption.click();
     await next();
     check(prefix + '开启字幕后布局稳定且可选服务', !service.disabled && before === layout() && hint().length === 1 &&
-      hint()[0].textContent === (lang === 'en' ? 'Captions sent to' : '字幕将发送至'));
+      hint()[0].textContent === (lang === 'en' ? 'Captions are sent to' : '字幕会发送给'));
     caption.click();
     await next();
     check(prefix + '关闭字幕后布局稳定', service.disabled && before === layout());
-    for (const mode of ['translating', 'translated']) {
-      frame.contentWindow.progress({ mode, total: 40, completed: 20, scope: 'full', captions: false });
-      check(prefix + mode + ' 不推移按钮', layout() === before);
+    for (const mode of ['translating', 'translated', 'original']) {
+      frame.contentWindow.progress({ mode, total: 40, completed: 20, scope: 'full', captions: false,
+        target: lang === 'en' ? 'zh-TW' : 'id' });
+      check(prefix + mode + ' 布局稳定，快捷键和语言完整显示', layout() === before &&
+        ['#key', '#target', '#host'].every(id => fits(doc.querySelector(id))));
     }
+    const controls = () => boxes(doc, '#primary,#captions,#engine,#display');
+    const normal = controls();
+    frame.contentWindow.progress({ mode: 'error', error: '401', failed: 1, captions: false });
+    check(prefix + '错误和处理入口不推移现有控件', normal === controls() && !doc.querySelector('#resolve').hidden &&
+      /401/.test(doc.querySelector('#status').textContent));
     check(prefix + '无溢出', doc.body.scrollWidth <= width &&
-      [...doc.querySelectorAll('select,button')].every(el => el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1));
+      [...doc.querySelectorAll('select,button')].every(fits));
   }
   async function settings(lang, width) {
     const doc = await load('options', lang, width);
     const prefix = lang + ' ' + width + 'px ';
-    const general = () => boxes(doc, '#toolbar-background,#toolbar-preview,#target,#change-shortcut');
+    const general = () => boxes(doc, '#heading,#toolbar-background,#toolbar-preview,#target,#change-shortcut');
     const before = general();
     doc.querySelector('#toolbar-background').click();
     await next();
     check(prefix + '工具栏底色开关位置稳定', general() === before && doc.querySelector('#tone-choice').hidden);
+    check(prefix + '显示保存反馈时标题位置稳定', doc.querySelector('#saved').classList.contains('on') &&
+      doc.querySelector('#saved').textContent === (lang === 'en' ? 'Saved' : '已保存') && doc.body.scrollWidth <= width);
     doc.querySelector('#general').hidden = true;
     doc.querySelector('#services').hidden = false;
     const speed = () => boxes(doc, '.speed-row button');
@@ -104,11 +117,15 @@
     doc.querySelector('#manage').click();
     await next();
     const dialog = doc.querySelector('#connection');
+    check(prefix + '弹窗动效遵循系统偏好', getComputedStyle(dialog).animationName ===
+      (frame.contentWindow.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'none' : 'enter-panel'));
     await Promise.all(dialog.getAnimations().map(a => a.finished));
     const actions = () => boxes(doc, '#test, #save-connection, #cancel-connection');
     const initial = actions();
     doc.querySelector('#ai-base').value = 'invalid';
     doc.querySelector('#test').click();
+    check(prefix + '错误提示标记对应输入框', doc.activeElement.getAttribute('aria-invalid') === 'true' &&
+      doc.querySelector('#test-result').textContent.includes('HTTPS'));
     check(prefix + '地址错误时焦点回到输入框，操作按钮不动', doc.activeElement.id === 'ai-base' &&
       initial === actions() && dialog.scrollWidth === dialog.clientWidth);
     doc.querySelector('#cancel-connection').click();
@@ -120,8 +137,10 @@
     const termLayout = () => boxes(doc, '#recommended, #recommended-help, #term-count, #glossary, #format');
     const box = termLayout();
     check(prefix + '默认启用推荐译法，未写入个人编辑区', toggle.checked && !editor.value && toggle.offsetWidth > 0);
+    toggle.focus();
     toggle.click();
     await next();
+    check(prefix + '保存后键盘焦点仍在推荐译法开关上', doc.activeElement === toggle);
     check(prefix + '推荐开关和说明不推移编辑区', !toggle.checked && termLayout() === box);
     doc.querySelector('#recommended-terms summary').click();
     // The toggle event is queued separately from the click.

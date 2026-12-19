@@ -169,7 +169,7 @@ test('切换网页服务不自动重译，主按钮明确重译本页而非切�
   await settle();
   assert.equal(p.commands.length, 0);
   assert.equal(p.$('#action').textContent, '重新翻译');
-  assert.equal(p.$('#status').textContent, '翻译设置已更改');
+  assert.equal(p.$('#status').textContent, '设置已更新，重新翻译后生效。');
   p.$('#primary').dispatchEvent(new Event('click'));
   await settle();
   assert.equal(p.commands.length, 1);
@@ -266,8 +266,10 @@ test('成功提示自动消失，不在滚动和再次打开时重播，重试�
 test('英文模式下失败可打开服务或刷新对应页面，不展示未知响应内容', async () => {
   const p = await popup({ language: 'en' });
   assert.equal(p.$('#action').textContent, 'Translate page');
+  p.progress({ mode: 'error', failed: 1, error: '429' });
+  assert.match(p.$('#status').textContent, /1 section\. Rate limit/);
   p.progress({ mode: 'error', failed: 2, error: '401 secret' });
-  assert.match(p.$('#status').textContent, /401/);
+  assert.match(p.$('#status').textContent, /2 sections\..*401/);
   assert.doesNotMatch(p.$('#status').textContent, /secret/);
   assert.equal(p.$('#resolve').textContent, 'Check services');
   p.$('#resolve').dispatchEvent(new Event('click'));
@@ -277,4 +279,15 @@ test('英文模式下失败可打开服务或刷新对应页面，不展示未�
   p.$('#resolve').dispatchEvent(new Event('click'));
   await settle();
   assert.equal(p.reloaded, 7);
+});
+
+test('无需翻译和嵌入内容受限使用不同提示，部分完成时不误报成功', async () => {
+  const p = await popup();
+  p.progress({ mode: 'translated', message: '页面已是目标语言' });
+  assert.equal(p.$('#host').textContent, '无需翻译');
+  p.progress({ mode: 'translated', blockedFrames: 2 });
+  p.expire();
+  assert.equal(p.$('#status').textContent, '有 2 处嵌入内容无法翻译。');
+  assert.equal(p.$('#feedback').hidden, false);
+  assert.equal(p.$('#host').textContent, 'example.org');
 });

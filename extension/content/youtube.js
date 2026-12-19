@@ -40,11 +40,11 @@ globalThis.OTYouTubeCaptions = function ({
   let live = null;               // 退回模式：读屏幕上的字幕
   let resources = null;          // 监听页面资源请求（字幕轨地址）
   let look = null;               // 从原生字幕取到的样式
-  let host, wrap, line, hideSheet, timer = 0;
+  let host, wrap, line, lastBottom, hideSheet, timer = 0;
 
   const CSS = `
     :host { all: initial; }
-    .wrap { position: absolute; left: 0; right: 0; bottom: 2%; z-index: 40; display: flex; justify-content: center; pointer-events: none; }
+    .wrap { position: absolute; left: 0; right: 0; bottom: 0; z-index: 40; display: flex; justify-content: center; pointer-events: none; }
     .wrap[hidden] { display: none; }
     .text { max-width: min(92%, 22em); text-align: center; text-wrap: balance; overflow-wrap: anywhere; line-height: 1.45; -webkit-font-smoothing: antialiased;
       font-family: var(--font); font-size: var(--size); font-weight: var(--weight, 400); color: var(--color, #fff); text-shadow: var(--shadow, none); }
@@ -398,6 +398,7 @@ globalThis.OTYouTubeCaptions = function ({
       root.append(style);
     }
     wrap = document.createElement('div');
+    lastBottom = undefined;
     wrap.className = 'wrap';
     wrap.hidden = true;
     const text = document.createElement('div');
@@ -440,11 +441,12 @@ globalThis.OTYouTubeCaptions = function ({
       wrap.style.setProperty('--shadow', look.shadow);
     }
     const bottom = Math.min(height * .8, offsets[controls] ?? Math.round(height * 0.02) + (controls ? 61 : 0));
-    const before = parseFloat(wrap.style.bottom) || 0;
-    if (bottom !== before) {
-      wrap.style.transition = reducedMotion?.matches ? 'none'
-        : bottom > before ? 'bottom .25s cubic-bezier(0, 0, .2, 1)' : 'bottom .1s cubic-bezier(.4, 0, 1, 1)';
-      wrap.style.bottom = `${bottom}px`;
+    // Follow the player controls without recomputing layout on every frame.
+    if (bottom !== lastBottom) {
+      wrap.style.transition = reducedMotion?.matches || lastBottom === undefined ? 'none'
+        : bottom > lastBottom ? 'translate 200ms cubic-bezier(.22,1,.36,1)' : 'translate 140ms ease-out';
+      wrap.style.translate = `0 ${-bottom}px`;
+      lastBottom = bottom;
     }
   }
 

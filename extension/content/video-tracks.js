@@ -122,7 +122,7 @@ globalThis.OTVideoTracks = function ({ translate, warn, recovered }) {
       session.host.setAttribute('data-opentranslate-ignore', '');
       session.host.style.cssText = 'all:initial;display:block;position:absolute;transform:translate(-50%,-100%);pointer-events:none;z-index:2147483646;text-align:center';
       session.line = document.createElement('span');
-      session.line.style.cssText = 'color:white;background:rgba(8,8,8,.78);font-family:system-ui,sans-serif;line-height:1.45;white-space:pre-line;overflow-wrap:anywhere;padding:0 .25em;-webkit-box-decoration-break:clone';
+      session.line.style.cssText = 'color:white;background:rgba(8,8,8,.75);font-family:system-ui,sans-serif;line-height:1.45;white-space:pre-line;text-wrap:balance;overflow-wrap:anywhere;padding:0 .25em;-webkit-box-decoration-break:clone;box-decoration-break:clone';
       session.host.attachShadow({ mode: 'closed' }).append(session.line);
     }
     const { host, line } = session;
