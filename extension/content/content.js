@@ -2155,7 +2155,6 @@
       button.setAttribute('aria-pressed', String(visible));
       button.title = visible ? 'Verso · 中文字幕已开启' : 'Verso · 中文字幕已关闭';
       icon.style.opacity = visible ? '1' : '.62';
-      icon.style.filter = 'brightness(0) invert(1) drop-shadow(0 0 0 white)' + (visible ? ' drop-shadow(0 0 0 white)' : '');
     }
 
     function build() {
@@ -2166,7 +2165,7 @@
       button.setAttribute('translate', 'no');
       button.setAttribute('aria-label', 'Verso 中文字幕');
       icon = VersoIcon.mark(26, VersoIcon.markPNG);
-      icon.style.cssText = 'display:block;width:26px;height:26px;margin:0;padding:0;pointer-events:none;transition:opacity 150ms ease';
+      icon.style.cssText = 'display:block;width:26px;height:26px;margin:0;padding:0;pointer-events:none;filter:brightness(0) invert(1);transition:opacity 150ms ease';
       const holder = document.createElement('div'); // 结构同原生按钮：button > div > svg
       holder.style.cssText = 'display:grid;place-items:center;height:100%';
       holder.append(icon);

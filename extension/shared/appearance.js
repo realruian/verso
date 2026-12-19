@@ -18,21 +18,26 @@ globalThis.VersoAppearance = (() => {
     return .2126 * r + .7152 * g + .0722 * b;
   }
 
-  // Chrome's worker has no SVG decoder. Share a single decoded raster across
-  // toolbar sizes, tab overrides and live theme changes.
-  let bitmap;
+  // Each optical size has a separate 2x mask. The 20 px toolbar uses the 24 px design.
+  const masks = new Map();
+  function loadMask(size) {
+    const variant = size === 20 ? 24 : size;
+    if (!masks.has(variant)) {
+      const url = chrome.runtime.getURL(`icons/radial-${variant}.png`);
+      masks.set(variant, fetch(url).then(r => r.blob()).then(blob => createImageBitmap(blob))
+        .catch(error => { masks.delete(variant); throw error; }));
+    }
+    return masks.get(variant);
+  }
+
   async function draw(size, { themeColor, toolbarBackground: tile, toolbarTone }, systemDark) {
-    bitmap ??= fetch(VersoIcon.markPNG).then(r => r.blob()).then(blob => createImageBitmap(blob))
-      .catch(error => { bitmap = undefined; throw error; });
-    const mark = await bitmap;
+    const mark = await loadMask(size);
     const canvas = new OffscreenCanvas(size, size);
     const ctx = canvas.getContext('2d');
     const side = size * (tile ? .94 : 1.04);
     const inset = (size - side) / 2;
     ctx.imageSmoothingQuality = 'high';
-    // Reinforce the fractional-pixel rays on small displays before tinting.
-    const passes = size <= 32 ? (tile ? 4 : 6) : 2;
-    for (let i = 0; i < passes; i++) ctx.drawImage(mark, inset, inset - size * .03, side, side);
+    ctx.drawImage(mark, inset, inset - size * .03, side, side);
     // Transparent buttons use the two foreground colors sampled from Aside.
     const light = toolbarTone === 'auto' ? systemDark : toolbarTone === 'light';
     ctx.globalCompositeOperation = 'source-in';

@@ -1,7 +1,7 @@
 # Verso 隐私说明 · Privacy notice
 
-适用于 Verso 2.4.0 至 2.4.2。英文版见下方。
-Applies to Verso 2.4.0 through 2.4.2. English follows below.
+适用于 Verso 2.4.0 至 2.4.3。英文版见下方。
+Applies to Verso 2.4.0 through 2.4.3. English follows below.
 
 ## 哪些内容会离开浏览器
 

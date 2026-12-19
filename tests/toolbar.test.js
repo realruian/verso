@@ -6,16 +6,20 @@ const { setImmediate: settle } = require('node:timers/promises');
 
 // 只记录底板和 Logo 的实际绘制色，图标与配色逻辑使用扩展源码。
 class Canvas {
+  constructor(width) { this.width = width; }
   getContext() { return this; }
   roundRect() {}
-  drawImage(mark) { assert.match(mark, /^data:image\/png;base64,iVBOR/); }
+  drawImage(mark) {
+    const size = this.width === 20 ? 24 : this.width;
+    assert.equal(mark, 'chrome-extension://verso/icons/radial-' + size + '.png');
+  }
   fillRect() { this.ink = this.fillStyle; }
   fill() { this.tile = this.fillStyle; }
   getImageData() { return [this.tile, this.ink]; }
 }
 
 async function toolbar(settings = {}) {
-  const icons = [], tabIcons = [], opened = [];
+  const icons = [], tabIcons = [], opened = [], loads = [];
   const getURL = path => 'chrome-extension://verso/' + path;
   let changed, receive, startup, dark = false, watching = false;
   const chrome = {
@@ -25,6 +29,7 @@ async function toolbar(settings = {}) {
     },
     action: {
       async setIcon({ tabId, imageData }) {
+        assert.deepEqual(Object.keys(imageData), ['16', '20', '24', '32', '48']);
         if (tabId === undefined) icons.push(imageData[32]);
         else tabIcons.push([tabId, ...imageData[32]]);
       }
@@ -43,15 +48,15 @@ async function toolbar(settings = {}) {
   };
   const worker = vm.createContext({
     chrome, URL, OffscreenCanvas: Canvas,
-    fetch: async url => ({ blob: async () => url }),
+    fetch: async url => { loads.push(url); return { blob: async () => url }; },
     createImageBitmap: async data => data
   });
-  for (const file of ['shared/ui-icons.js', 'shared/appearance.js', 'background/toolbar.js']) {
+  for (const file of ['shared/appearance.js', 'background/toolbar.js']) {
     vm.runInContext(fs.readFileSync(require.resolve('../extension/' + file), 'utf8'), worker, { filename: file });
   }
   await settle();
   return {
-    icons, tabIcons, opened, startup, watching: () => watching,
+    icons, tabIcons, opened, loads, startup, watching: () => watching,
     async surface(dark, overrides = {}) {
       const sender = { tab: { id: 17 }, frameId: 0, url: 'https://www.youtube.com/watch?v=example', ...overrides };
       receive({ type: 'OT_TOOLBAR_SURFACE', dark }, sender, () => {});
@@ -69,6 +74,18 @@ async function toolbar(settings = {}) {
     }
   };
 }
+
+test('工具栏按尺寸使用三向放射专版，切换主题时复用四张本地图形', async () => {
+  const t = await toolbar();
+  await t.set('themeColor', '#51708E');
+  assert.equal(t.icons.length, 2);
+  assert.deepEqual(t.loads, [16, 24, 32, 48].map(size => 'chrome-extension://verso/icons/radial-' + size + '.png'));
+  for (const size of [16, 24, 32, 48]) {
+    const png = fs.readFileSync(require.resolve('../extension/icons/radial-' + size + '.png'));
+    assert.equal(png.readUInt32BE(16), size * 2);
+    assert.equal(png.readUInt32BE(20), size * 2);
+  }
+});
 
 test('启动时应用默认底色，仅本地外观变化更新工具栏', async () => {
   const t = await toolbar();

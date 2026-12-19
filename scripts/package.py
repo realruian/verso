@@ -22,8 +22,8 @@ options/options.css options/options.html options/options.js options/appearance-o
 popup/popup.css popup/popup.html popup/popup.js
 shared/app.css shared/appearance.js shared/languages.js shared/preferences.js shared/theme.js shared/ui-icons.js
 icons/icon-16.png icons/icon-32.png icons/icon-48.png icons/icon-128.png
-icons/icon.svg icons/mark.svg icons/verso-tab-three.png
-vendor/allura/allura.woff2 vendor/allura/LICENSE.txt
+icons/radial-16.png icons/radial-24.png icons/radial-32.png icons/radial-48.png
+icons/icon.svg icons/mark.svg icons/wordmark.svg icons/verso-tab-three.png
 vendor/arc/components.css vendor/arc/foundation.css vendor/arc/LICENSE.txt vendor/arc/NOTICE.md
 vendor/hugeicons/LICENSE.md vendor/hugeicons/README.md
 """.split()

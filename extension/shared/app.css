@@ -1,13 +1,5 @@
-@font-face {
-  font-family: "Allura";
-  src: url("../vendor/allura/allura.woff2") format("woff2");
-  font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-}
 :root {
   --font-body: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
-  --font-display: "Allura", cursive;
   --page: #fafafa;
   --rail: #f6f6f6;
   --panel: #fff;
@@ -50,12 +42,6 @@ body {
 }
 *, *::before, *::after { box-sizing: border-box; }
 h1, h2, p { margin: 0; }
-.wordmark, .head h1 {
-  font: 400 29px/1 var(--font-display);
-  font-kerning: normal;
-  letter-spacing: normal;
-  transform: translateY(1px);
-}
 [hidden] { display: none !important; }
 [data-icon], .service-icon { display: inline-grid; flex: none; place-items: center; }
 .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 48px; padding-block: 6px; }
@@ -106,10 +92,25 @@ small { font-size: 12px; color: var(--quiet); font-weight: 400; }
 .arc-btn--primary { color: var(--on-action); background: var(--action); border-color: var(--action); }
 .arc-btn--sm { min-height: 30px; }
 
-/* Strengthen subpixel strokes at 30–34 px, keeping the original silhouette. */
-[data-icon="mark"] image {
-  filter: drop-shadow(0 0 0 #111) drop-shadow(0 0 0 #111);
+/* The V and the three-way mark share a centerline. Position them as a unit. */
+.wordmark {
+  --mark-size: 34px;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  transform: translateY(1.25px);
 }
+.wordmark [data-icon="mark"] svg {
+  width: var(--mark-size);
+  height: var(--mark-size);
+}
+.wordmark img {
+  display: block;
+  width: auto;
+  height: calc(var(--mark-size) * 18.5 / 32);
+}
+:root[data-theme="dark"] .wordmark img,
 :root[data-theme="dark"] [data-icon="mark"] svg {
   filter: invert(1);
 }

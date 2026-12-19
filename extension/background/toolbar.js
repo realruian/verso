@@ -4,8 +4,9 @@
   const documentUrl = chrome.runtime.getURL(url);
 
   async function paint(settings, dark, tabId) {
-    const imageData = {};
-    for (const size of [16, 20, 24, 32, 48]) imageData[size] = await draw(size, settings, dark);
+    const sizes = [16, 20, 24, 32, 48];
+    const entries = await Promise.all(sizes.map(async size => [size, await draw(size, settings, dark)]));
+    const imageData = Object.fromEntries(entries);
     return chrome.action.setIcon(tabId == null ? { imageData } : { tabId, imageData });
   }
 

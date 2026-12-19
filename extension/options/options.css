@@ -3,7 +3,7 @@ body {
   justify-content: center; align-content: start;
   min-height: 100vh; padding: clamp(40px, 7.5vh, 90px) 42px 56px;
 }
-.brand { display: flex; align-items: center; gap: 7px; height: 42px; margin-left: 4px; }
+.brand { height: 42px; margin-left: 4px; }
 nav { display: grid; gap: 4px; margin-top: 29px; }
 nav a {
   display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 7px 12px; border-radius: 9px;

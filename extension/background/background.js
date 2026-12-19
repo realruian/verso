@@ -1,5 +1,5 @@
 importScripts('../shared/languages.js', 'providers.js');
-importScripts('../shared/ui-icons.js', '../shared/appearance.js', 'toolbar.js');
+importScripts('../shared/appearance.js', 'toolbar.js');
 
 // tabId -> Map(frameId -> 内容脚本上报的状态)。Service Worker 被回收后会丢失，
 // 此时向页面重新询问即可，页面才是状态的唯一来源。

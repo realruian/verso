@@ -2,8 +2,7 @@ body { width: 344px; padding: 12px 18px 8px; background: var(--panel); font-size
 .loading body { visibility: hidden; }
 .head, .langs { display: flex; align-items: center; }
 .head { gap: 6px; }
-.head [data-icon="mark"] { margin-left: -4px; }
-.head [data-icon="mark"] svg { width: 30px; height: 30px; }
+.head .wordmark { --mark-size: 32px; margin-left: -4px; }
 .host {
   min-width: 0; margin-left: auto; padding-left: 6px;
   overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
