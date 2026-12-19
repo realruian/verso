@@ -436,15 +436,15 @@
   }
 
   // 新增或变化的内容：排序、重绘、入队
-  function commitTouched() {
+  function commitTouched(changedRegions) {
     // 站点可能只更新小标题而复用整组按钮。仅复核曾经使用过区域语境的控件。
     if (pageEngine === 'ai') for (const { anchor } of touched) {
       const region = anchor.parentElement;
       if (!controlRegions.has(region) || region.firstElementChild !== anchor || !anchor.matches(headingSelector)) continue;
-      for (const button of region.querySelectorAll(controlSelector)) {
-        const control = textUnits.get(button);
-        if (control?.state === DONE && control.area !== controlArea(control)) touched.add(control);
-      }
+      (changedRegions ??= new Set()).add(region);
+    }
+    if (changedRegions) for (const region of changedRegions) {
+      if (region.isConnected) refreshControls(region);
     }
     sortTouched();
     if (contextDirty) refreshContext();
@@ -499,14 +499,6 @@
   // 两个观察器：near = 视口上下 800px 内（预取），view = 真正在屏幕上（最优先）
   function visibilityObserver(key, margin) {
     return new IntersectionObserver((entries) => {
-      // 真正的视口就绪后，下一任务即发出首批，不必再等常规合并窗口。
-      // near 的回调可能先到，不能让预取抢在首屏前面。
-      if (warmup && key === 'view') {
-        warmup = false;
-        clearTimeout(warmupTimer);
-        clearTimeout(pumpTimer);
-        pumpTimer = setTimeout(pump, 0);
-      }
       let moved = false;
       for (const entry of entries) {
         const box = entry.boundingClientRect;
@@ -519,7 +511,14 @@
           }
         }
       }
-      if (moved || mode === 'translating') schedulePump();
+      // 只在首屏位置确定后立即调度，避免预取抢先。没有可见文字时等另一观察器就绪。
+      if (warmup && key === 'view') {
+        warmup = false;
+        clearTimeout(warmupTimer);
+        clearTimeout(pumpTimer);
+        if (now.size) pump();
+        else pumpTimer = setTimeout(pump, 0);
+      } else if (moved || mode === 'translating') schedulePump();
     }, { rootMargin: margin });
   }
   // 块本身没有盒子（display: contents、被搬空的容器）时，改看其中文字所在的元素
@@ -611,6 +610,13 @@
     [/\b(?:magazine|periodicals?)\b/i, 'magazine'],
     [/\b(?:issue tracker|bug reports?)\b/i, 'issue tracker']
   ];
+  function refreshControls(region) {
+    for (const button of region.querySelectorAll(controlSelector)) {
+      const control = textUnits.get(button);
+      if (control?.state === DONE && control.area !== controlArea(control)) touched.add(control);
+    }
+  }
+
   function controlArea(unit) {
     if (pageEngine !== 'ai' || unit.kind !== 'text' || unit.records.length !== 1 ||
         !/^[a-z]{2,20}$/i.test(unit.records[0].source.trim()) ||
@@ -1685,7 +1691,19 @@
   function handleMutations(mutations) {
     if (mode === 'idle') return;
     let removed = false, headingChanged = false;
+    let changedRegions;
     for (const mutation of mutations) {
+      // 删除或停用标题后它可能不再进入 touched。只检查曾经关联过短按钮的区块。
+      if (pageEngine === 'ai') {
+        const el = mutation.target.nodeType === 3 ? mutation.target.parentElement : mutation.target;
+        const parent = el?.parentElement;
+        if (mutation.type === 'childList' && controlRegions.has(el) &&
+            mutation.previousSibling?.nodeType !== 1 && !mutation.previousSibling?.previousElementSibling) {
+          (changedRegions ??= new Set()).add(el);
+        } else if (controlRegions.has(parent) && parent.firstElementChild === el && el.matches(headingSelector)) {
+          (changedRegions ??= new Set()).add(parent);
+        }
+      }
       if (mutation.type === 'characterData') {
         const record = recordOf.get(mutation.target);
         if (record) {
@@ -1766,13 +1784,18 @@
         }
       }
     }
+    if (changedRegions) for (const region of changedRegions) {
+      if (!region.isConnected) continue;
+      const heading = region.firstElementChild;
+      if (heading?.matches(headingSelector) && !touched.has(textUnits.get(heading))) scanRoot(heading);
+    }
     // 列表可能保留正文节点却整体替换标题。先读新标题，不等待下一轮延迟扫描。
     if (headingChanged || (removed && mainHeading && !mainHeading.isConnected)) {
       const heading = document.querySelector('h1');
       if (heading) scanRoot(heading);
       contextDirty = true;
     }
-    if (touched.size || contextDirty) commitTouched();
+    if (changedRegions || touched.size || contextDirty) commitTouched(changedRegions);
     if (repaintQueue.size) scheduleRepaint();
     if (pendingRoots.size && !scanTimer) scanTimer = setTimeout(scanPending, 250);
     if (removed && pruneCandidates.size) {

@@ -398,6 +398,17 @@
     heading.firstChild.data = 'Downloads';
     await until(() => buttons[1].textContent === '继续下载');
     check('只改小标题时重新匹配仍在原位的按钮', buttons[0].textContent === '继续下载');
+    heading.remove();
+    await until(() => buttons[1].textContent === '译文');
+    check('移除小标题后丢弃旧语境', buttons[0].textContent === '译文');
+    fixture.firstChild.prepend(heading);
+    await until(() => buttons[1].textContent === '继续下载');
+    heading.contentEditable = 'true';
+    await until(() => buttons[1].textContent === '译文');
+    check('标题改为可编辑后不再提供提示', buttons[0].textContent === '译文');
+    heading.removeAttribute('contenteditable');
+    await until(() => buttons[1].textContent === '继续下载');
+    check('恢复标题后使用缓存，无需请求', calls.length === 1);
     mode('original');
     check('移动节点仍能还原', fixture.textContent === original);
     message('OT_TRANSLATE', {target:'zh-CN', display:'replace', scope:'full', engine:'google'});
