@@ -74,6 +74,23 @@ test('状态栏换语言只重译发起的标签页，并拒绝子框架和无�
 
 const toggle = 'toggle-translation';
 
+test('翻译配置失效后用快捷键或右键重译当前页，只传服务名称和本页目标语言', async () => {
+  const { calls, statuses, command, clicked, settings } = extension();
+  Object.assign(settings, { engine: 'ai', aiKey: 'private', glossary: 'local' });
+  const tab = { id: 42 };
+  statuses.set(tab.id, { mode: 'stale', target: 'fr' });
+  await command.fire(toggle, tab);
+  await clicked.fire({ menuItemId: toggle }, tab);
+  const starts = calls.filter(call => call.message?.type === 'OT_TRANSLATE');
+  assert.equal(starts.length, 2);
+  for (const { id, message } of starts) {
+    assert.equal(id, tab.id);
+    assert.equal(message.engine, 'ai');
+    assert.equal(message.target, 'fr');
+    assert.equal('aiKey' in message || 'glossary' in message, false);
+  }
+});
+
 test('首次安装和升级时注册单个 Verso 翻译菜单，覆盖页面、框架、选区、链接和媒体', async () => {
   assert.ok(manifest.permissions.includes('contextMenus'));
   for (const reason of ['install', 'update']) {

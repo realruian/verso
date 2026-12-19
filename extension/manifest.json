@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Verso",
-  "version": "2.4.1",
+  "version": "2.4.2",
   "description": "一键翻译网页，支持双语对照、随滚动翻译和自定义术语。可将 YouTube 等播放器的英文字幕译为中文。",
   "minimum_chrome_version": "116",
   "permissions": [

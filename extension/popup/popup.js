@@ -53,7 +53,7 @@ function render() {
   const starting = pending?.type === 'OT_START';
   const active = page.mode === 'translating' || page.mode === 'translated';
   const label = starting ? '翻译中…' : active ? '显示原文' : page.mode === 'original' ? '显示译文'
-    : page.mode === 'error' ? '重新翻译' : '翻译此页';
+    : page.mode === 'error' || page.mode === 'stale' ? '重新翻译' : '翻译此页';
   if (ui.action.textContent !== label) ui.action.textContent = label;
   ui.primary.setAttribute('aria-busy', String(starting));
   ui.primary.disabled = ui.target.disabled = !!(pending || blocked);
@@ -144,7 +144,7 @@ async function action(type, extra = {}) {
 }
 
 ui.primary.addEventListener('click', async () => {
-  if (page.mode === 'idle' || page.mode === 'error') {
+  if (page.mode === 'idle' || page.mode === 'error' || page.mode === 'stale') {
     if (await action('OT_START', { target: ui.target.value })) window.close();
     return;
   }
@@ -156,6 +156,9 @@ async function change(key, value) {
   failure = '';
   try {
     await chrome.storage.local.set({ [key]: value });
+    if (key === 'engine' && settings.engine !== value && page.mode !== 'idle') {
+      page = { ...page, mode: 'stale', message: '翻译设置已更改' };
+    }
     settings[key] = value;
     if (key === 'target' && page.mode !== 'idle') return action('OT_START', { target: value });
   } catch {

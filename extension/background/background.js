@@ -60,6 +60,7 @@ async function translateFrames(tabId, target, settings) {
     target: target || settings.target,
     display: settings.display,
     scope: settings.scope,
+    engine: settings.engine,
     subtitleEngine: settings.subtitleEngine
   });
 }
@@ -71,7 +72,7 @@ async function setMode(tabId, mode) {
 async function toggle(tabId) {
   const status = await mainFrameStatus(tabId);
   if (!status || status.mode === 'idle' || (status.mode === 'error' && !status.total)) return startTranslation(tabId);
-  if (status.mode === 'error') return startTranslation(tabId, status.target);
+  if (status.mode === 'error' || status.mode === 'stale') return startTranslation(tabId, status.target);
   return setMode(tabId, status.mode === 'original' ? 'translated' : 'original');
 }
 

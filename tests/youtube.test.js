@@ -8,6 +8,7 @@ const source = fs.readFileSync(require.resolve('../extension/content/content.js'
 const moduleCode = source.match(/const subtitles = \(\(\) => \{[\s\S]*?\n  \}\)\(\);/)[0];
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 const cue = (tStartMs, utf8, dDurationMs) => ({ tStartMs, segs: [{ utf8 }], dDurationMs });
+const dialogue = (count, interval = 2000) => Array.from({ length: count }, (_, i) => cue(i * interval, 'Line ' + i + '.', interval * 0.9));
 const response = (events) => ({ ok: true, text: async () => JSON.stringify({ events }) });
 
 function setup(path = '/watch?v=one') {
@@ -16,7 +17,7 @@ function setup(path = '/watch?v=one') {
   const calls = [], downloads = [], notices = [];
   const state = {
     lang: 'zh-CN', text: '', rollup: false, clicks: 0, disabled: true, pressed: 'false',
-    video: { currentTime: 0 }, events: [cue(0, 'Hello world.')],
+    video: { currentTime: 0, paused: false, playbackRate: 1 }, events: [cue(0, 'Hello world.')],
     fetch: async () => response(state.events),
     send: async ({ texts }) => ({ translations: texts.map(() => '你好。') }),
     track(query) { remember({ getEntries: () => [{ name: location.origin + '/api/timedtext?' + query }] }); },
@@ -154,17 +155,93 @@ test('自动字幕和人工字幕都保留称谓与人名，换人后单独显�
   }
 });
 
+test('暂停和快进时只译当前位置，空隙不发请求，回看及恢复播放复用已译句', async () => {
+  for (const engine of ['google', 'ai']) {
+    const p = setup();
+    p.api.setEngine(engine);
+    p.events = dialogue(240);
+    p.video.paused = true;
+    p.text = 'Line 0.';
+    p.send = async ({ texts }) => ({ translations: texts.map(text => text.replace('Line ', '字幕')) });
+    p.track('v=one&lang=en');
+    for (const second of [0, 120, 240, 0]) {
+      p.video.currentTime = second;
+      p.text = 'Line ' + second / 2 + '.';
+      await p.advance();
+      assert.equal(p.visible, '字幕' + second / 2 + '.');
+      await p.advance(3000);
+    }
+    p.text = '';
+    p.video.currentTime = 1.9;
+    await p.advance();
+    assert.equal(p.visible, null);
+    assert.deepEqual(p.calls.map(c => [...c.texts]), [['Line 0.'], ['Line 60.'], ['Line 120.']]);
+    p.video.currentTime = 0;
+    p.video.paused = false;
+    await p.advance();
+    assert.equal(p.calls[3].texts[0], 'Line 1.');
+    assert.equal(p.visible, '字幕0.');
+  }
+});
+
+test('按倍速和播放时间分批补译，不逐句追加，不越过长时间空白或密集对话的上限', async () => {
+  for (const [interval, rate, expected] of [[2000, 1, 16], [2000, 2, 16], [2000, 0.5, 2], [150, 1, 16]]) {
+    const p = setup();
+    p.video.playbackRate = rate;
+    p.events = dialogue(240, interval);
+    p.track('v=one&lang=en');
+    for (let i = 0; i < 10; i++) await p.advance();
+    const initial = p.calls.flatMap(c => [...c.texts]);
+    assert.equal(initial.length, expected);
+    assert.ok(p.calls.length <= 2);
+    for (let i = 0; i < 60; i++) {
+      p.video.currentTime = i * interval / 1000;
+      await p.advance(interval / rate);
+      assert.equal(p.visible, '你好');
+    }
+    const texts = p.calls.flatMap(c => [...c.texts]);
+    assert.deepEqual(texts, p.events.slice(0, texts.length).map(e => e.segs[0].utf8));
+    assert.ok(p.calls.length < 30);
+  }
+  const p = setup();
+  p.events = [cue(0, 'First.', 1500), cue(60000, 'After music.', 1500)];
+  p.track('v=one&lang=en');
+  await p.advance();
+  p.video.currentTime = 10;
+  await p.advance();
+  assert.deepEqual(p.calls.map(c => [...c.texts]), [['First.']]);
+  p.video.currentTime = 55;
+  await p.advance();
+  assert.equal(p.calls[1].texts[0], 'After music.');
+});
+
+test('正常连续播放两分钟，覆盖当前字幕，不增加请求批次或重复翻译', async () => {
+  const p = setup();
+  p.events = dialogue(240);
+  p.track('v=one&lang=en');
+  for (let i = 0; i < 1200; i++) {
+    p.video.currentTime = i / 10;
+    await p.advance();
+  }
+  const texts = p.calls.flatMap(c => [...c.texts]);
+  assert.ok(p.calls.length <= 6);
+  assert.ok(texts.length >= 60 && texts.length <= 76);
+  assert.deepEqual(texts, p.events.slice(0, texts.length).map(e => e.segs[0].utf8));
+});
+
 test('整轨就绪立即预译，单批失败只延迟该批重试和后台预取，不阻塞快进', async () => {
   const p = setup();
-  p.events = Array.from({ length: 90 }, (_, i) => cue(i * 2000, 'Line ' + i + '.', 1500));
+  p.events = dialogue(90);
   let offline = true;
-  p.send = async ({ texts }) => offline && texts[0] === 'Line 16.' ? { error: 'offline' }
+  p.send = async ({ texts }) => offline && texts[0] === 'Line 3.' ? { error: 'offline' }
     : { translations: texts.map(text => text.replace('Line ', '字幕')) };
   p.track('v=one&lang=en');
   await p.advance();
-  assert.equal(p.calls.length, 2);
+  assert.equal(p.calls.length, 1);
   assert.equal(p.visible, '字幕0.');
-  p.video.currentTime = 32;
+  await p.advance();
+  assert.equal(p.calls.length, 2);
+  p.video.currentTime = 6;
   await p.advance();
   assert.equal(p.visible, null);
   assert.equal(p.calls.length, 2);
@@ -172,12 +249,12 @@ test('整轨就绪立即预译，单批失败只延迟该批重试和后台预�
   await p.advance();
   assert.equal(p.calls.length, 3);
   assert.equal(p.visible, '字幕50.');
-  p.video.currentTime = 32;
+  p.video.currentTime = 6;
   offline = false;
   await p.advance(3000);
   assert.equal(p.calls.length, 3);
   await p.advance(2000);
-  assert.equal(p.visible, '字幕16.');
+  assert.equal(p.visible, '字幕3.');
 });
 
 test('切视频后丢弃旧下载，缺失时长仍能显示，换繁中保留原轨并重新翻译', async () => {
@@ -228,7 +305,7 @@ test('待译与空结果保留原文，切轨后旧翻译不得覆盖新翻译',
 
 test('快进后从当前批次开始预译，切换翻译服务不被旧请求阻塞', async () => {
   const p = setup();
-  p.events = Array.from({ length: 90 }, (_, i) => cue(i * 2000, `Line ${i}.`, 1500));
+  p.events = dialogue(90);
   p.send = () => new Promise(() => {});
   p.track('v=one&lang=en');
   await p.advance();
@@ -240,7 +317,7 @@ test('快进后从当前批次开始预译，切换翻译服务不被旧请求�
   assert.equal(p.calls.length, 2);
   p.video.seeking = false;
   await p.advance();
-  assert.equal(p.calls[2].texts[0], 'Line 48.');
+  assert.equal(p.calls[2].texts[0], 'Line 50.');
   assert.equal(p.calls[2].engine, 'google');
   p.send = async ({ texts }) => ({ translations: texts.map((s) => s.replace('Line ', '字幕')) });
   p.api.setEngine('ai');
@@ -249,6 +326,63 @@ test('快进后从当前批次开始预译，切换翻译服务不被旧请求�
   assert.equal(p.calls[3].engine, 'ai');
   assert.equal(p.visible, '字幕50.');
   assert.equal(p.downloads.length, 1);
+});
+
+test('拖动中不发请求，暂停后即使先前的两批仍在翻译也可优先翻译落点，迟到结果不覆盖', async () => {
+  const p = setup();
+  p.events = dialogue(90);
+  const pending = [];
+  p.send = ({ texts }) => new Promise(done => pending.push(() => done({ translations: texts.map(s => s.replace('Line ', '字幕')) })));
+  p.track('v=one&lang=en');
+  await p.advance();
+  await p.advance();
+  assert.equal(p.calls.length, 2);
+  p.video.paused = p.video.seeking = true;
+  for (const second of [16, 50, 70, 100]) {
+    p.video.currentTime = second;
+    await p.advance();
+    assert.equal(p.visible, null);
+  }
+  p.video.seeking = false;
+  await p.advance();
+  assert.equal(p.calls.length, 3);
+  assert.deepEqual([...p.calls[2].texts], ['Line 50.']);
+  pending[2]();
+  await flush();
+  assert.equal(p.visible, '字幕50.');
+  pending[1]();
+  pending[0]();
+  await p.advance();
+  assert.equal(p.visible, '字幕50.');
+  assert.equal(p.calls.length, 3);
+});
+
+test('编辑术语不重复翻译暂停画面，AI 下一句或主动重译更新译文，Google 不受影响', async () => {
+  for (const engine of ['ai', 'google']) {
+    const p = setup();
+    p.api.setEngine(engine);
+    p.events = dialogue(12);
+    p.track('v=one&lang=en');
+    await p.advance();
+    p.video.paused = true;
+    p.send = async ({ texts }) => ({ translations: texts.map(() => '新译法') });
+    for (let i = 0; i < 4; i++) {
+      p.api.setEngine(undefined, true);
+      await p.advance(800);
+    }
+    assert.equal(p.calls.length, 1);
+    assert.equal(p.visible, '你好');
+    p.video.currentTime = 2;
+    await p.advance();
+    assert.equal(p.visible, engine === 'ai' ? '新译法' : '你好');
+    p.api.setEngine(undefined, true);
+    p.send = async () => ({ translations: ['修改完成'] });
+    p.api.start();
+    await p.advance();
+    assert.equal(p.visible, engine === 'ai' ? '修改完成' : '你好');
+    assert.equal(p.calls.length, engine === 'ai' ? 3 : 1);
+    assert.equal(p.downloads.length, 1);
+  }
 });
 
 test('已有原生 CC 不反复切换，迟到的第一条轨不重复触发相同读屏请求', async () => {
@@ -264,6 +398,24 @@ test('已有原生 CC 不反复切换，迟到的第一条轨不重复触发相�
   assert.equal(p.clicks, 0);
   assert.equal(p.calls.length, 1);
   assert.equal(p.visible, '你好');
+});
+
+test('暂停时整轨迟到，复用仍在途的当前句读屏译文', async () => {
+  const p = setup();
+  p.video.paused = true;
+  p.events = dialogue(20);
+  p.text = 'Line 0.';
+  let resolve;
+  p.send = () => new Promise(done => { resolve = done; });
+  await p.advance();
+  p.track('v=one&lang=en');
+  await p.advance();
+  assert.equal(p.calls.length, 1);
+  resolve({ translations: ['当前字幕'] });
+  await flush();
+  await p.advance();
+  assert.equal(p.visible, '当前字幕');
+  assert.equal(p.calls.length, 1);
 });
 
 test('查看原文时仅保留在途结果，反复切换不重复下载和翻译同一字幕轨', async () => {

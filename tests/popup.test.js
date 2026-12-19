@@ -84,7 +84,7 @@ async function popup({
     }
   };
   const context = vm.createContext({
-    chrome, URL, Option: class {}, requestAnimationFrame: fn => fn(),
+    chrome, URL, window: { close() { p.closed = true; } }, Option: class {}, requestAnimationFrame: fn => fn(),
     updateServiceIcons() { p.icons++; },
     document: { querySelector: $, documentElement: { classList: { remove() { p.visible = true; } } } }
   });
@@ -147,6 +147,23 @@ test('翻译进度不重复装饰下拉选项，切换服务才更新图标和�
   assert.equal(p.storage.engine, 'ai');
   assert.equal(engine.title, engine.option.textContent);
   assert.equal(p.icons, 2);
+});
+
+test('切换网页服务不自动重译，主按钮明确重译本页而非切换回旧译文', async () => {
+  const p = await popup({ status: () => ({ mode: 'translated', target: 'fr' }) });
+  const engine = p.$('#engine');
+  engine.value = 'ai';
+  engine.dispatchEvent(new Event('change'));
+  await settle();
+  assert.equal(p.commands.length, 0);
+  assert.equal(p.$('#action').textContent, '重新翻译');
+  assert.equal(p.$('#status').textContent, '翻译设置已更改');
+  p.$('#primary').dispatchEvent(new Event('click'));
+  await settle();
+  assert.equal(p.commands.length, 1);
+  assert.equal(p.commands[0].type, 'OT_START');
+  assert.equal(p.commands[0].target, 'fr');
+  assert.equal(p.closed, true);
 });
 
 test('YouTube 老标签页异步恢复脚本，不阻塞弹窗，已有字幕状态则不重复注入', async () => {

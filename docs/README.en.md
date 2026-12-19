@@ -31,7 +31,8 @@ Verso supports Chrome 116 and later. The interface is in Simplified Chinese. Cho
 
 Press **⌥ W** on macOS or **Alt + W** on Windows or Linux to show translations below the original paragraphs. Press again to return to the original. You can also click **翻译此页** in the popup or choose **用 Verso 翻译此页** from the context menu.
 
-- **Long articles** • Verso starts with text near the viewport. Turn off **随滚动翻译** to translate the entire page at once.
+- **Long articles** • Verso sends visible paragraphs first, then nearby text. Turn off **随滚动翻译** to translate the entire page at once.
+- **Changing providers** • Switching the page provider or editing the active AI model or glossary keeps existing translations on screen. Click **重新翻译** or press the shortcut to apply the new settings.
 - **Translation only** • Choose **仅译文** under **显示方式** in the popup.
 - **Keyboard shortcut** • Assign a new shortcut at `chrome://extensions/shortcuts`.
 
@@ -42,6 +43,8 @@ Browser settings, the extension store and the built-in PDF viewer are unsupporte
 ![Chinese captions following the demo video](assets/captions.gif)
 
 Click the Verso symbol in the YouTube player or turn on **中文字幕** in the popup. Verso remembers this choice on YouTube. Enable it per page for other supported players.
+
+On YouTube, Verso translates a short stretch ahead based on playback speed. When paused, it only requests the current caption. After a seek, it prioritizes the new position. Requests already sent can still finish.
 
 Verso needs a caption track or readable caption text from the player. For best results, select an English track first. It cannot transcribe audio. Captions use Simplified Chinese unless the page target is **繁體中文**.
 

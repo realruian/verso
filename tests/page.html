@@ -1,11 +1,11 @@
 <!doctype html>
 <meta charset="utf-8">
 <title></title>
-<!-- 在浏览器中单独打开，另测 ?bench、?lazy、?late、?empty、?fields、?retry、?reading。翻译接口仅用本地替身。 -->
+<!-- 在浏览器中单独打开，另测 ?bench、?lazy、?late、?empty、?fields、?retry、?reading、?viewport、?services。翻译接口仅用本地替身。 -->
 <pre id="log" data-opentranslate-ignore></pre>
 <main id="fixture"></main>
 <script>
-  const calls = [], results = [];
+  const calls = [], results = [], listeners = new Set();
   let receive, hold = '', release = [];
   const message = (type, props = {}) => {
     let result;
@@ -27,7 +27,9 @@
         })) };
       }
     },
-    storage: { local: { async get() { return {}; } }, onChanged: { addListener() {}, removeListener() {} } }
+    storage: { local: { async get() { return {}; } }, onChanged: {
+      addListener(fn) { listeners.add(fn); }, removeListener(fn) { listeners.delete(fn); }
+    } }
   };
 </script>
 <script src="../extension/shared/languages.js"></script>
@@ -113,6 +115,33 @@
     check('滚动后补译且不重复请求首屏', calls.length === 2);
     mode('original');
     check('两屏内容均能还原', first.textContent === 'Top section here' && last.textContent === 'Bottom section here');
+  }
+  async function viewport() {
+    fixture.innerHTML = '<p></p><p></p><p style="position:absolute;top:calc(100vh + 120px)"></p>' +
+      '<p style="position:absolute;top:calc(100vh + 1600px)"></p>';
+    const [first, second, near, far] = fixture.children;
+    first.textContent = 'A'.repeat(30);
+    second.textContent = 'B'.repeat(270);
+    near.textContent = 'C'.repeat(3500);
+    far.textContent = 'Distant paragraph';
+    for (const [scope, target, mark] of [['lazy', 'zh-CN', '译'], ['full', 'ja', '訳']]) {
+      const before = calls.length;
+      hold = target;
+      release = [];
+      start(target, 'replace', scope);
+      await until(() => release.length);
+      const texts = calls[before].texts;
+      check(scope + ' 首屏 300 字独立请求，屏外 3500 字并行预取',
+        texts.length === 2 && texts.join('').length === 300 && release.length >= 2);
+      release[0]();
+      await until(() => first.textContent.includes(mark) && second.textContent.includes(mark));
+      check(scope + ' 预取未完成时首屏已显示', !near.textContent.includes(mark) && statusOfPage().mode === 'translating');
+      hold = '';
+      release.slice(1).forEach(resolve => resolve());
+      await until(() => statusOfPage().mode === 'translated' && near.textContent.includes(mark));
+      check(scope + ' 只按翻译范围补齐屏外内容', far.textContent.includes(mark) === (scope === 'full')
+        && calls.length - before === (scope === 'full' ? 3 : 2));
+    }
   }
   async function late() {
     fixture.innerHTML = '<p title="Old title">Old label</p><p>Another label</p>';
@@ -230,6 +259,54 @@
     mode('original');
     check('切回原文不残留双语样式', fixture.innerHTML === original);
   }
+  async function services() {
+    fixture.innerHTML = '<p>Top section</p><div style="height:4500px"></div><p>Bottom section</p>';
+    const [top, , bottom] = fixture.children;
+    const change = (key, newValue) => listeners.forEach(fn => fn({ [key]: { newValue } }, 'local'));
+    const translate = engine => message('OT_TRANSLATE', { target: 'zh-CN', scope: 'lazy', display: 'replace', engine });
+    let answer = '谷歌译文';
+    chrome.runtime.sendMessage = async request => {
+      if (request.type !== 'OT_TRANSLATE_TEXTS') return;
+      const result = answer;
+      calls.push(request.texts);
+      if (hold) await new Promise(resolve => release.push(resolve));
+      return { translations: request.texts.map(() => result) };
+    };
+    translate('google');
+    await until(() => top.textContent === answer && statusOfPage().mode === 'translated');
+    change('aiModel', 'other');
+    change('subtitleEngine', 'ai');
+    check('改模型和字幕服务不影响 Google 网页', statusOfPage().mode === 'translated' && calls.length === 1);
+    change('engine', 'ai');
+    bottom.scrollIntoView();
+    await new Promise(resolve => setTimeout(resolve, 175));
+    check('切换服务保留旧视图，滚动不再发起新请求', statusOfPage().mode === 'stale' && calls.length === 1 && top.textContent === answer);
+    answer = '新的人工智能译文';
+    translate('ai');
+    await until(() => statusOfPage().mode === 'translated' && bottom.textContent === answer);
+    check('重译从当前视口开始，原首屏恢复原文', calls.length === 2 && calls[1].join() === 'Bottom section' && top.textContent === 'Top section');
+    change('glossary', 'Bottom = 下部');
+    check('更新术语不触发收费请求', statusOfPage().mode === 'stale' && calls.length === 2);
+    hold = true;
+    answer = '过时译文';
+    translate('ai');
+    await until(() => release.length);
+    change('aiModel', 'next');
+    hold = false;
+    answer = '最新译文';
+    mode('translated');
+    await until(() => bottom.textContent === answer && statusOfPage().mode === 'translated');
+    release.forEach(resolve => resolve());
+    await new Promise(resolve => setTimeout(resolve, 80));
+    check('同语言更换模型后不复用旧译文，迟到的旧响应不覆盖新结果', bottom.textContent === answer && calls.length === 4);
+    mode('original');
+    change('aiBase', 'https://example.invalid');
+    check('原文模式修改服务地址仍保留原文', bottom.textContent === 'Bottom section' && statusOfPage().mode === 'stale');
+    answer = '新服务译文';
+    mode('translated');
+    await until(() => bottom.textContent === answer);
+    check('恢复译文会使用新服务', calls.length === 5);
+  }
   async function benchmark() {
     const count = 2400;
     fixture.innerHTML = Array.from({ length: count }, (_, i) => '<p>Testing a paragraph for scrolling ' + i + '</p>').join('');
@@ -254,7 +331,7 @@
   }
   (async () => {
     try {
-      const scenario = { bench: benchmark, lazy, late, empty, fields, retry, reading }[location.search.slice(1)] || regression;
+      const scenario = { bench: benchmark, lazy, late, empty, fields, retry, reading, viewport, services }[location.search.slice(1)] || regression;
       const metrics = await scenario();
       window.report = { results, metrics };
     } catch (error) {
