@@ -1,7 +1,7 @@
 <!doctype html>
 <meta charset="utf-8">
 <title></title>
-<!-- 在浏览器中单独打开，另测 ?bench、?lazy、?fling、?late、?recycle、?empty、?fields、?retry、?reading、?viewport、?services、?toast、?speed、?position、?memory。翻译接口仅用本地替身。 -->
+<!-- 在浏览器中单独打开，另测 ?bench、?lazy、?fling、?late、?recycle、?empty、?fields、?dynamic、?repeated、?retry、?reading、?viewport、?services、?toast、?speed、?position、?memory。翻译接口仅用本地替身。 -->
 <pre id="log" data-opentranslate-ignore></pre>
 <main id="fixture"></main>
 <script>
@@ -304,6 +304,72 @@
     mode('original');
     check('显示原文时保留编辑中的草稿', editor.textContent === 'Private draft');
   }
+  async function dynamic() {
+    fixture.innerHTML = '<h1>Public heading<span contenteditable>Private draft</span></h1>' +
+      '<div><p title="Original tooltip">Original message</p></div><p>Public label</p>' +
+      '<p>Read this <span>inline note</span></p>';
+    const [heading, editor, label, paragraph] = fixture.children;
+    const child = editor.firstChild, span = paragraph.lastChild;
+    const shadow = editor.attachShadow({ mode: 'open' });
+    shadow.innerHTML = '<slot></slot><p>Help text</p>';
+    const headings = [];
+    const send = chrome.runtime.sendMessage;
+    chrome.runtime.sendMessage = request => {
+      if (request.type === 'OT_TRANSLATE_TEXTS') headings.push(request.context.heading);
+      return send(request);
+    };
+    hold = 'zh-CN';
+    start();
+    await until(() => release.length);
+    check('主标题上下文只采用可翻译的文字', headings[0] === 'Public heading');
+    editor.contentEditable = 'true';
+    child.title = 'Private hint';
+    label.setAttribute('translate', 'no');
+    label.firstChild.data = 'Private label';
+    span.setAttribute('data-opentranslate-ignore', '');
+    hold = '';
+    release.forEach(resolve => resolve());
+    await until(() => statusOfPage().mode === 'translated' && paragraph.firstChild.data.includes('译'));
+    check('切入编辑状态后拒绝迟到的译文', child.textContent === 'Original message' && child.title === 'Private hint');
+    check('开放影子树随宿主退出翻译', shadow.lastChild.textContent === 'Help text');
+    check('局部退出翻译时保留相邻正文和最新内容', label.textContent === 'Private label' && span.textContent === 'inline note');
+    check('编辑区提示和已排除的内容不进入后续请求', !JSON.stringify(calls).includes('Private'));
+    child.firstChild.data = 'Updated message';
+    child.title = 'Updated tooltip';
+    label.firstChild.data = 'Updated label';
+    await new Promise(requestAnimationFrame);
+    editor.contentEditable = 'false';
+    label.setAttribute('translate', 'yes');
+    span.removeAttribute('data-opentranslate-ignore');
+    heading.contentEditable = 'true';
+    fixture.insertAdjacentHTML('beforeend', '<p>Another paragraph</p>');
+    await until(() => fixture.lastChild.textContent.includes('译'));
+    check('离开编辑区后按最新内容补译', [child.textContent, child.title, label.textContent, span.textContent, shadow.lastChild.textContent].every(s => s.includes('译')));
+    check('已译标题进入编辑区后恢复原文并移出上下文', heading.firstChild.data === 'Public heading' && !headings.at(-1));
+    mode('original');
+    check('切回原文保留更新后的内容', child.textContent === 'Updated message' && child.title === 'Updated tooltip' && label.textContent === 'Updated label');
+    start('zh-CN', 'bilingual');
+    await until(() => paragraph.querySelector('ot-tr'));
+    paragraph.contentEditable = 'true';
+    await new Promise(requestAnimationFrame);
+    check('双语正文进入编辑状态时移除附加译文', paragraph.textContent === 'Read this inline note' && !paragraph.querySelector('ot-tr'));
+  }
+  async function repeated() {
+    fixture.style.cssText = 'display:grid;grid-template-columns:repeat(8,1fr)';
+    fixture.innerHTML = '<button style="height:16px;padding:0">Save changes</button>'.repeat(120) + '<button>Cancel</button>';
+    const original = fixture.textContent;
+    hold = 'zh-CN';
+    message('OT_TRANSLATE', { target: hold, display: 'replace', scope: 'full', engine: 'ai' });
+    await until(() => release.length);
+    const messages = calls.length;
+    check('首屏重复按钮只占一个翻译名额', messages === 1 && calls[0].texts.join('|') === 'Save changes|Cancel');
+    hold = '';
+    release.forEach(resolve => resolve());
+    await until(() => [...fixture.children].every(button => button.textContent.includes('译')));
+    mode('original');
+    check('重复按钮均能独立还原', fixture.textContent === original);
+    return { messages };
+  }
   async function retry() {
     fixture.innerHTML = '<p>Follow this <a href="#fixture">local link</a> with <code>inline</code> code</p><p>Plain text</p>';
     const [first, other] = fixture.children;
@@ -567,7 +633,7 @@
   }
   (async () => {
     try {
-      const scenario = { bench: benchmark, lazy, fling, late, recycle, empty, fields, retry, reading, viewport, services, toast, speed, position, memory }[location.search.slice(1)] || regression;
+      const scenario = { bench: benchmark, lazy, fling, late, recycle, empty, fields, dynamic, repeated, retry, reading, viewport, services, toast, speed, position, memory }[location.search.slice(1)] || regression;
       const metrics = await scenario();
       window.report = { results, metrics };
     } catch (error) {

@@ -42,6 +42,7 @@
   const NO_DUAL = new Set(['title', 'button', 'label', 'legend', 'summary', 'option', 'caption']);
   const UI_AREA = 'nav,[role="navigation"],[role="menu"],[role="menubar"],[role="tablist"],[role="toolbar"],[role="button"],button,select';
   const ATTRS = ['placeholder', 'title', 'alt', 'value'];
+  const TRANSLATION_FLAGS = ['contenteditable', 'translate', 'data-opentranslate-ignore'];
   const LETTER = /\p{L}/u;
   const SEGMENT_CHARS = 4000;
   const MAX_INFLIGHT = 8; // 每页同时在途的批次；服务端另有全局并发闸门
@@ -242,7 +243,8 @@
       unit = newUnit(block, block.localName === 'title' ? 'title' : 'text');
       textUnits.set(block, unit);
       for (const early of leadingNumbers.get(block) || []) {
-        if (early === node || !early.isConnected || recordOf.has(early) || !early.data.trim()) continue;
+        if (early === node || !early.isConnected || recordOf.has(early) || !early.data.trim() ||
+            LETTER.test(early.data) || insideIgnored(parentOf(early))) continue;
         const record = { node: early, unit, keep: false, source: early.data, translated: null, shown: early.data };
         recordOf.set(early, record);
         unit.records.push(record);
@@ -356,6 +358,14 @@
     if (document.body) walk(document.body, document.body, false);
   }
 
+  const clip = (text, size) => (text || '').replace(/\s+/g, ' ').trim().slice(0, size);
+
+  // 只使用扫描时允许翻译的原文。直接读 textContent 会带入编辑器草稿和双语译文。
+  function updateHeading() {
+    const heading = textUnits.get(document.querySelector('h1'));
+    context.heading = clip(heading?.records.map(record => record.source).join(''), 120);
+  }
+
   function scanRoot(root) {
     if (!root.isConnected) return;
     const titleEl = root.nodeType === 3 ? root.parentElement : root;
@@ -386,7 +396,8 @@
     sortTouched();
     for (const unit of touched) {
       unit.invalidated = false;
-      if (unit.kind === 'title' && context && unit.records[0]) context.title = unit.records[0].source.replace(/\s+/g, ' ').trim().slice(0, 120);
+      if (unit.kind === 'title' && context && unit.records[0]) context.title = clip(unit.records[0].source, 120);
+      if (unit.kind === 'text' && unit.anchor.localName === 'h1') updateHeading();
       repaintQueue.add(unit);
       if (!translatable(unit)) {
         now.delete(unit);
@@ -542,9 +553,10 @@
   }
 
   function takeBatch() {
-    const batch = [];
+    const batch = { items: [], unique: [], results: new Map() };
+    const { items, unique, results } = batch;
+    const seen = new Set();
     let chars = 0;
-    let count = 0;
     for (const set of scope === 'full' ? [now, hot, cold] : [now, hot]) {
       const [limit, maxItems] = set === now && pageEngine === 'ai'
         ? ui.visibleBatch : [set === now ? 1200 : set === hot ? 2500 : 16000, 200];
@@ -559,18 +571,32 @@
           }
           continue;
         }
-        // 首屏按服务请求的边界独立显示，单个段落仍然原子更新。
-        const size = segments.reduce((sum, segment) => sum + segment.html.length, 0);
-        if (batch.length && (chars + size > limit || count + segments.length > maxItems)) return batch;
+        // 服务只接收未命中的唯一片段。重复按钮不挤占首屏名额，长段落仍整段更新。
+        const before = unique.length;
+        for (const { html } of segments) {
+          if (seen.has(html)) continue;
+          seen.add(html);
+          const cached = memo.get(html);
+          if (cached !== undefined) {
+            memo.delete(html); // 命中即移到末尾（LRU）
+            memo.set(html, cached);
+            results.set(html, cached);
+            continue;
+          }
+          if (items.length && (chars + html.length > limit || unique.length >= maxItems)) {
+            unique.length = before; // 留给下一批，不能只发送该段落的前几个片段
+            return batch;
+          }
+          unique.push(html);
+          chars += html.length;
+        }
         set.delete(unit);
         unit.state = INFLIGHT;
-        batch.push({ unit, segments, version: unit.version });
-        chars += size;
-        count += segments.length;
-        if (chars >= limit || count >= maxItems) return batch;
+        items.push({ unit, segments, version: unit.version });
+        if (items.length >= 200) return batch; // 限制单次处理的 DOM 工作量
       }
       // 不用低优先级内容填满当前批次，让首屏能独立返回和显示。
-      if (batch.length) break;
+      if (items.length) break;
     }
     return batch;
   }
@@ -590,7 +616,7 @@
     while (inflight < MAX_INFLIGHT && (now.size || hot.size || (scope === 'full' && cold.size))) {
       if (scope === 'lazy' && !now.size && inflight >= 2) break;
       const batch = takeBatch();
-      if (!batch.length) break;
+      if (!batch.items.length) break;
       inflight += 1;
       // 滚动补译只更新工具栏，不再弹出进度提示。
       if (inflight === 1 && backgroundBusy()) report(undefined, true);
@@ -625,31 +651,16 @@
     }
   }
 
-  async function translateBatch(batch, session) {
-    const results = new Map();
-    const missing = new Set();
-    for (const item of batch) {
-      for (const segment of item.segments) {
-        if (!memo.has(segment.html)) {
-          missing.add(segment.html);
-          continue;
-        }
-        const value = memo.get(segment.html);
-        memo.delete(segment.html); // 命中即移到末尾（LRU）
-        memo.set(segment.html, value);
-        results.set(segment.html, value);
-      }
-    }
+  async function translateBatch({ items, unique, results }, session) {
     try {
-      if (missing.size) {
+      if (unique.length) {
         if (results.size) {
-          const ready = batch.filter(item => item.segments.every(s => results.has(s.html)));
+          const ready = items.filter(item => item.segments.every(s => results.has(s.html)));
           if (ready.length) {
             applyResults(ready, results);
-            batch = batch.filter(item => item.segments.some(s => missing.has(s.html)));
+            items = items.filter(item => item.segments.some(s => !results.has(s.html)));
           }
         }
-        const unique = [...missing];
         const response = await send({ type: 'OT_TRANSLATE_TEXTS', target, context, texts: unique });
         if (session !== run) return;
         if (response?.error) throw new Error(response.error);
@@ -681,7 +692,7 @@
       if (session !== run) return;
       lastError = error.message;
     }
-    applyResults(batch, results);
+    applyResults(items, results);
   }
 
   function applyResults(batch, results) {
@@ -2066,15 +2077,12 @@
     target = options.target;
     const titleUnit = textUnits.get(document.querySelector('head > title'));
     // 页面上下文：标题、站点、主标题、简介，帮助模型判断领域、选对术语（取原文，不取已翻译的内容）
-    const clip = (text, size) => (text || '').replace(/\s+/g, ' ').trim().slice(0, size);
-    const heading = document.querySelector('h1');
-    const headingUnit = heading && textUnits.get(blockOf(heading));
     traditionalPage = /^zh-(tw|hk|mo|hant)/i.test(document.documentElement.lang);
     context = {
       traditional: traditionalPage,
       title: clip(titleUnit?.records[0]?.source ?? document.title, 120),
       host: location.hostname.replace(/^www\./, ''),
-      heading: clip(headingUnit ? headingUnit.records.map((record) => record.source).join('') : heading?.textContent, 120),
+      heading: '',
       description: clip(document.querySelector('meta[name="description"], meta[property="og:description"]')?.content, 300)
     };
     mode = 'translating';
@@ -2090,6 +2098,7 @@
       lateShadowTimer = setTimeout(() => { if (document.body) checkShadows([document.body], 0); }, 5000);
     }
     sortTouched();
+    updateHeading();
     touched.clear();
     for (const unit of units) enqueue(unit);
     if (waitForViewport && watchers.size) {
@@ -2138,6 +2147,27 @@
   }
 
   // ---------- 监听页面变化（SPA、无限滚动、懒加载） ----------
+  // 编辑器可能从已翻译的正文原地切换而来。只撤回仍由插件显示的值，并让在途结果失效。
+  function releaseSubtree(root) {
+    const stack = [root];
+    while (stack.length) {
+      const node = stack.pop();
+      if (node.nodeType === 3) {
+        const record = recordOf.get(node);
+        if (record) { // 行内元素只退出所在段落的一部分
+          setShown(record, record.source);
+          detachRecord(record);
+        }
+        continue;
+      }
+      const unit = textUnits.get(node);
+      if (unit) discardUnit(unit, true);
+      for (const attr of attrUnits.get(node)?.values() || []) discardUnit(attr, true);
+      if (node.shadowRoot) stack.push(node.shadowRoot);
+      for (let child = node.lastChild; child; child = child.previousSibling) stack.push(child);
+    }
+  }
+
   function handleMutations(mutations) {
     if (mode === 'idle') return;
     let removed = false;
@@ -2166,6 +2196,12 @@
       } else if (mutation.type === 'attributes') {
         const el = mutation.target;
         const name = mutation.attributeName;
+        if (TRANSLATION_FLAGS.includes(name)) {
+          if (name === 'translate' && (el === document.documentElement || el === document.body)) continue;
+          if (ignored(el, true)) releaseSubtree(el);
+          else pendingRoots.add(el);
+          continue;
+        }
         if (name === 'type' || name === 'name') {
           if (el.localName !== 'input') continue;
           const button = attrUnits.get(el)?.get('value');
@@ -2246,9 +2282,9 @@
     return true;
   }
 
-  function discardUnit(unit) {
+  function discardUnit(unit, restore = false) {
     units.delete(unit);
-    if (!unit.anchor.isConnected) {
+    if (restore || !unit.anchor.isConnected) {
       for (const record of unit.records) setShown(record, record.source);
     }
     for (const record of unit.records) if (record.node) recordOf.delete(record.node);
@@ -2261,6 +2297,7 @@
     removeTranslation(unit);
     if (unit.kind === 'attr') attrUnits.get(unit.anchor)?.delete(unit.records[0].attr);
     else textUnits.delete(unit.anchor);
+    if (unit.kind === 'text' && unit.anchor.localName === 'h1') updateHeading();
     for (const el of [unit.anchor, unit.proxied]) {
       const list = watchers.get(el)?.filter(item => item !== unit);
       if (list?.length) watchers.set(el, list);
@@ -2285,7 +2322,7 @@
     report();
   }
 
-  const OPTIONS = { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: [...ATTRS, 'type', 'name'] };
+  const OPTIONS = { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: [...ATTRS, ...TRANSLATION_FLAGS, 'type', 'name'] };
   const observer = new MutationObserver(handleMutations);
   const watched = new WeakSet();
 
