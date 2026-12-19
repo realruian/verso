@@ -82,8 +82,9 @@
   let lastError = '';
   let notice = '';
   let blockedFrames = 0;
-  let warmup = false;
+  let warmup = null;
   let warmupTimer = 0;
+  let warmupScroll = null;
   let lateShadowTimer = 0;
   let pumpTimer = 0;
   let scrollUntil = 0;
@@ -490,8 +491,10 @@
   }
 
   // 快速经过的段落先由观察器更新位置。滚动停下后用最新队列，整页翻译不等待。
-  function scrolling() {
+  function scrolling({ target }) {
     if (scope !== 'lazy' || stale || !active()) return;
+    // 首屏加载时，自动定位目录的滚动只影响目录本身。多个容器同时滚动时仍整页等待。
+    if (warmup) warmupScroll = warmupScroll && warmupScroll !== target ? document : target;
     scrollUntil = performance.now() + 80;
     if (inflight.size) schedulePump();
   }
@@ -511,13 +514,12 @@
           }
         }
       }
-      // 只在首屏位置确定后立即调度，避免预取抢先。没有可见文字时等另一观察器就绪。
-      if (warmup && key === 'view') {
-        warmup = false;
+      // 两个观察器回调顺序不固定。首轮位置都就绪后，先发可见段落，再并行预取。
+      if (warmup?.delete(key) && !warmup.size) {
+        warmup = null;
         clearTimeout(warmupTimer);
         clearTimeout(pumpTimer);
-        if (now.size) pump();
-        else pumpTimer = setTimeout(pump, 0);
+        pump();
       } else if (moved || mode === 'translating') schedulePump();
     }, { rootMargin: margin });
   }
@@ -658,15 +660,17 @@
     });
   }
 
-  function takeBatch() {
+  function takeBatch(skipRoot) {
     const batch = { items: [], unique: [], results: new Map() };
     const { items, unique, results } = batch;
     const seen = new Set();
     let chars = 0;
     for (const set of scope === 'full' ? [now, hot, cold] : [now, hot]) {
+      if (skipRoot && set !== now) break;
       const [limit, maxItems] = set === now && pageEngine === 'ai'
         ? ui.visibleBatch : [set === now ? 1200 : set === hot ? 2500 : 16000, 200];
       for (const unit of set) {
+        if (skipRoot && (unit.kind === 'title' || skipRoot.contains(unit.anchor))) continue;
         const segments = unit.anchor.isConnected ? segmentsOf(unit) : [];
         if (!segments.length) {
           set.delete(unit);
@@ -711,13 +715,16 @@
     flushPageMutations();
     const time = performance.now();
     const wait = scrollUntil - time;
+    const moving = warmupScroll;
+    warmupScroll = null;
+    let skipRoot;
     // 慢速连续阅读也会一直触发滚动，避免一直等不到停下。
     if (scope === 'lazy' && wait > 0 && (now.size || hot.size || inflight.size) && (!deferredAt || time - deferredAt < 280)) {
       deferredAt ||= time;
       pumpTimer = setTimeout(pump, Math.ceil(wait));
-      return;
-    }
-    deferredAt = 0;
+      if (!moving || moving === document || !now.size) return;
+      skipRoot = moving;
+    } else deferredAt = 0;
     if (scope === 'lazy' && scrollUntil && wait <= 0) {
       scrollUntil = 0;
       for (const batch of inflight) {
@@ -728,7 +735,7 @@
     }
     while (inflight.size < MAX_INFLIGHT && (now.size || hot.size || (scope === 'full' && cold.size))) {
       if (scope === 'lazy' && !now.size && inflight.size >= 2) break;
-      const batch = takeBatch();
+      const batch = takeBatch(skipRoot);
       if (!batch.items.length) break;
       batch.requestId = ++pageSerial;
       inflight.add(batch);
@@ -737,6 +744,7 @@
       translateBatch(batch).finally(() => {
         if (inflight.delete(batch)) schedulePump();
       });
+      if (skipRoot) break; // 只提前发送首批，余下的短段落和滚动落点一起合批
     }
     if (!inflight.size && !now.size && !hot.size && (scope !== 'full' || !cold.size)) finish();
   }
@@ -1610,9 +1618,10 @@
     touched.clear();
     for (const unit of units) enqueue(unit);
     if (waitForViewport && watchers.size) {
-      warmup = true;
+      warmup = new Set(['near', 'view']);
+      warmupScroll = null;
       clearTimeout(warmupTimer);
-      warmupTimer = setTimeout(() => { warmup = false; schedulePump(); }, 400);
+      warmupTimer = setTimeout(() => { warmup = null; schedulePump(); }, 400);
     }
     schedulePump();
     if (!firstScan) paintAll();

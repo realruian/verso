@@ -1,7 +1,7 @@
 <!doctype html>
 <meta charset="utf-8">
 <title></title>
-<!-- 在浏览器中单独打开，?suite 逐页运行全部场景。可单测 ?latency、?bench、?lazy、?fling、?late、?recycle、?empty、?fields、?dynamic、?repeated、?areas、?topics、?interrupt、?churn、?retry、?reading、?viewport、?services、?toast、?speed、?position、?memory。翻译接口仅用本地替身。 -->
+<!-- 在浏览器中单独打开，?suite 逐页运行全部场景。可单测 ?latency、?bench、?lazy、?sidebar、?fling、?late、?recycle、?empty、?fields、?dynamic、?repeated、?areas、?topics、?interrupt、?churn、?retry、?reading、?viewport、?services、?toast、?speed、?position、?memory。翻译接口仅用本地替身。 -->
 <pre id="log" data-opentranslate-ignore></pre>
 <main id="fixture"></main>
 <script>
@@ -121,6 +121,17 @@
     check('滚动后恢复空闲且不重复请求首屏', !statusOfPage().backgroundBusy && calls.length === 2);
     mode('original');
     check('两屏内容均能还原', first.textContent === 'Top section here' && last.textContent === 'Bottom section here');
+  }
+  async function sidebar() {
+    fixture.innerHTML = '<div style="height:100px;overflow:auto"><p>Sidebar link</p><div style="height:500px"></div></div>' +
+      '<p>Stationary article</p>';
+    const [panel, article] = fixture.children;
+    start('zh-CN', 'replace', 'lazy');
+    panel.dispatchEvent(new Event('scroll'));
+    await until(() => calls.length > 0);
+    check('侧栏滚动时先请求静止正文', calls[0].texts.join() === 'Stationary article' && !calls[0].prefetch);
+    await until(() => statusOfPage().mode === 'translated' && panel.textContent.includes('译'));
+    check('侧栏停下后补译一次，不重复请求正文', calls.length === 2 && calls[1].texts.join() === 'Sidebar link' && article.textContent.includes('译'));
   }
   async function fling() {
     log.style.display = 'none';
@@ -861,7 +872,7 @@
     return { count, scanMs: +scan.toFixed(1), switchProbeMs: +switchMs.toFixed(1), requests: calls.length, statusMs: +statusMs.toFixed(2) };
   }
   (async () => {
-    const scenarios = { regression, latency, bench: benchmark, lazy, fling, late, recycle, empty, fields, dynamic, repeated, areas, topics, interrupt, churn, retry, reading, viewport, services, toast, speed, position, memory };
+    const scenarios = { regression, latency, bench: benchmark, lazy, sidebar, fling, late, recycle, empty, fields, dynamic, repeated, areas, topics, interrupt, churn, retry, reading, viewport, services, toast, speed, position, memory };
     // 导航到新文档，使每个场景独占顶层视口，避免滚动位置、脚本单例和计时器串扰。
     const suite = new URLSearchParams(location.search).get('suite');
     const key = 'verso-test-results';

@@ -27,8 +27,8 @@ python3 scripts/package.py
 ```
 
 - `scripts/check.py` 检查常见密钥格式、敏感文件名和符号链接。提交前仍需检查暂存的差异、截图和测试数据。
-- 在浏览器打开 `tests/page.html?suite`（在地址栏追加 `?suite`），自动运行所有场景并汇总到 `window.suiteReport`。单独测试可打开 `tests/page.html`，或加上 `?latency`、 `?bench`、`?lazy`、`?fling`、`?late`、`?recycle`、`?empty`、`?fields`、`?dynamic`、`?repeated`、`?topics`、`?interrupt`、`?churn`、`?retry`、`?reading`、`?viewport`、`?services`、`?toast`、`?speed`、`?position` 和 `?memory`。页面输出断言，控制台中的 `window.report` 给出明细。这些测试用模拟服务，不需要 API Key。
-- 运行 `node tests/evaluation/run.js` 离线检查 [300 条翻译样本](../tests/evaluation/README.md)。实际模型评测需显式启用，可能产生费用。
+- 在浏览器打开 `tests/page.html?suite`（在地址栏追加 `?suite`），自动运行所有场景并汇总到 `window.suiteReport`。单独测试可打开 `tests/page.html`，或加上 `?latency`、`?bench`、`?lazy`、`?sidebar`、`?fling`、`?late`、`?recycle`、`?empty`、`?fields`、`?dynamic`、`?repeated`、`?areas`、`?topics`、`?interrupt`、`?churn`、`?retry`、`?reading`、`?viewport`、`?services`、`?toast`、`?speed`、`?position` 和 `?memory`。页面输出断言，控制台中的 `window.report` 给出明细。这些测试用模拟服务，不需要 API Key。
+- 运行 `node tests/evaluation/run.js` 离线检查 [600 条翻译样本](../tests/evaluation/README.md)。实际模型评测需显式启用，可能产生费用。
 - 在仓库根目录运行 `python3 -m http.server 8000 --bind 127.0.0.1`，打开 `http://127.0.0.1:8000/tests/layout.html`，分别在浅色和深色模式下检查中英文弹窗与设置页的控件位置。
 - `scripts/package.py` 按文件清单生成 `dist/Verso-x.y.z.zip` 和 SHA-256 校验文件。新增运行资源时须更新清单。安装包内的 `manifest.json` 放在顶层。
 
@@ -50,7 +50,7 @@ Load the [`extension/`](../extension/) folder as an unpacked extension in Chrome
 
 Use Node.js 22+ and Python 3.9+ to run the three commands above. Append `?suite` to the URL of `tests/page.html` to run all browser scenarios. See `window.suiteReport` for results. Use a single query suffix listed above to run just one scenario. Inspect the on-page assertions and `window.report`. These tests use simulated providers and require no credentials.
 
-Run `node tests/evaluation/run.js` to validate the [300-sample translation corpus](../tests/evaluation/README.md) offline. Live evaluations are opt-in and may incur charges.
+Run `node tests/evaluation/run.js` to validate the [600-sample translation corpus](../tests/evaluation/README.md) offline. Live evaluations are opt-in and may incur charges.
 
 For layout tests, run `python3 -m http.server 8000 --bind 127.0.0.1` at the repository root. Open `http://127.0.0.1:8000/tests/layout.html` in both light and dark modes to check control positions in Chinese and English.
 
