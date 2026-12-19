@@ -79,6 +79,8 @@ OpenTranslate.addMessages({
   '允许 Google 补译': 'Allow Google fallback',
   'AI 翻译失败时暂时改用 Google。漏译的网页文字或字幕也会发送给 Google 补译。': 'Temporarily use Google if AI translation fails. Google also receives any page text or captions the AI missed.',
   '已配置': 'Configured',
+  '未填写 API Key': 'No API key',
+  '失败': 'Failed',
   '请在「管理连接」中填写 API Key': 'Enter your API key in Manage connection.',
   '请在「管理连接」中检查 API 地址。': 'Check the API URL in Manage connection.',
   '自定义服务': 'Custom service',

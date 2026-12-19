@@ -1,3 +1,5 @@
+html { scrollbar-gutter: stable; }
+.loading body { visibility: hidden; }
 body {
   display: grid; grid-template-columns: 202px minmax(0, 704px); gap: clamp(36px, 5vw, 76px);
   justify-content: center; align-content: start;
@@ -19,7 +21,12 @@ main { min-width: 0; }
 h1 { font-size: 23px; font-weight: 610; letter-spacing: -.3px; }
 #saved { opacity: 0; font-size: 12px; color: var(--quiet); text-align: right; }
 #saved.on { opacity: 1; }
-#saved.error { color: var(--danger); }
+#saved.error {
+  position: fixed; z-index: 2; bottom: 16px; left: 50%; transform: translateX(-50%);
+  width: max-content; max-width: calc(100% - 32px); padding: 9px 14px;
+  color: var(--danger); text-align: left; background: var(--panel); border: 1px solid var(--hairline);
+  border-radius: var(--radius-panel); box-shadow: 0 4px 18px #1013181c; pointer-events: none;
+}
 section + section { margin-top: 32px; }
 section h2 { font-size: 14px; color: var(--text-secondary); font-weight: 580; margin: 0 0 10px 2px; }
 .rows, #glossary { border-radius: var(--radius-panel); border: 1px solid var(--hairline); background: var(--panel); }
@@ -55,34 +62,38 @@ section h2 { font-size: 14px; color: var(--text-secondary); font-weight: 580; ma
   width: 84px; height: 30px; text-align: center; background: transparent; color: var(--foreground);
   border: 1px solid var(--hairline); border-radius: var(--radius-small); margin-left: 6px; font: 12px ui-monospace, Menlo, monospace;
 }
-#theme-hex:focus { outline: 2px solid var(--focus-outline); outline-offset: 1px; }
+#theme-hex:focus { box-shadow: 0 0 0 2px var(--focus-outline); }
 .toolbar-row > label:first-child { margin-right: auto; cursor: pointer; }
 #toolbar-preview { width: 16px; height: 16px; flex: none; }
 #toolbar-tone { font-size: 13px; color: var(--text-secondary); }
 .hint { margin: 10px 2px 0; font-size: 13px; color: var(--quiet); }
 .hint + .hint { margin-top: 4px; }
-.hint a { color: var(--foreground); text-underline-offset: 3px; }
+.hint a { color: var(--foreground); text-underline-offset: 3px; white-space: nowrap; }
 dialog .hint { font-size: 12px; }
 #ai-custom { width: min(60%, 300px); height: 32px; min-height: 0; text-align: right; }
 .provider [data-icon] { border-radius: var(--radius-control); width: 32px; height: 32px; border: 1px solid var(--hairline); }
 .provider [data-icon] svg { width: 21px; height: 21px; }
 #provider-name { overflow-wrap: anywhere; }
-#manage { background: var(--hover); color: inherit; }
-#manage:hover { background: var(--active); }
-.shortcut { width: 100%; text-align: left; font-family: inherit; font-size: 14px; border: none; background: transparent; padding-inline: 0; color: inherit; cursor: pointer; gap: 8px; }
+.arc-btn--secondary { background: var(--panel); color: inherit; border-color: color-mix(in srgb, var(--foreground) 18%, var(--panel)); }
+.arc-btn--secondary:hover:enabled { background: var(--hover); }
+.shortcut {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 8px;
+  width: 100%; text-align: left; font-family: inherit; font-size: 14px; border: none;
+  border-radius: var(--radius-control); background: transparent; padding-inline: 0; color: inherit; cursor: pointer;
+}
 .shortcut [data-icon] { color: var(--quiet); }
 .shortcut:hover [data-icon="open"] { color: var(--foreground); }
-#shortcut { margin-left: auto; }
+#shortcut { flex-wrap: wrap; justify-content: end; max-width: 150px; }
 #glossary { display: block; line-height: 1.8; font-size: 14px; padding: 12px 16px; min-height: 160px; resize: vertical; }
 .arc-input, #glossary { background: var(--panel); color: var(--foreground); }
 .arc-input:focus, #glossary:focus { border-color: var(--focus-outline); box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus-outline) 20%, transparent); }
 .arc-input::placeholder { color: var(--quiet); }
 #speed-hint { margin-block: -4px 12px; }
-.speed-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; }
+.speed-row { display: grid; grid-template-columns: minmax(0, 1fr) 6em auto; }
 .speed-row .feature-label { overflow-wrap: anywhere; }
 .speed-row svg { flex: none; }
-.speed-result { font-size: 13px; font-variant-numeric: tabular-nums; }
-.speed-result.error { grid-column: 1 / -1; grid-row: 2; margin: -4px 0 6px; overflow-wrap: anywhere; }
+.speed-result { font-size: 13px; font-variant-numeric: tabular-nums; text-align: right; }
+#speed-errors .error { color: var(--danger); overflow-wrap: anywhere; }
 .speed-row button { grid-column: 3; grid-row: 1; }
 .config-row .actions { flex: none; }
 #config-result.error { color: var(--danger); }
@@ -100,13 +111,13 @@ dialog .arc-input { min-height: 36px; font-size: 13px; }
 #ai-key { padding-right: 42px; }
 #reveal { position: absolute; right: 3px; width: 30px; min-height: 30px; }
 #reveal[aria-pressed="true"] .eye-on, #reveal[aria-pressed="false"] .eye-off { display: none; }
-.conn { font-size: 12px; min-height: 18px; margin: 8px 0 13px; overflow-wrap: anywhere; }
+.conn, .confirm-feedback { font-size: 12px; line-height: 18px; min-height: 2lh; margin: 8px 0 13px; overflow-wrap: anywhere; }
 .conn:not(.error, .ok) { color: var(--quiet); }
-.conn.ok { color: var(--success); }
+.conn.ok { color: var(--foreground); font-weight: 500; }
 .actions { display: flex; align-items: center; gap: 8px; }
 #test { margin-right: auto; }
 #save-connection { padding-inline: 18px; }
-#confirm-config .actions { justify-content: flex-end; margin-top: 20px; }
+#confirm-config .actions { justify-content: flex-end; }
 #confirm-description { line-height: 1.6; white-space: pre-line; }
 #confirm-config h2 { text-align: left; margin-bottom: 12px; }
 @media (prefers-reduced-motion: no-preference) {
@@ -132,8 +143,6 @@ dialog .arc-input { min-height: 36px; font-size: 13px; }
   h1 { font-size: 20px; }
   .rows { padding-inline: 13px; }
   .row { gap: 6px; }
-  .shortcut { flex-wrap: wrap; }
-  #shortcut { white-space: normal; flex-wrap: wrap; }
   dialog { padding-inline: 17px; }
 }
 @container (max-width: 460px) {
@@ -144,15 +153,14 @@ dialog .arc-input { min-height: 36px; font-size: 13px; }
   .toolbar-row { gap: 6px; }
 }
 @container (max-width: 420px) {
-  :lang(en) .toolbar-row { flex-wrap: wrap; }
-  :lang(en) .toolbar-row:has(#toolbar-background:not(:checked)) > label:first-child { width: 100%; }
-  :lang(en) #tone-choice { margin-right: auto; }
+  .toolbar-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 2px 10px; padding-block: 10px; }
+  .toolbar-row > label:first-child { grid-column: 1 / -1; }
+  #tone-choice { grid-area: 2 / 1; justify-self: start; margin-left: -8px; }
+  #toolbar-preview { grid-area: 2 / 2; }
+  .toolbar-row .arc-switch { grid-area: 2 / 3; min-height: 32px; }
 }
 @container (max-width: 300px) {
   #swatches button, .color-picker { width: 26px; }
-  .toolbar-row { flex-wrap: wrap; }
-  .toolbar-row:has(#toolbar-background:not(:checked)) > label:first-child { width: 100%; }
-  #tone-choice { margin-right: auto; }
 }
 @media (max-width: 420px) {
   .config-row { flex-wrap: wrap; justify-content: flex-end; gap: 10px; }
@@ -162,10 +170,16 @@ dialog .arc-input { min-height: 36px; font-size: 13px; }
   .provider:lang(en) #manage { margin-left: auto; }
   dialog .actions { flex-wrap: wrap; justify-content: flex-end; }
   #connection .arc-btn--sm { padding-inline: 8px; }
-  .row:lang(en):has(> .choice:not(#tone-choice)) { flex-wrap: wrap; }
-  .row:lang(en) > .choice:not(#tone-choice) { margin-left: auto; }
+  .row:lang(en):has(> .choice:not(#tone-choice)) { flex-direction: column; align-items: start; gap: 2px; padding-top: 10px; }
+  .row:lang(en) > .choice:not(#tone-choice) { margin-left: auto; max-width: 100%; }
+  .speed-row { grid-template-columns: minmax(0,1fr) auto; gap: 1px 8px; padding-block: 9px; }
+  .speed-result { grid-area: 2 / 1; min-height: 1lh; padding-left: 25px; text-align: left; }
+  .speed-row button { grid-area: 1 / 2 / 3; }
+  #shortcut { max-width: 95px; }
+  .conn { min-height: 3lh; }
 }
 @media (max-width: 360px) {
   .provider [data-icon], .shortcut [data-icon="keyboard"], nav [data-icon] { display: none; }
+  .shortcut { grid-template-columns: minmax(0, 1fr) auto auto; }
   .choice { font-size: 13px; }
 }

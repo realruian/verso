@@ -117,6 +117,19 @@ test('Google 补译默认关闭，只保存用户选择，外部变更同步，�
   assert.equal(writes.length, 1);
 });
 
+test('写入失败时选择框和滚动开关恢复到其他标签页最近保存的值', async () => {
+  const { $, fire, change, local } = await setup();
+  change({ scope: 'full', target: 'de', engine: 'ai' });
+  local.set = async () => { throw new Error('unavailable'); };
+  await fire('#target', 'change', 'en');
+  await fire('#engine', 'change', 'google');
+  $('#lazy').checked = true;
+  await fire('#lazy', 'change');
+  assert.equal($('#target').value, 'de');
+  assert.equal($('#engine').value, 'ai');
+  assert.equal($('#lazy').checked, false);
+});
+
 test('首次使用提示填写自己的密钥，空密钥不测试连接', async () => {
   const { $, fire, storage, settings, tests } = await setup();
   assert.equal((await settings()).aiKey, '');
@@ -386,13 +399,15 @@ test('连接变化后清空 AI 测速结果，不显示旧服务的迟到响应�
   button.click();
   await settle();
   assert.equal(tests.length, 0);
-  assert.match(result.textContent, /API Key/);
+  const detail = $('#speed-errors').children[1];
+  assert.equal(result.textContent, '失败');
+  assert.match(detail.textContent, /API Key/);
   storage.aiKey = 'fake-key';
   runtime.sendMessage = async () => ({ error: '401 fake-key' });
   button.click();
   await settle();
-  assert.match(result.textContent, /401/);
-  assert.doesNotMatch(result.textContent, /fake-key/);
+  assert.match(detail.textContent, /401/);
+  assert.doesNotMatch(detail.textContent + result.title, /fake-key/);
   let release;
   runtime.sendMessage = () => new Promise(resolve => { release = resolve; });
   button.click();
@@ -402,6 +417,8 @@ test('连接变化后清空 AI 测速结果，不显示旧服务的迟到响应�
   release({ ms: 20 });
   await settle();
   assert.equal(result.textContent, '');
+  assert.equal(detail.hidden, true);
+  assert.equal(detail.textContent, '');
   assert.equal(button.disabled, false);
 });
 

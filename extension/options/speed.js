@@ -1,6 +1,7 @@
 // Each row tests a single model without changing the selected model or saving timings.
 optionsReady.then(() => {
   const list = $('#speed-list');
+  const errors = $('#speed-errors');
   const rows = [];
   let running = false;
 
@@ -12,27 +13,39 @@ optionsReady.then(() => {
     const result = document.createElement('span');
     result.className = 'speed-result';
     result.setAttribute('role', 'status');
+    const detail = document.createElement('p');
+    detail.className = 'hint error';
+    detail.hidden = true;
+    detail.id = 'speed-error-' + rows.length;
+    errors.append(detail);
     const button = document.createElement('button');
     button.className = 'arc-btn arc-btn--sm arc-btn--secondary';
     button.type = 'button';
     button.textContent = tr('测试');
     button.setAttribute('aria-label', tr('测试 {name} 的连接速度', { name: label }));
-    button.setAttribute('aria-describedby', 'speed-hint');
+    button.setAttribute('aria-describedby', 'speed-hint ' + detail.id);
     name.append(VersoIcon(serviceIcon(id ?? 'google'), 17), label);
     row.append(name, result, button);
     list.append(row);
-    const item = { id, row, result, button, revision: 0 };
+    const item = { id, label, row, result, button, detail, revision: 0 };
     rows.push(item);
     button.addEventListener('click', () => test(item));
     return item;
   }
 
+  function clearResult({ detail, result }) {
+    detail.hidden = true;
+    detail.textContent = result.title = result.textContent = '';
+    result.classList.remove('error');
+  }
+
   async function test(item) {
     if (running) return;
     running = true;
-    const { result, id, revision } = item;
+    const { result, id, revision, button, detail } = item;
+    const focused = document.activeElement === button;
     for (const row of rows) row.button.disabled = true;
-    result.classList.remove('error');
+    clearResult(item);
     result.textContent = tr('测试中…');
     let config;
     try {
@@ -52,11 +65,16 @@ optionsReady.then(() => {
     } catch (error) {
       if (item.revision !== revision) return;
       const message = error.message || tr('操作失败，请重试。');
-      result.textContent = config ? message.replaceAll(config.aiKey, '••••') : message;
+      // Keep each test target fixed. Longer explanations follow the list.
+      result.title = config ? message.replaceAll(config.aiKey, '••••') : message;
+      result.textContent = tr('失败');
       result.classList.add('error');
+      detail.textContent = item.label + ' · ' + result.title;
+      detail.hidden = false;
     } finally {
       running = false;
       for (const row of rows) row.button.disabled = false;
+      if (focused && document.activeElement === document.body) button.focus({ preventScroll: true });
     }
   }
 
@@ -69,6 +87,7 @@ optionsReady.then(() => {
     if (customRow) {
       customRow.revision++;
       customRow.row.remove();
+      customRow.detail.remove();
       rows.pop();
       customRow = null;
     }
@@ -86,8 +105,7 @@ optionsReady.then(() => {
     for (const item of rows) {
       if (item.id === null) continue;
       item.revision++;
-      item.result.textContent = '';
-      item.result.classList.remove('error');
+      clearResult(item);
     }
   });
 });

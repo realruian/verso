@@ -12,10 +12,15 @@ globalThis.VersoTheme = (() => {
     const color = settings.themeColor;
     const y = luminance(color);
     root.style.setProperty('--brand', color);
-    // Use the same light-background threshold as the toolbar icon.
-    root.style.setProperty('--on-action', y > .30 ? '#000' : '#fff');
-    root.style.setProperty('--control-thumb-on', y > .68 ? '#36373a' : '#fff');
-    const lowContrast = media.matches ? y < .18 : y > .30;
+    // Preserve the chosen accent on icons and switches. For small white labels,
+    // cap button luminance in linear light (4.5:1, with room for rounding).
+    const light = y > .30;
+    const action = !light && y > .18 ? `color-mix(in srgb-linear, ${color} ${17.7 / y}%, black)` : color;
+    root.style.setProperty('--action', action);
+    root.style.setProperty('--action-hover', `color-mix(in srgb, var(--action) 93%, ${light ? 'white' : 'black'})`);
+    root.style.setProperty('--on-action', light ? '#000' : '#fff');
+    root.style.setProperty('--control-thumb-on', light ? '#1d1d1f' : '#fff');
+    const lowContrast = media.matches ? y < .24 : y > .24;
     root.style.setProperty('--focus-outline', lowContrast ? 'var(--foreground)' : color);
     for (const update of listeners) update(settings, media.matches);
   }

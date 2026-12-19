@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>Verso 布局回归</title>
+<!-- 在仓库根目录用本地 HTTP 服务打开 tests/layout.html。只在 iframe 内模拟扩展 API。 -->
+<pre id="log"></pre>
+<iframe title="待测界面" height="1500" style="border:0"></iframe>
+<script>
+  const frame = document.querySelector('iframe');
+  const results = [];
+  function check(name, ok) {
+    results.push({ name, ok });
+    document.querySelector('#log').textContent += (ok ? 'PASS ' : 'FAIL ') + name + '\n';
+  }
+  function mock(language) {
+    const values = { uiLanguage: language, engine: 'ai', subtitleEngine: 'ai', toolbarBackground: false };
+    const listeners = [];
+    return {
+      storage: {
+        local: {
+          get: async () => ({ ...values }),
+          async set(patch) {
+            Object.assign(values, patch);
+            const changes = Object.fromEntries(Object.entries(patch).map(([key, newValue]) => [key, { newValue }]));
+            listeners.forEach(fn => fn(changes, 'local'));
+          }
+        },
+        onChanged: { addListener: fn => listeners.push(fn) }
+      },
+      commands: { getAll: async () => [{ name: 'toggle-translation', shortcut: 'Ctrl+Shift+W' }] },
+      tabs: { query: async () => [{ id: 1, url: 'https://www.youtube.com/watch?v=fixture' }] },
+      runtime: {
+        getURL: path => new URL('../' + path, document.baseURI).href,
+        onMessage: { addListener: fn => { window.progress = state => fn({ type: 'OT_PROGRESS', state }, { tab: { id: 1 } }); } },
+        sendMessage: async ({ type }) => type === 'OT_GET_STATE' ? { mode: 'idle', captions: false } : { ok: true }
+      }
+    };
+  }
+  const next = () => new Promise(requestAnimationFrame);
+  async function load(name, lang, width) {
+    frame.width = width;
+    const url = new URL('../extension/' + name + '/' + name + '.html', location.href);
+    const html = await (await fetch(url)).text();
+    const ready = new Promise(resolve => { frame.onload = resolve; });
+    const head = '<head><base href="' + url.href + '"><script>const chrome = (' + mock.toString() +
+      ')("' + lang + '");<\/script>';
+    frame.srcdoc = html.replace('<head>', () => head);
+    await ready;
+    const doc = frame.contentDocument;
+    const start = performance.now();
+    while (!doc.querySelector('#target')?.value || doc.documentElement.classList.contains('loading')) {
+      if (performance.now() - start > 3000) throw Error(name + ' 未加载');
+      await next();
+    }
+    await doc.fonts.ready;
+    return doc;
+  }
+  function boxes(doc, selectors) {
+    return JSON.stringify([...doc.querySelectorAll(selectors)].map(el => {
+      const { x, y, width, height } = el.getBoundingClientRect();
+      return [x, y, width, height];
+    }));
+  }
+  async function popup(lang, width) {
+    const doc = await load('popup', lang, width);
+    const caption = doc.querySelector('#captions');
+    const service = doc.querySelector('#subtitle');
+    const hint = () => [...doc.querySelectorAll('#caption-hint span')].filter(el => el.checkVisibility({ checkVisibilityCSS: true }));
+    const prefix = lang + ' ' + width + 'px ';
+    const layout = () => boxes(doc, 'body, #primary, #lazy, #captions, #subtitle-row, #subtitle');
+    const before = layout();
+    check(prefix + '关闭字幕时可见服务说明', service.disabled && service.offsetWidth > 0 && hint().length === 1 &&
+      hint()[0].textContent === (lang === 'en' ? 'When on, sent to' : '开启后发送至'));
+    caption.click();
+    await next();
+    check(prefix + '开启字幕后布局稳定且可选服务', !service.disabled && before === layout() && hint().length === 1 &&
+      hint()[0].textContent === (lang === 'en' ? 'Captions sent to' : '字幕将发送至'));
+    caption.click();
+    await next();
+    check(prefix + '关闭字幕后布局稳定', service.disabled && before === layout());
+    for (const mode of ['translating', 'translated']) {
+      frame.contentWindow.progress({ mode, total: 40, completed: 20, scope: 'full', captions: false });
+      check(prefix + mode + ' 不推移按钮', layout() === before);
+    }
+    check(prefix + '无溢出', doc.body.scrollWidth <= width &&
+      [...doc.querySelectorAll('select,button')].every(el => el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1));
+  }
+  async function settings(lang, width) {
+    const doc = await load('options', lang, width);
+    const prefix = lang + ' ' + width + 'px ';
+    const general = () => boxes(doc, '#toolbar-background,#toolbar-preview,#target,#change-shortcut');
+    const before = general();
+    doc.querySelector('#toolbar-background').click();
+    await next();
+    check(prefix + '工具栏底色开关位置稳定', general() === before && doc.querySelector('#tone-choice').hidden);
+    doc.querySelector('#general').hidden = true;
+    doc.querySelector('#services').hidden = false;
+    const speed = () => boxes(doc, '.speed-row button');
+    const positions = speed();
+    doc.querySelectorAll('.speed-row button')[1].click();
+    await next();
+    check(prefix + '测速失败保留操作位置和原因', positions === speed() && /API/i.test(doc.querySelector('#speed-errors').innerText));
+    check(prefix + '设置无横向溢出', doc.body.scrollWidth <= width);
+    doc.querySelector('#manage').click();
+    await next();
+    const dialog = doc.querySelector('#connection');
+    await Promise.all(dialog.getAnimations().map(a => a.finished));
+    const actions = () => boxes(doc, '#test, #save-connection, #cancel-connection');
+    const initial = actions();
+    doc.querySelector('#ai-base').value = 'invalid';
+    doc.querySelector('#test').click();
+    check(prefix + '地址错误时焦点回到输入框，操作按钮不动', doc.activeElement.id === 'ai-base' &&
+      initial === actions() && dialog.scrollWidth === dialog.clientWidth);
+    doc.querySelector('#cancel-connection').click();
+    check(prefix + '关闭连接弹窗恢复焦点', doc.activeElement.id === 'manage');
+  }
+  (async () => {
+    try {
+      for (const lang of ['zh-CN', 'en']) {
+        for (const width of [320, 344]) await popup(lang, width);
+        for (const width of [320, 420, 700, 1080]) await settings(lang, width);
+      }
+      window.report = { results };
+    } catch (error) {
+      window.report = { results, error: error.stack };
+      document.querySelector('#log').textContent += error.stack;
+    }
+  })();
+</script>
+</html>

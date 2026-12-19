@@ -32,7 +32,7 @@
   VersoTheme.subscribe(async (settings, dark) => {
     current = settings;
     const { themeColor, toolbarBackground, toolbarTone } = current;
-    hex.value = themeColor;
+    if (document.activeElement !== hex) hex.value = themeColor;
     picker.value = themeColor;
     for (const button of colors.children) button.setAttribute('aria-pressed', String(button.value === themeColor));
     picker.parentElement.classList.toggle('selected', !presets.some(([, color]) => color === themeColor));
@@ -59,7 +59,12 @@
   });
 
   picker.addEventListener('input', () => { hex.value = picker.value.toUpperCase(); });
-  picker.addEventListener('change', () => save({ themeColor: picker.value.toUpperCase() }));
+  async function saveColor(themeColor) {
+    if (!await save({ themeColor })) {
+      picker.value = hex.value = current.themeColor;
+    }
+  }
+  picker.addEventListener('change', () => saveColor(picker.value.toUpperCase()));
   hex.addEventListener('keydown', event => {
     if (event.key === 'Escape') hex.value = current.themeColor;
     if (['Enter', 'Escape'].includes(event.key)) hex.blur();
@@ -72,8 +77,12 @@
       return;
     }
     hex.value = '#' + color;
-    if (hex.value !== current.themeColor) save({ themeColor: hex.value });
+    if (hex.value !== current.themeColor) saveColor(hex.value);
   });
-  background.addEventListener('change', () => save({ toolbarBackground: background.checked }));
-  tone.addEventListener('change', () => save({ toolbarTone: tone.value }));
+  background.addEventListener('change', async () => {
+    if (!await save({ toolbarBackground: background.checked })) background.checked = current.toolbarBackground;
+  });
+  tone.addEventListener('change', async () => {
+    if (!await save({ toolbarTone: tone.value })) tone.value = current.toolbarTone;
+  });
 })();

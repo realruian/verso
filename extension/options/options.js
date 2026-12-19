@@ -50,14 +50,26 @@ async function save(values) {
 
 // 阅读偏好、模型和术语表独立保存。密钥与地址只由管理窗口中的「保存」一起提交。
 const preferences = { target: '#target', display: '#display', engine: '#engine', subtitleEngine: '#subtitle-engine' };
+const committed = {};
 for (const [key, selector] of Object.entries(preferences)) {
-  $(selector).addEventListener('change', event => save({ [key]: event.target.value }));
+  $(selector).addEventListener('change', async ({ target }) => {
+    const value = target.value;
+    if (!await save({ [key]: value }) && target.value === value) {
+      target.value = committed[key];
+      updateServiceIcons();
+    }
+  });
 }
-$('#lazy').addEventListener('change', event => save({ scope: event.target.checked ? 'lazy' : 'full' }));
+$('#lazy').addEventListener('change', async ({ target }) => {
+  const checked = target.checked;
+  if (!await save({ scope: checked ? 'lazy' : 'full' }) && target.checked === checked) target.checked = committed.scope !== 'full';
+});
 uiLanguage.addEventListener('change', async () => {
   uiLanguage.disabled = true;
-  if (await save({ uiLanguage: uiLanguage.value })) reloadOptions();
-  else {
+  if (await save({ uiLanguage: uiLanguage.value })) {
+    languagePending = true;
+    applyPendingLanguage();
+  } else {
     uiLanguage.value = uiLanguage.dataset.saved;
     uiLanguage.disabled = false;
   }
@@ -78,6 +90,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   for (const key of preferenceKeys) {
     if (!(key in changes)) continue;
     const value = changes[key].newValue ?? OpenTranslate.defaults[key];
+    if (key in preferences || key === 'scope') committed[key] = value;
     changedDuringLoad?.set(key, value);
     if (key === 'aiBase' || key === 'aiKey' || drafts.has(key)) continue;
     if (key === 'uiLanguage') {
@@ -159,7 +172,7 @@ $('#glossary').addEventListener('input', () => {
 $('#glossary').addEventListener('change', () => { if (glossaryTimer) saveGlossary(); });
 
 function renderConnection({ aiKey, aiBase }) {
-  if (aiKey !== undefined) $('#connection-state').textContent = tr(aiKey?.trim() ? '已配置' : '请在「管理连接」中填写 API Key');
+  if (aiKey !== undefined) $('#connection-state').textContent = tr(aiKey?.trim() ? '已配置' : '未填写 API Key');
   if (aiBase === undefined) return;
   let name;
   try {
@@ -219,6 +232,7 @@ function syncConnection(changes) {
 }
 function resetResult() {
   revision += 1;
+  for (const field of [baseField, keyField]) field.setAttribute('aria-invalid', 'false');
   testButton.disabled = saveButton.disabled = !!original?.stale;
   if (original?.stale) setResult(tr('其他标签页已更改连接。请取消并重新打开「管理连接」。'), 'error');
   else setResult('');
@@ -253,12 +267,14 @@ $('#manage').addEventListener('click', async () => {
     const { aiBase, aiKey } = await OpenTranslate.settings();
     if (connectionRevision !== before) throw new Error();
     clearDialog();
-    manage.disabled = false;
-    dialog.showModal();
     original = { origin: OpenTranslate.serviceURL(aiBase)?.origin, key: aiKey.trim() };
     baseField.value = aiBase;
     keyField.value = aiKey;
+    manage.disabled = false;
+    manage.focus({ preventScroll: true });
+    dialog.showModal();
   } catch {
+    clearDialog();
     feedback(tr('未能打开连接设置，请重试'), true);
   } finally {
     manage.disabled = false;
@@ -280,15 +296,23 @@ baseField.addEventListener('input', () => {
   clearOldKey(OpenTranslate.serviceURL(baseField.value));
 });
 
+function invalidConnection(field, message) {
+  field.setAttribute('aria-invalid', 'true');
+  setResult(message, 'error');
+  field.focus();
+}
+
 async function applyConnection(testOnly) {
-  if (!dialog.open || !original || original.stale) return;
+  if (!dialog.open || !original || original.stale || saveButton.disabled) return;
   const url = OpenTranslate.serviceURL(baseField.value);
-  if (!url) return setResult(tr('请填写不含账号、密码、查询参数或片段的 HTTPS 地址。本机服务可用 HTTP。'), 'error');
+  if (!url) return invalidConnection(baseField, tr('请填写不含账号、密码、查询参数或片段的 HTTPS 地址。本机服务可用 HTTP。'));
   if (clearOldKey(url)) return;
   const config = { aiBase: url.href.replace(/\/+$/, ''), aiKey: keyField.value.trim() };
-  if (testOnly && !config.aiKey) return setResult(tr('请先填写 API Key。'), 'error');
+  if (testOnly && !config.aiKey) return invalidConnection(keyField, tr('请先填写 API Key。'));
   if (testOnly && !validModelId(selectedModel())) return setResult(tr('请先在设置页填写模型 ID。'), 'error');
   const run = ++revision;
+  keyField.setAttribute('aria-invalid', 'false');
+  const focused = document.activeElement;
   testButton.disabled = true;
   saveButton.disabled = true;
   setResult(tr(testOnly ? '正在连接…' : '正在保存…'), 'busy');
@@ -318,6 +342,8 @@ async function applyConnection(testOnly) {
     if (run === revision) {
       testButton.disabled = false;
       saveButton.disabled = false;
+      if (dialog.open && (focused === testButton || focused === saveButton) &&
+          document.activeElement === document.body) focused.focus({ preventScroll: true });
     }
   }
 }
@@ -364,8 +390,9 @@ async function load() {
   uiLanguage.value = uiLanguage.dataset.saved = settings.uiLanguage;
   // 初次读取期间已收到新值的字段不再使用旧快照。
   for (const [key, selector] of Object.entries(preferences)) {
-    $(selector).value = settings[key];
+    $(selector).value = committed[key] = settings[key];
   }
+  committed.scope = settings.scope;
   if (!changedDuringLoad.has('scope')) $('#lazy').checked = settings.scope !== 'full';
   if (!changedDuringLoad.has('googleFallback')) googleFallback.checked = settings.googleFallback === true;
   changedDuringLoad = null;
@@ -376,3 +403,4 @@ async function load() {
   renderShortcut();
 }
 const optionsReady = load().catch(() => feedback(tr('未能读取设置，请刷新后重试'), true));
+optionsReady.then(() => document.documentElement?.classList.remove('loading'));

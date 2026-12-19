@@ -32,10 +32,6 @@
     <button class="arc-btn primary" id="primary" type="button" aria-labelledby="action" aria-describedby="key status">
       <span id="action">翻译此页</span><kbd id="key" class="key"></kbd>
     </button>
-    <div class="feedback" id="feedback" hidden>
-      <p class="status" role="status" aria-atomic="true" id="status"></p>
-      <button class="resolve" id="resolve" type="button" hidden></button>
-    </div>
     <section id="page-options" class="rows" aria-label="网页">
       <div class="row">
         <label class="row-title feature-label" for="engine"><span data-icon="web"></span>网页翻译</label>
@@ -57,13 +53,20 @@
       </label>
     </section>
     <section class="row video" id="subtitle-row" hidden aria-label="视频">
-      <label class="row-title feature-label" for="captions"><span data-icon="captions"></span><span class="row-text">中文字幕<small id="caption-hint"></small></span></label>
-      <div class="choice" id="subtitle-choice" hidden>
-        <span class="service-icon"></span><select id="subtitle" aria-label="字幕翻译服务"><option value="google">Google</option><option value="ai">AI</option></select>
-        <span data-icon="down"></span>
+      <label class="row-title feature-label" for="captions"><span data-icon="captions"></span>中文字幕</label>
+      <span class="arc-switch"><input type="checkbox" role="switch" id="captions" aria-controls="subtitle" aria-describedby="caption-hint subtitle"><span class="arc-switch-track"><span class="arc-switch-thumb"></span></span></span>
+      <div class="caption-detail">
+        <small id="caption-hint"><span>开启后发送至</span><span>字幕将发送至</span></small>
+        <div class="choice" id="subtitle-choice">
+          <select id="subtitle" aria-label="字幕翻译服务" disabled><option value="google">Google 翻译</option><option value="ai">AI</option></select>
+          <span data-icon="down"></span>
+        </div>
       </div>
-      <span class="arc-switch"><input type="checkbox" role="switch" id="captions" aria-label="中文字幕" aria-controls="subtitle-choice" aria-describedby="caption-hint"><span class="arc-switch-track"><span class="arc-switch-thumb"></span></span></span>
     </section>
+    <div class="feedback" id="feedback" hidden>
+      <p class="status" role="status" aria-atomic="true" id="status"></p>
+      <button class="resolve" id="resolve" type="button" hidden></button>
+    </div>
   </main>
   <script src="../shared/languages.js"></script>
   <script src="../shared/ui-icons.js"></script>

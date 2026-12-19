@@ -339,6 +339,7 @@
         && progress[0]?.reducedMotion === matchMedia('(prefers-reduced-motion: reduce)').matches);
       check('错误原因和修复入口使用英文', bar.lang === 'en' && /401/.test(label.textContent)
         && !/\p{Script=Han}/u.test(label.textContent) && !fix.hidden && fix.textContent === 'Check services');
+      check('错误原因和修复入口没有横向溢出', bar.scrollWidth <= bar.clientWidth && bar.clientWidth <= innerWidth);
       fix.click();
       await until(() => opened === 1);
       language('zh-CN');
@@ -353,8 +354,15 @@
       fix.click();
       await until(() => release.length && bar.classList.contains('busy'));
       check('原地重试恢复进度且不残留操作按钮', !bar.inert && fix.hidden && statusOfPage().mode === 'translating');
+      const picker = bar.querySelector('select');
+      picker.focus();
+      const left = picker.getBoundingClientRect().left;
       hold = '';
       release.forEach(resolve => resolve());
+      await until(() => bar.classList.contains('success'));
+      check('完成时语言选择器保留焦点和位置', root.activeElement === picker && !bar.classList.contains('compact')
+        && picker.getBoundingClientRect().left === left);
+      picker.blur();
       await until(() => statusOfPage().mode === 'translated' && !bar.classList.contains('on'));
       check('翻译完成后提示自动消失，页面保留译文', bar.inert && fixture.textContent.includes('译'));
     } finally {

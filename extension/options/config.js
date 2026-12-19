@@ -53,7 +53,7 @@
   $('#export-settings').addEventListener('click', async () => {
     report('');
     try {
-      if (glossaryTimer && !await saveGlossary()) throw new Error();
+      if (drafts.has('glossary') && !await saveGlossary()) throw new Error();
       const preferences = snapshot(await chrome.storage.local.get(keys));
       const data = { type: 'verso-settings', version: 1, preferences };
       validate(data);
@@ -86,6 +86,9 @@
     }
     $('#confirm-description').textContent = details.join('\n');
     apply.textContent = tr(reset ? '恢复默认' : '导入');
+    const trigger = reset ? resetButton : importButton;
+    trigger.disabled = false;
+    trigger.focus({ preventScroll: true });
     confirm.showModal();
   }
 

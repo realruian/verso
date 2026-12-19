@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" class="loading">
 <head>
   <meta charset="utf-8">
   <meta name="color-scheme" content="light dark">
@@ -100,7 +100,7 @@
         <h2>快捷键</h2>
         <div class="rows">
           <button class="row shortcut" type="button" id="change-shortcut" title="在浏览器中修改快捷键">
-            <span data-icon="keyboard"></span>翻译网页或显示原文
+            <span data-icon="keyboard"></span><span>翻译网页或显示原文</span>
             <span class="arc-kbd" id="shortcut"></span><span data-icon="open"></span>
           </button>
         </div>
@@ -168,7 +168,7 @@
           <div class="row provider">
             <span data-icon="provider"></span>
             <div class="row-text"><span id="provider-name"></span><small id="connection-state"></small></div>
-            <button id="manage" type="button" class="arc-btn arc-btn--sm" aria-haspopup="dialog">管理连接</button>
+            <button id="manage" type="button" class="arc-btn arc-btn--sm arc-btn--secondary" aria-haspopup="dialog">管理连接</button>
           </div>
           <label class="row switch-row">
             <span class="row-text">允许 Google 补译<small id="google-fallback-help">AI 翻译失败时暂时改用 Google。漏译的网页文字或字幕也会发送给 Google 补译。</small></span>
@@ -180,6 +180,7 @@
         <h2>连接测速</h2>
         <p class="hint" id="speed-hint">每次测试用固定短句测量完整翻译耗时，不会切换当前模型。AI 服务可能收费。</p>
         <div class="rows" id="speed-list"></div>
+        <div id="speed-errors" role="status"></div>
       </section>
     </div>
 
@@ -195,10 +196,10 @@
   <dialog id="connection" aria-labelledby="connection-title">
     <h2 id="connection-title">管理连接</h2>
     <label for="ai-base">API 地址</label>
-    <input class="arc-input" id="ai-base" type="url" placeholder="https://aihubmix.com/v1" autocomplete="off" spellcheck="false" autofocus>
+    <input class="arc-input" id="ai-base" type="url" placeholder="https://aihubmix.com/v1" autocomplete="off" spellcheck="false" aria-errormessage="test-result" autofocus>
     <label for="ai-key">API Key</label>
     <div class="key-entry">
-      <input class="arc-input" id="ai-key" type="password" autocomplete="off" spellcheck="false" placeholder="输入服务商提供的密钥">
+      <input class="arc-input" id="ai-key" type="password" autocomplete="off" spellcheck="false" placeholder="输入服务商提供的密钥" aria-errormessage="test-result">
       <button id="reveal" type="button" class="arc-btn arc-btn--ghost arc-btn--icon" aria-label="显示 API Key" aria-pressed="false">
         <span class="eye-on" data-icon="view"></span><span class="eye-off" data-icon="hide"></span>
       </button>
@@ -214,7 +215,7 @@
   <dialog id="confirm-config" aria-labelledby="confirm-title" aria-describedby="confirm-description">
     <h2 id="confirm-title"></h2>
     <p id="confirm-description"></p>
-    <p class="conn error" id="confirm-error" role="alert" hidden></p>
+    <div class="confirm-feedback"><p class="error" id="confirm-error" role="alert" hidden></p></div>
     <div class="actions">
       <button type="button" class="arc-btn arc-btn--sm arc-btn--ghost" id="cancel-config" autofocus>取消</button>
       <button type="button" class="arc-btn arc-btn--sm arc-btn--primary" id="apply-config"></button>

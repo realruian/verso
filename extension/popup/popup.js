@@ -6,15 +6,14 @@ OpenTranslate.addMessages({
   '自动检测': 'Auto-detect', '显示方式': 'Display', '双语对照': 'Bilingual', '仅译文': 'Translation only',
   '网页翻译': 'Pages', '随滚动翻译': 'Translate as you scroll',
   '中文字幕': 'Chinese captions', '字幕翻译服务': 'Caption service',
-  '开启后会将字幕发送给 Google 翻译。': 'Sends captions to Google Translate.',
-  '开启后会将字幕发送给所选 AI 服务。': 'Sends captions to your AI provider.',
+  '开启后发送至': 'When on, sent to', '字幕将发送至': 'Captions sent to',
   '本地文件': 'Local file', '浏览器页面': 'Browser page',
   '自定义模型': 'Custom model', 'Google 翻译': 'Google Translate',
   '翻译中 · {done} / {total} 段': 'Translating · {done} of {total}',
   '翻译中…': 'Translating…', '翻译此页': 'Translate page', '重新翻译': 'Translate again',
   '显示原文': 'Show original', '显示译文': 'Show translation',
-  '翻译完成': 'Translation complete', '可见内容已翻译': 'Visible text translated',
-  '页面已是目标语言': 'Already in the target language',
+  '翻译完成': 'Translated', '可见内容已翻译': 'Visible text translated',
+  '页面已是目标语言': 'Language matches',
   '翻译设置已更改': 'Translation settings changed',
   '有 {count} 个嵌入框架无法访问': 'Could not access {count} embedded frame(s).',
   '未能保存偏好，请重试': 'Could not save this change. Try again.',
@@ -27,7 +26,7 @@ OpenTranslate.addMessages({
 const ui = {
   host: $('#host'), target: $('#target'), primary: $('#primary'), action: $('#action'), key: $('#key'),
   status: $('#status'), display: $('#display'), engine: $('#engine'), lazy: $('#lazy'),
-  captions: $('#captions'), subtitleRow: $('#subtitle-row'), subtitleChoice: $('#subtitle-choice'), subtitle: $('#subtitle'),
+  captions: $('#captions'), subtitleRow: $('#subtitle-row'), subtitle: $('#subtitle'),
   feedback: $('#feedback'), resolve: $('#resolve'), languages: $('#languages'), options: $('#page-options')
 };
 let tab, settings;
@@ -59,7 +58,7 @@ function feedback() {
     return problem(text);
   }
   if (page.mode === 'translating') {
-    return { message: page.scope === 'full' && page.total
+    return { brief: true, message: page.scope === 'full' && page.total
       ? t('翻译中 · {done} / {total} 段', { done: page.completed || 0, total: page.total }) : t('翻译中…') };
   }
   if (page.mode === 'error') {
@@ -73,11 +72,11 @@ function feedback() {
   if (successHidden) return {};
   const text = page.message === '页面已是目标语言' ? page.message :
     page.message === '已翻译可见内容，滚动时自动继续' ? '可见内容已翻译' : '翻译完成';
-  return { message: t(text), success: true };
+  return { message: t(text), success: true, brief: true };
 }
 
 function renderFeedback(starting) {
-  const { message = '', action, success } = starting ? {} : feedback();
+  const { message = '', action, success, brief } = starting ? {} : feedback();
   if (!success && successTimer) {
     clearTimeout(successTimer);
     successTimer = null;
@@ -89,8 +88,17 @@ function renderFeedback(starting) {
       renderFeedback(false);
     }, 1500);
   }
-  if (ui.status.textContent !== message) ui.status.textContent = message;
+  // Brief updates borrow the domain slot. A persistent error follows the controls
+  // so neither its arrival nor a retry can move the button under the pointer.
+  let heading = ui.host.title;
+  if (brief) {
+    const percent = page.scope === 'full' && page.total && !success;
+    heading = percent ? t('翻译中…') + ' ' + Math.floor(100 * (page.completed || 0) / page.total) + '%' : message;
+  }
+  if (ui.host.textContent !== heading) ui.host.textContent = heading;
+  ui.feedback.classList.toggle('visually-hidden', !!brief);
   ui.feedback.hidden = !message;
+  if (ui.status.textContent !== message) ui.status.textContent = message;
   ui.status.classList.toggle('error', !!failure || (!blocked && page.mode === 'error'));
   // The main button already retries a failed page translation.
   resolution = action === 'retry' && !retryRequest ? '' : action;
@@ -112,8 +120,6 @@ function renderServices() {
     if (select.value !== engine) select.value = engine;
     select.title = select.value === 'ai' ? name : t('Google 翻译');
   }
-  $('#caption-hint').textContent = t(settings.subtitleEngine === 'ai'
-    ? '开启后会将字幕发送给所选 AI 服务。' : '开启后会将字幕发送给 Google 翻译。');
   updateServiceIcons(settings.aiModel);
 }
 
@@ -132,7 +138,7 @@ function render() {
   if (ui.display.value !== settings.display) ui.display.value = settings.display;
   ui.lazy.checked = settings.scope === 'lazy';
   if (!pending) ui.captions.checked = !!page.captions;
-  ui.subtitleChoice.hidden = !ui.captions.checked;
+  ui.subtitle.disabled = !ui.captions.checked || !!pending;
   renderFeedback(starting);
 }
 
@@ -193,7 +199,7 @@ async function load() {
   }
   ui.host.textContent = ui.host.title = hostLabel(url);
   const keys = commands.find(command => command.name === 'toggle-translation')?.shortcut;
-  ui.key.textContent = blocked ? '' : keys || '';
+  ui.key.title = ui.key.textContent = blocked ? '' : keys || '';
   ui.key.hidden = !keys || !!blocked;
   if (!blocked) {
     detectPage(url);
@@ -215,8 +221,7 @@ async function load() {
 chrome.runtime.onMessage.addListener((message, sender) => {
   if (!settings || message?.type !== 'OT_PROGRESS' || !tab || sender.tab?.id !== tab.id || sender.frameId) return;
   if (message.state.mode !== 'translated' || page.mode !== 'translated') successHidden = false;
-  failure = '';
-  retryRequest = null;
+  // An unrelated progress report must not erase a failed user command.
   page = message.state;
   render();
 });
@@ -226,6 +231,7 @@ async function action(type, extra = {}) {
   failure = '';
   retryRequest = null;
   pending = { type, tabId: tab.id, ...extra };
+  const focused = document.activeElement;
   ui.captions.disabled = true;
   render();
   const result = await send(pending);
@@ -239,6 +245,9 @@ async function action(type, extra = {}) {
   pending = null;
   ui.captions.disabled = false;
   render();
+  if (focused && document.activeElement === document.body && !focused.disabled && !focused.hidden) {
+    focused.focus({ preventScroll: true });
+  }
   return !!result?.ok;
 }
 
@@ -270,6 +279,7 @@ ui.primary.addEventListener('click', async () => {
 
 async function change(key, value) {
   failure = '';
+  retryRequest = null;
   try {
     await chrome.storage.local.set({ [key]: value });
     if (key === 'engine' && settings.engine !== value && page.mode !== 'idle') {

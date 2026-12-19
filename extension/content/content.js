@@ -796,6 +796,7 @@
     box.style.marginBlockStart = heading ? '0.2em' : '0.4em';
     box.style.lineHeight = heading ? '1.35' : cjkTarget() ? '1.6' : '1.5';
     if (heading) box.style.fontSize = '0.85em';
+    box.style.whiteSpace = 'normal';
     box.style.overflowWrap = 'anywhere';
     let link = null;
     let linkCopy = null;
@@ -975,9 +976,8 @@
       @starting-style { .bar.on { opacity: 0; transform: translateY(-5px); } }
       /* Clip only the background so the label and the check keep their proportions. */
       .bar::before { content: ""; position: absolute; inset: 0; background: var(--panel);
-        clip-path: inset(0 0 round 17px); }
-      .compact::before { clip-path: inset(0 calc(50% - 17px) round 17px);
-        transition: clip-path 250ms cubic-bezier(.77,0,.175,1); }
+        clip-path: inset(0 0 round 17px); transition: clip-path 220ms var(--out); }
+      .compact::before { clip-path: inset(0 calc(50% - 17px) round 17px); }
       .face { display: flex; position: relative; align-items: center; min-height: 34px; box-sizing: border-box;
         gap: 6px; padding: 4px 5px 4px 12px; transition: opacity 125ms ease; }
       .on:not(.compact) .face { pointer-events: auto; }
@@ -996,7 +996,8 @@
       :is(.warn, .error) .face { padding: 6px 6px 6px 12px; gap: 8px; }
       :is(.warn, .error) .status { padding-block: 2px; font-weight: 400; }
       .status { min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
-      .busy .status { flex: none; min-width: 3em; text-align: center; }
+      :is(.busy, .success) .status { flex: none; min-width: 5em; text-align: center; }
+      :is(.busy, .success):lang(en) .status { min-width: 6.5em; }
       .to { display: flex; align-items: center; position: relative; gap: 3px; min-width: 0; height: 26px;
         padding: 0 4px; color: var(--muted); border-radius: 7px; font-weight: 400; }
       .to[hidden], button[hidden] { display: none; }
@@ -1019,10 +1020,11 @@
         }
         option { display: flex; align-items: center; justify-content: space-between; gap: 8px; box-sizing: border-box;
           min-height: 35px; padding: 6px 10px; border-radius: 7px; background: transparent; color: var(--ink);
-          font: inherit; font-weight: 400; cursor: pointer; white-space: nowrap; outline: none; }
+          font: inherit; font-weight: 400; cursor: pointer; white-space: normal; overflow-wrap: anywhere; }
         option:hover, option:focus-visible { background: var(--hover); }
+        option:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
         option:checked { font-weight: 500; }
-        option svg { color: var(--muted); }
+        option svg { flex: none; color: var(--muted); }
         option:not(:checked) svg { visibility: hidden; }
       }
       button { border: 0; width: 26px; height: 26px; border-radius: 50%; background: transparent;
@@ -1034,13 +1036,20 @@
         .fix:hover { background: color-mix(in srgb, var(--ink) 11%, var(--panel)); }
       }
       .to:has(select:focus-visible), button:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
+      @media (max-width: 440px) {
+        :is(.warn, .error):has(.fix:not([hidden])) .face {
+          display: grid; grid-template-columns: 16px minmax(0, 1fr) 26px; align-items: start; padding-block: 9px;
+        }
+        :is(.warn, .error) .badge { padding-top: 3px; }
+        .fix { grid-area: 2 / 2; justify-self: start; }
+      }
       @keyframes spin { to { transform: rotate(360deg); } }
       @media (prefers-color-scheme: dark) {
         .bar { --ink: #f6f6f7; --muted: #babac0; --brand: var(--brand-dark); --hover: #ffffff0d; --panel: #2a2a2d; --danger: #ff9a98; }
       }
       @media (prefers-reduced-motion: reduce) {
-        .bar, .bar.on, .bar .check { transform: none; transition-property: opacity, visibility; }
-        .bar::before, .face, button { transition: none; }
+        .bar, .bar.on, .bar .check { transform: none; transition: none; }
+        .bar::before, .face, button, .compact .check { transition: none; }
         .on.busy .badge { animation: none; }
       }`;
 
@@ -1086,7 +1095,7 @@
         // Release it after the menu closes so a completed toast can still recede.
         const picker = select;
         requestAnimationFrame(() => {
-          if (picker === select && !pickerOpen()) picker.blur();
+          if (picker === select && !pickerOpen() && !picker.matches(':focus-visible')) picker.blur();
         });
         if (code === target) return;
         current.textContent = select.title = ui.languageLabel(code);
@@ -1109,22 +1118,29 @@
         if (event.key === 'Escape' && !pickerOpen() && event.target.localName !== 'option') dismiss();
       });
       box.addEventListener('focusin', () => clearTimeout(timer));
-      box.addEventListener('focusout', () => queueMicrotask(scheduleHide));
+      // Wait until :focus-within has settled, including focus moves inside the picker.
+      box.addEventListener('focusout', () => requestAnimationFrame(scheduleHide));
+      face.addEventListener('pointerenter', () => clearTimeout(timer));
+      face.addEventListener('pointerleave', scheduleHide);
+      document.addEventListener('visibilitychange', scheduleHide);
       flushPageMutations();
       document.documentElement.append(host);
       observer.takeRecords();
     }
 
+    function paused() {
+      return document.hidden || box.matches(':focus-within') || face.matches(':hover') || pickerOpen();
+    }
+
     function scheduleHide() {
       clearTimeout(timer);
-      if (!view || !['success', 'done'].includes(view.kind) || box.matches(':focus-within') || pickerOpen()) return;
-      // 鼠标恰好停在状态栏上也应收起。键盘操作或选择语言时则等焦点离开。
+      if (!view || !['success', 'done'].includes(view.kind) || paused()) return;
       if (view.kind === 'success') {
         face.inert = true;
         box.classList.add('compact');
       }
       timer = setTimeout(() => {
-        if (!pickerOpen() && !box?.matches(':focus-within')) hide();
+        if (!paused()) hide();
       }, view.kind === 'success' ? 850 : 1450);
     }
 
@@ -1132,7 +1148,7 @@
       const { kind, page, text, count } = view;
       box.lang = ui.locale();
       close.title = ui.t(kind === 'busy' ? '收起提示（翻译会继续）' : '收起翻译状态栏');
-      close.setAttribute('aria-label', ui.t('收起翻译状态栏'));
+      close.setAttribute('aria-label', close.title);
       select.setAttribute('aria-label', ui.t('翻译为'));
       let description = ui.t(text);
       if (kind === 'error' || kind === 'warn') {
@@ -1247,6 +1263,7 @@
 
     function destroy() {
       hide();
+      document.removeEventListener('visibilitychange', scheduleHide);
       host?.remove();
       host = box = null;
     }
@@ -1294,7 +1311,7 @@
       :host { all: initial; }
       .wrap { position: absolute; left: 0; right: 0; bottom: 2%; z-index: 40; display: flex; justify-content: center; pointer-events: none; }
       .wrap[hidden] { display: none; }
-      .text { max-width: min(92%, 22em); text-align: center; text-wrap: balance; line-height: 1.45; -webkit-font-smoothing: antialiased;
+      .text { max-width: min(92%, 22em); text-align: center; text-wrap: balance; overflow-wrap: anywhere; line-height: 1.45; -webkit-font-smoothing: antialiased;
         font-family: var(--font); font-size: var(--size); font-weight: var(--weight, 400); color: var(--color, #fff); text-shadow: var(--shadow, none); }
       .text span { padding: 0 .25em; background: var(--bg, rgba(8, 8, 8, .75)); -webkit-box-decoration-break: clone; box-decoration-break: clone; }`;
 
@@ -2295,6 +2312,13 @@
       holder.style.cssText = 'display:grid;place-items:center;height:100%';
       holder.append(icon);
       button.append(holder);
+      button.addEventListener('focus', () => {
+        if (button.matches(':focus-visible')) {
+          holder.style.outline = '2px solid currentColor';
+          holder.style.outlineOffset = '-3px';
+        }
+      });
+      button.addEventListener('blur', () => { holder.style.outline = ''; });
       button.addEventListener('click', (event) => {
         event.stopPropagation();
         set(!subtitles.isVisible());

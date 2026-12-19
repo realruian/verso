@@ -28,6 +28,7 @@ python3 scripts/package.py
 
 - `scripts/check.py` 检查常见密钥格式、敏感文件名和符号链接。提交前仍需检查暂存的差异、截图和测试数据。
 - 在浏览器打开 `tests/page.html`，再分别加上 `?bench`、`?lazy`、`?late`、`?empty`、`?fields`、`?retry`、`?reading`、`?viewport`、`?services` 和 `?toast`。页面输出断言，控制台中的 `window.report` 给出明细。这些测试用模拟服务，不需要 API Key。
+- 在仓库根目录运行 `python3 -m http.server 8000 --bind 127.0.0.1`，打开 `http://127.0.0.1:8000/tests/layout.html`，分别在浅色和深色模式下检查中英文弹窗与设置页的控件位置。
 - `scripts/package.py` 按文件清单生成 `dist/Verso-x.y.z.zip` 和 SHA-256 校验文件。新增运行资源时须更新清单。安装包内的 `manifest.json` 放在顶层。
 
 ## 提交改动
@@ -47,6 +48,8 @@ python3 scripts/package.py
 Load the [`extension/`](../extension/) folder as an unpacked extension in Chrome 116 or later. Reload the extension and refresh the test tab after editing. There is no frontend build step.
 
 Use Node.js 22+ and Python 3.9+ to run the three commands above. Open `tests/page.html` in a browser, then repeat with each query suffix listed above. Inspect the on-page assertions and `window.report`. These tests use simulated providers and require no credentials.
+
+For layout tests, run `python3 -m http.server 8000 --bind 127.0.0.1` at the repository root. Open `http://127.0.0.1:8000/tests/layout.html` in both light and dark modes to check control positions in Chinese and English.
 
 The packaging script uses an explicit list of runtime files. Update it when adding assets. The output ZIP and SHA-256 file appear in `dist/`. Review staged diffs, screenshots and fixtures manually, even after automated checks pass.
 

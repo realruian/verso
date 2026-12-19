@@ -150,6 +150,7 @@ test('翻译进度不重复装饰下拉选项，切换服务才更新图标和�
     p.progress({ mode: 'translating', scope: 'full', total: 40, completed });
   }
   assert.equal(p.$('#status').textContent, '翻译中 · 20 / 40 段');
+  assert.equal(p.$('#host').textContent, '翻译中… 50%');
   assert.equal(p.icons, 1);
   const engine = p.$('#engine');
   engine.value = 'ai';
@@ -184,12 +185,12 @@ test('YouTube 老标签页异步恢复脚本，不阻塞弹窗，已有字幕状
   assert.equal(p.visible, true);
   assert.equal(p.$('#subtitle-row').hidden, false);
   assert.equal(p.$('#captions').checked, false);
-  assert.equal(p.$('#subtitle-choice').hidden, true);
+  assert.equal(p.$('#subtitle').disabled, true);
   assert.deepEqual(p.scripts.map(s => s.files), [manifest.content_scripts[0].js]);
   injection.resolve([]);
   const optedIn = await popup({ url, subtitles: { subtitleOn: true } });
   assert.equal(optedIn.$('#captions').checked, true);
-  assert.equal(optedIn.$('#subtitle-choice').hidden, false);
+  assert.equal(optedIn.$('#subtitle').disabled, false);
   assert.equal(optedIn.$('#subtitle').value, 'google');
   optedIn.$('#subtitle').value = 'ai';
   optedIn.$('#subtitle').dispatchEvent(new Event('change'));
@@ -248,6 +249,7 @@ test('成功提示自动消失，不在滚动和再次打开时重播，重试�
   p.progress(state);
   assert.equal(p.$('#status').textContent, '翻译完成');
   p.expire();
+  assert.equal(p.$('#host').textContent, 'example.org');
   p.progress({ ...state, backgroundBusy: true });
   assert.equal(p.$('#feedback').hidden, true);
   p.progress({ mode: 'translating' });
