@@ -1,11 +1,11 @@
 <!doctype html>
 <meta charset="utf-8">
 <title></title>
-<!-- 在浏览器中单独打开，另测 ?bench、?lazy、?late、?empty、?fields、?retry、?reading、?viewport、?services、?toast、?speed、?position、?memory。翻译接口仅用本地替身。 -->
+<!-- 在浏览器中单独打开，另测 ?bench、?lazy、?fling、?late、?empty、?fields、?retry、?reading、?viewport、?services、?toast、?speed、?position、?memory。翻译接口仅用本地替身。 -->
 <pre id="log" data-opentranslate-ignore></pre>
 <main id="fixture"></main>
 <script>
-  const calls = [], results = [], listeners = new Set();
+  const calls = [], results = [], listeners = new Set(), cancellations = [];
   let receive, hold = '', release = [];
   const message = (type, props = {}) => {
     let result;
@@ -17,6 +17,7 @@
       id: 'fixture', getManifest: () => ({ version: 'test' }),
       onMessage: { addListener(fn) { receive = fn; }, removeListener() {} },
       async sendMessage(request) {
+        if (request.type === 'OT_CANCEL') cancellations.push(request);
         if (request.type !== 'OT_TRANSLATE_TEXTS') return;
         const { target, texts } = request;
         calls.push({ target, texts });
@@ -120,6 +121,24 @@
     check('滚动后恢复空闲且不重复请求首屏', !statusOfPage().backgroundBusy && calls.length === 2);
     mode('original');
     check('两屏内容均能还原', first.textContent === 'Top section here' && last.textContent === 'Bottom section here');
+  }
+  async function fling() {
+    log.style.display = 'none';
+    fixture.innerHTML = Array.from({length: 6}, (_, i) => '<div style="height:calc(100vh + 1800px)"><p>Screen ' + i + '</p></div>').join('');
+    const lines = [...fixture.querySelectorAll('p')];
+    start('zh-CN', 'replace', 'lazy');
+    await until(() => statusOfPage().mode === 'translated' && lines[0].textContent.includes('译'));
+    for (const line of lines.slice(1)) {
+      line.scrollIntoView();
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+    }
+    await until(() => lines.at(-1).textContent.includes('译'));
+    check('连续滚动只请求首屏和落点，经过的屏幕保持原文', calls.length === 2 && lines.slice(1,-1).every(line => line.textContent.includes('Screen')));
+    lines[2].scrollIntoView();
+    await until(() => lines[2].textContent.includes('译'));
+    check('回看时按需补译，未重复请求已翻译的落点', calls.length === 3 && calls[2].texts.join() === 'Screen 2');
+    return {screens:lines.length, requests:calls.length};
   }
   async function viewport() {
     fixture.innerHTML = '<p></p><p></p><p style="position:absolute;top:calc(100vh + 120px)"></p>' +
@@ -459,6 +478,7 @@
     start('ja');
     await until(() => calls.some(call => call.target === 'ja'), 800).catch(() => {});
     check('切换目标语言不等待旧的八批请求', calls.some(call => call.target === 'ja'));
+    check('切换语言时撤销上一轮网页请求，不影响字幕', cancellations.length === 1 && cancellations[0].kind === 'page');
     const switchMs = performance.now() - t2;
     release.forEach(resolve => resolve());
     await until(() => statusOfPage().mode === 'translated' && fixture.lastElementChild.textContent.includes('訳'), 8000);
@@ -471,7 +491,7 @@
   }
   (async () => {
     try {
-      const scenario = { bench: benchmark, lazy, late, empty, fields, retry, reading, viewport, services, toast, speed, position, memory }[location.search.slice(1)] || regression;
+      const scenario = { bench: benchmark, lazy, fling, late, empty, fields, retry, reading, viewport, services, toast, speed, position, memory }[location.search.slice(1)] || regression;
       const metrics = await scenario();
       window.report = { results, metrics };
     } catch (error) {

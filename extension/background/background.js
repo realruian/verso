@@ -4,6 +4,25 @@ importScripts('../shared/appearance.js', 'toolbar.js');
 // tabId -> Map(frameId -> 内容脚本上报的状态)。Service Worker 被回收后会丢失，
 // 此时向页面重新询问即可，页面才是状态的唯一来源。
 const tabFrames = new Map();
+const requests = new Map();
+
+async function translate(message, sender) {
+  const tabId = sender.tab?.id;
+  const source = sender.documentId ?? sender.frameId;
+  const kind = message.kind === 'subtitle' ? 'subtitle' : 'page';
+  const controller = new AbortController();
+  const job = { source, kind, id: message.requestId, controller };
+  if (!requests.has(tabId)) requests.set(tabId, new Set());
+  const jobs = requests.get(tabId);
+  jobs.add(job);
+  try {
+    return await OpenTranslateProviders.translate(message.texts, message.target, message.context,
+      { engine: message.engine, kind, signal: controller.signal });
+  } finally {
+    jobs.delete(job);
+    if (!jobs.size && requests.get(tabId) === jobs) requests.delete(tabId);
+  }
+}
 
 const idle = () => ({ mode: 'idle', total: 0, completed: 0, failed: 0, target: '', message: '', blockedFrames: 0 });
 
@@ -184,9 +203,15 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       tabState(message.tabId).then(reply);
       return true;
     case 'OT_TRANSLATE_TEXTS':
-      OpenTranslateProviders.translate(message.texts, message.target, message.context, { engine: message.engine, kind: message.kind })
+      translate(message, sender)
         .then(reply, (error) => reply({ error: error.message }));
       return true;
+    case 'OT_CANCEL':
+      for (const job of requests.get(sender.tab?.id) || []) {
+        if (job.source !== (sender.documentId ?? sender.frameId) || job.kind !== message.kind) continue;
+        if (message.requestId == null || job.id === message.requestId) job.controller.abort();
+      }
+      return false;
     case 'OT_TEST_AI':
       OpenTranslateProviders.testAI(message.config)
         .then(reply, (error) => reply({ error: error.message }));
@@ -233,7 +258,11 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   }
 });
 
-chrome.tabs.onRemoved.addListener(forget);
+chrome.tabs.onRemoved.addListener(tabId => {
+  for (const job of requests.get(tabId) || []) job.controller.abort();
+  requests.delete(tabId);
+  forget(tabId);
+});
 chrome.tabs.onUpdated.addListener((tabId, info) => {
   if (info.status === 'loading') forget(tabId);
 });

@@ -93,10 +93,11 @@ Verso = KEEP
 
 ## Implementation
 
-- **System prompts.** [Separate prompts](../extension/background/providers.js) guide page and caption translation. The page prompt uses the title, domain and description to resolve ambiguity and asks the model to preserve links, code and numbers. The caption prompt uses adjacent lines to produce concise dialogue. Verso checks the output count to maintain timing alignment.
-- **Scheduling.** Visible text appears as each batch finishes. Longer passages share larger batches. If a request fails, Verso keeps completed paragraphs and retries only missing fragments. All three presets use `reasoning_effort` to request no extra reasoning. When all slots are busy, captions take the next available slot.
+- **System prompts.** [Separate prompts](../extension/background/providers.js) guide page and caption translation. The page prompt uses the title, domain and description to resolve ambiguity. The caption prompt uses adjacent lines to produce concise dialogue. All three presets use `reasoning_effort` to request no extra reasoning.
+- **Translation checks.** Verso checks item counts, inline markup, URLs, placeholders and line breaks locally. It also checks common number, percentage, currency and date formats. Failed items stay out of the cache, and retries preserve completed translations.
+- **Scheduling.** Visible text appears as each batch finishes. During rapid scrolling, Verso prioritizes the area where scrolling stops. Switching languages or closing a tab cancels requests that no other page needs. YouTube captions prioritize the current playback position and adjust prefetch timing to playback speed and response times.
 - **Deduplication and caching.** Repeated fragments with the same configuration and context share pending requests and cached translations. In an [offline regression test](../tests/providers.test.js), eight concurrent inputs contained 32 fragments. Only 10 distinct fragments reached the simulated AI provider.
-- **On-demand loading.** Verso uses Manifest V3 and plain JavaScript. Regular pages load the [content script](../extension/content/content.js) on demand. YouTube loads player controls in advance. Only the background worker and settings page load the glossary of recommended terms. The v2.4.7 ZIP is approximately 369 KiB.
+- **On-demand loading.** Verso uses Manifest V3 and plain JavaScript. Regular pages load the [content script](../extension/content/content.js) on demand. YouTube loads player controls in advance. Only the background worker and settings page load the glossary of recommended terms. The v2.4.8 ZIP is approximately 380 KiB.
 
 ## Data and privacy
 

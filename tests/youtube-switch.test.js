@@ -317,7 +317,9 @@ test('普通视频站翻译网页不启动字幕，仅在本页主动开启后�
   send('OT_SET_MODE', { mode: 'translated' });
   send('OT_SUBTITLES', { enabled: false });
   send('OT_TRANSLATE', { subtitleEngine: 'ai' });
-  assert.deepEqual(requests.map(request => request.engine), ['google', 'google']);
+  assert.deepEqual(requests.map(request => request.type), ['OT_TRANSLATE_TEXTS', 'OT_CANCEL', 'OT_TRANSLATE_TEXTS', 'OT_CANCEL']);
+  assert.ok(requests.every(request => request.kind === 'subtitle'));
+  assert.deepEqual(requests.filter(request => request.type === 'OT_TRANSLATE_TEXTS').map(request => request.engine), ['google', 'google']);
   send('OT_SUBTITLES', { enabled: true, subtitleEngine: 'ai' });
   assert.equal(requests.at(-1).engine, 'ai');
 });

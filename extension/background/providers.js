@@ -1,6 +1,6 @@
 (() => {
   const GOOGLE_URL = 'https://translate.googleapis.com/translate_a/t';
-  const CACHE_PREFIX = 'c:';
+  const CACHE_PREFIX = 'c2:';
 
   // 同一配置共享请求和降级状态。换密钥后旧请求即使晚到，也只能暂停旧配置。
   const newSession = () => ({ settings: null, pending: new Map(), pauses: new Map() });
@@ -17,10 +17,24 @@
   function limiter(size) {
     let active = 0;
     const waiting = [], captions = [];
-    return async (task, realtime = false) => {
+    return async (task, realtime = false, signal) => {
+      signal?.throwIfAborted();
       if (active < size) active += 1;
-      else await new Promise(resolve => (realtime ? captions : waiting).push(resolve));
+      else await new Promise((resolve, reject) => {
+        const queue = realtime ? captions : waiting;
+        const resume = () => {
+          signal?.removeEventListener('abort', cancel);
+          resolve();
+        };
+        const cancel = () => {
+          queue.splice(queue.indexOf(resume), 1);
+          reject(signal.reason);
+        };
+        queue.push(resume);
+        signal?.addEventListener('abort', cancel, { once: true });
+      });
       try {
+        signal?.throwIfAborted();
         return await task();
       } finally {
         // 不抢占正在处理的请求。释放的名额优先给有播放时限的字幕。
@@ -33,7 +47,15 @@
   const googleGate = limiter(4);
   const aiGate = limiter(16);
 
-  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const sleep = (ms, signal) => new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
+    const cancel = () => { clearTimeout(timer); reject(signal.reason); };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', cancel);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', cancel, { once: true });
+  });
 
   function hash(text) {
     let h1 = 0xdeadbeef ^ text.length;
@@ -48,21 +70,24 @@
     return (h2 >>> 0).toString(36) + (h1 >>> 0).toString(36);
   }
 
-  async function fetchJSON(url, init, label, kind, allowed) {
+  async function fetchJSON(url, init, label, kind, signal, allowed) {
     const retry = kind === 'page';
     let delay = 800;
     for (let attempt = 0; ; attempt += 1) {
       // 用户在排队或等待重试时可能已关闭补译。
+      signal?.throwIfAborted();
       if (allowed && !allowed()) throw new Error('已关闭 Google 补译');
       let response;
       try {
-        response = await fetch(url, { ...init, signal: AbortSignal.timeout(kind === 'subtitle' ? 6000 : 20000) });
+        const timeout = AbortSignal.timeout(kind === 'subtitle' ? 6000 : 20000);
+        response = await fetch(url, { ...init, signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
       } catch (error) {
+        signal?.throwIfAborted();
         if (!retry || attempt >= 2) {
           if (error?.name === 'TimeoutError') throw new Error(`${label}响应超时`);
           throw new Error(`${label}连接失败，请检查网络或代理`);
         }
-        await sleep(delay);
+        await sleep(delay, signal);
         delay *= 2;
         continue;
       }
@@ -80,7 +105,7 @@
         throw new Error(`${label}暂时不可用（${response.status}）`);
       }
       const retryAfter = Number(response.headers.get('retry-after'));
-      await sleep(retryAfter > 0 ? Math.min(retryAfter * 1000, 10000) : delay);
+      await sleep(retryAfter > 0 ? Math.min(retryAfter * 1000, 10000) : delay, signal);
       delay *= 2;
     }
   }
@@ -141,25 +166,105 @@
     return !open && seen.size === count;
   }
 
+  // 标签编号、网址和变量里的数字不参与数量比较。允许换序，保留重复项。
+  const literal = /https?:\/\/[^\s<>"'，。！？、；：）】]+|\$?\{\{?[ \t]*[\w.-]+[ \t]*\}\}?|\$[a-zA-Z_]\w*(?:\.\w+)*|%(?:\d+\$)?[sdif]|\n/g;
+  function protectedParts(text) {
+    const parts = [];
+    const plain = text.replace(/<br\s*\/?>|\r\n?/gi, '\n').replace(/<\/?a\b[^>]*>/gi, ' ')
+      .replace(/&amp;/g, '&').replace(literal, token => {
+        parts.push(token.startsWith('http') ? token.replace(/[.,;!?)]+$/, '') : token.replace(/[ \t]/g, ''));
+        return ' ';
+      });
+    return { parts: parts.sort(), plain };
+  }
+
+  const months = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+  function englishDate(original, day, month, year) {
+    const name = month.toLowerCase().replace(/^sept$/, 'sep');
+    const index = months.findIndex(item => item === name || item.slice(0, 3) === name);
+    if (index < 0) return original;
+    return (year ? year + '-' : '') + (index + 1) + '-' + day;
+  }
+
+  function chineseNumber(token) {
+    const digit = s => '零一二三四五六七八九'.indexOf(s);
+    const [a, b] = token.replace(/[两兩]/g, '二').split('十');
+    const value = b === undefined ? digit(a) : (a ? digit(a) : 1) * 10 + digit(b);
+    return value > 0 ? String(value) : token;
+  }
+
+  function quantities(text, chinese) {
+    const dates = [];
+    let plain = text.normalize('NFKC')
+      .replace(/\b(\d{1,2})\s+([a-z]{3,9})\.?(?:,?\s+(\d{4}))?\b/gi, englishDate)
+      .replace(/\b([a-z]{3,9})\.?\s+(\d{1,2})(?:,?\s+(\d{4}))?\b/gi, (s, m, d, y) => englishDate(s, d, m, y))
+      .replace(/(\d{4})\s*[-/年]\s*(\d{1,2})\s*[-/月]\s*(\d{1,2})日?/g, (_, y, m, d) => {
+        dates.push(y + '-' + Number(m) + '-' + Number(d));
+        return [y, m, d].join(' ');
+      })
+      .replace(/(\d)\s*percent\b/gi, '$1%')
+      .replace(/(\d)\.(?=\d{3}(?:\.\d{3})*,\d)/g, '$1')
+      .replace(/(\d)[, ](?=\d{3}(?!\d))/g, '$1')
+      .replace(/(\d),(?=\d)/g, '$1.');
+    if (chinese) {
+      // 只在量词和百分比等上下文解析中文数字。
+      plain = plain.replace(/百分之\s*([一二两兩三四五六七八九十]{1,3}|\d+(?:\.\d+)?)/g,
+        (_, n) => chineseNumber(n) + '%')
+        .replace(/[一二两兩三四五六七八九十]{1,3}(?=[个個件条條岁歲天年月日次分秒%]|小[时時]|$|[，。！？\s])/g, chineseNumber)
+        .replace(/美元|美金|US\$|USD|\bdollars?\b/gi, '$').replace(/欧元|歐元|EUR|\beuros?\b/gi, '€').replace(/英镑|英鎊|GBP/gi, '£')
+        .replace(/人民币|人民幣|日元|日圆|日圓|CNY|JPY|元/gi, '¥')
+        .replace(/(\d+(?:\.\d+)?)\s*(万|萬|亿|億|million\b|billion\b|thousand\b)/gi, (_, raw, unit) => {
+          const power = { 万: 4, 萬: 4, 亿: 8, 億: 8, million: 6, billion: 9, thousand: 3 }[unit.toLowerCase()];
+          return String(Number(raw + 'e' + power));
+        });
+    }
+    const items = new Map();
+    for (const [, sign, prefix, raw, suffix] of plain.matchAll(/(?<![a-zA-Z0-9_])([-−])?(?:([$€£¥])\s*)?(\d+(?:\.\d+)?)(?:\s*([%$€£¥]))?/g)) {
+      const unit = prefix || suffix;
+      const number = raw.replace(/^0+(?=\d)/, '').replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+      const key = (sign ? '-' : '') + number + (chinese || unit === '%' ? unit || '' : '');
+      items.set(key, (items.get(key) || 0) + 1);
+    }
+    return { items, dates };
+  }
+
+  function preserved(source, value, target) {
+    if (!validText(value) || !intact(source, value)) return false;
+    if (!/[\d０-９{$%\r\n]|<br\b|https?:\/\//i.test(source)) return true;
+    const before = protectedParts(source);
+    const after = protectedParts(value);
+    if (before.parts.length !== after.parts.length || before.parts.some((part, i) => part !== after.parts[i])) return false;
+    if (!/[\d０-９]/.test(before.plain)) return true;
+    const chinese = target.startsWith('zh');
+    const actual = quantities(after.plain, chinese);
+    const expected = quantities(before.plain, chinese);
+    if (actual.dates.length && expected.dates.some(d => !actual.dates.includes(d))) return false;
+    for (const [key, count] of expected.items) {
+      if ((actual.items.get(key) || 0) < count) return false;
+    }
+    return true;
+  }
+
   // Google：一次请求翻译整批，format=html 保留 <a i=N> 行内标记
-  async function googleBatch(texts, target, kind, allowed) {
+  async function googleBatch(texts, target, kind, signal, allowed) {
     const body = new URLSearchParams();
     for (const text of texts) body.append('q', text);
     const data = await fetchJSON(`${GOOGLE_URL}?client=gtx&sl=auto&tl=${encodeURIComponent(target)}&format=html`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
       body
-    }, 'Google 翻译', kind, allowed);
+    }, 'Google 翻译', kind, signal, allowed);
     let list = Array.isArray(data) ? data : [data];
     if (texts.length === 1 && typeof list[0] === 'string') list = [list[0]];
     if (list.length !== texts.length) throw new Error('Google 翻译返回的条数不一致');
     const values = list.map(item => Array.isArray(item) ? item[0] : item);
     if (!values.some(validText)) throw new Error('Google 翻译返回了空白或非文本结果');
-    return values.map((value, i) => validText(value) && intact(texts[i], value) ? value : '');
+    return values.map((value, i) => preserved(texts[i], value, target) &&
+      (!target.startsWith('zh') || !echoed(texts[i], value, {}, kind)) ? value : '');
   }
 
-  function google(texts, target, kind, allowed) {
-    return runBatches(texts, 8000, 128, batch => googleGate(() => googleBatch(batch, target, kind, allowed), kind === 'subtitle'));
+  function google(texts, target, kind, signal, allowed) {
+    return runBatches(texts, 8000, 128, batch => googleGate(() => googleBatch(batch, target, kind, signal, allowed), kind === 'subtitle', signal));
   }
 
   // AI（OpenAI 兼容接口，如 aihubmix）：JSON 数组进出；条数不一致时对半拆分重试
@@ -311,7 +416,7 @@
       redirect: 'error',
       headers: { Authorization: `Bearer ${config.aiKey}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ model: config.aiModel, temperature: 0.2, messages, ...OpenTranslate.modelOptions(config.aiModel) })
-    }, 'AI 翻译', kind);
+    }, 'AI 翻译', kind, config.signal);
     // 服务端错误详情可能回显凭据，不能把原始消息带到网页状态栏。
     if (data?.error) throw new Error('AI 服务返回错误，请在设置中检查连接和模型');
     return data?.choices?.[0]?.message?.content || '';
@@ -329,7 +434,7 @@
 
   async function aiBatch(texts, target, config, about, kind, maySplit = true) {
     // 按实际请求限流，拆包重试前先释放当前名额。
-    const values = await aiGate(() => requestBatch(texts, target, config, about, kind), kind === 'subtitle');
+    const values = await aiGate(() => requestBatch(texts, target, config, about, kind), kind === 'subtitle', config.signal);
     if (values.length === texts.length) return values.map(value => validText(value) ? value : '');
     // 字幕直接回退。网页只对条数不匹配的批次二分一次，绝不把原始响应作为译文。
     if (kind === 'subtitle' || !maySplit || texts.length === 1) throw new Error('AI 翻译返回的条数不一致');
@@ -366,7 +471,7 @@
   }
 
   async function testAI(config) {
-    const service = aiConfig({ ...config, glossary: '', useRecommendedGlossary: false });
+    const service = aiConfig({ ...config, glossary: '', useRecommendedGlossary: false, signal: undefined });
     return aiGate(async () => {
       const started = Date.now();
       const result = await requestBatch([testPhrase], 'zh-CN', service, '', 'test');
@@ -380,12 +485,14 @@
   const googlePending = { page: new Map(), subtitle: new Map() };
 
   // 命中项立即可用，只有未命中的片段需要等待翻译。
-  async function lookup(items, run) {
+  async function lookup(items, run, signal) {
     const keys = [...items.keys()];
     const values = await chrome.storage.session.get(keys).catch(() => ({}));
+    signal.throwIfAborted();
     const misses = keys.filter(key => !validText(values[key]));
     if (!misses.length) return values;
     const batch = run(misses.map(key => items.get(key))).then(async results => {
+      signal.throwIfAborted();
       const store = {};
       misses.forEach((key, i) => { if (validText(results[i])) store[key] = results[i]; });
       // 缓存写入失败不影响译文，也不清除其他会话数据。
@@ -397,24 +504,56 @@
   }
 
   // 读取缓存前就登记在途片段，让并发消息共享查询和翻译，按原顺序返回。
-  async function cached(texts, signature, pending, run, previous, recover) {
+  async function cached(texts, signature, pending, run, previous, recover, signal) {
+    signal?.throwIfAborted();
     const items = new Map();
     const keys = texts.map((text, i) => {
       const prior = previous?.[i];
       const key = CACHE_PREFIX + hash(signature + (prior ? prior.length + ':' + prior : '0:') + text);
-      if (!pending.has(key)) items.set(key, i);
+      const entry = pending.get(key);
+      if (!entry || entry.job.controller.signal.aborted) items.set(key, i);
       return key;
     });
     if (items.size) {
-      const lookupResult = lookup(items, indexes => run(indexes.map(i => texts[i]), previous && indexes.map(i => previous[i])));
+      const job = { controller: new AbortController(), users: 0 };
+      const shared = job.controller.signal;
+      const lookupResult = lookup(items, indexes => run(indexes.map(i => texts[i]), previous && indexes.map(i => previous[i]), shared), shared);
       for (const key of items.keys()) {
-        pending.set(key, lookupResult.then(values => values[key]).finally(() => pending.delete(key)));
+        const result = lookupResult.then(values => values[key]).finally(() => {
+          if (pending.get(key)?.job === job) pending.delete(key);
+        });
+        pending.set(key, { job, result });
       }
     }
-    const promises = keys.map(key => pending.get(key));
-    if (!recover || keys.length < 2) return Promise.all(promises);
+    // 一个请求可包含多个片段。只有最后一个使用者离开，才撤销整个共享批次。
+    const entries = keys.map(key => pending.get(key));
+    const jobs = new Set(entries.map(entry => entry.job));
+    for (const job of jobs) job.users++;
+    const response = collect(entries.map(entry => entry.result), texts, recover, signal);
+    let cancel;
+    try {
+      if (!signal) return await response;
+      // 另一个标签页仍需译文时，已取消的调用也能立刻释放，不必等网络返回。
+      const aborted = new Promise((_, reject) => {
+        cancel = () => {
+          for (const job of jobs) if (--job.users === 0) job.controller.abort();
+          jobs.clear();
+          reject(signal.reason);
+        };
+        signal.addEventListener('abort', cancel, { once: true });
+      });
+      return await Promise.race([response, aborted]);
+    } finally {
+      signal?.removeEventListener('abort', cancel);
+      for (const job of jobs) job.users--;
+    }
+  }
+
+  async function collect(promises, texts, recover, signal) {
+    if (!recover || promises.length < 2) return Promise.all(promises);
     // 某个在途请求失败，不应抹掉其余缓存命中项或让它们再次离开浏览器。
     const results = await Promise.allSettled(promises);
+    signal?.throwIfAborted();
     const failed = [];
     const values = results.map((result, i) => {
       if (result.status === 'fulfilled') return result.value;
@@ -423,7 +562,7 @@
     });
     if (!failed.length) return values;
     if (!values.some(validText)) throw results[failed[0]].reason;
-    const fixes = await recover(failed.map(i => texts[i]));
+    const fixes = await recover(failed.map(i => texts[i]), signal);
     failed.forEach((i, j) => { values[i] = fixes[j] || ''; });
     return values;
   }
@@ -438,35 +577,31 @@
     return !/(?!\p{Script=Han})\p{L}/u.test(rest);
   }
 
-  function missingPage(source, value, target, config) {
-    if (!value || !intact(source, value)) return true;
-    if (!target.startsWith('zh') || /\p{Script=Han}/u.test(value)) return false;
+  // 仅把高把握的原样复制算作漏译。保留品牌、代码、短标签、显式保留词。
+  function echoed(source, value, config, kind) {
+    if (!/\p{Script=Han}/u.test(source) && /\p{Script=Han}/u.test(value)) return false;
     const plain = text => text.replace(/<a\b[^>]*notranslate[^>]*>.*?<\/a>/gis, ' ')
       .replace(/<[^>]*>|https?:\/\/\S+|&(?:\w+|#\d+);/gi, ' ').trim();
     const text = plain(source);
-    const words = text.match(/[a-z]+/gi);
-    // 保守处理短标签、产品名、代码和显式保留词，避免误判后转发给补译服务。
-    if (!words || words.length < 4 ||
-        /[_{}=]|::|=>/.test(text) || !words.some((word, i) => i && /^[a-z]{2}/.test(word))) return false;
+    if (!text || /[_{}=]|::|=>/.test(text)) return false;
     const normalize = s => s.toLowerCase().replace(/[\s\p{P}]+/gu, ' ').trim();
-    const normalized = normalize(text);
-    return normalized === normalize(plain(value)) && !matchTerms([text], config)
-      .some(([term, result]) => (!result || normalize(result) === normalized) && normalize(term) === normalized);
-  }
-
-  // AI 有时返回正确条数，却把某句留空或原样复制。保留其余译文，只补译漏掉的句子。
-  function missingSubtitle(source, value, target, config) {
-    if (!value?.trim()) return true;
-    if (!target.startsWith('zh') || /\p{Script=Han}/u.test(value)) return false;
-    const words = (s) => (s.match(/[a-z]+/gi) || []).join(' ').toLowerCase();
-    const phrase = words(source);
-    if (phrase.split(' ').length < 3 || phrase !== words(value)) return false;
-    return !matchTerms([source], config).some(([name, result]) => !result && words(name) === phrase);
+    if (normalize(text) !== normalize(plain(value))) return false;
+    let rest = text;
+    for (const [term, result] of matchTerms([text], config)) {
+      if (!result || normalize(result) === normalize(term)) rest = rest.replace(new RegExp(escapeTerm(term), 'gi'), ' ');
+    }
+    const foreign = rest.match(/[\p{Script=Hangul}\p{Script=Hiragana}\p{Script=Katakana}]/gu);
+    if (foreign?.length >= 4 && /[\p{Script=Hiragana}\s。？！.!?]/u.test(rest)) return true;
+    const words = rest.match(/[a-z]+/gi) || [];
+    const mixed = /\p{Script=Han}/u.test(text);
+    if (!mixed && kind === 'subtitle') return words.length >= 3;
+    return words.length >= (mixed ? 2 : 4) && words.some((word, i) => i && /^[a-z]{2}/.test(word));
   }
 
   // 只有用户明确允许补译，才把 AI 失败或漏译的文本发送给 Google。
   // options.engine：指定服务（视频字幕可单独选）；options.kind = 'subtitle'：用字幕提示词
   async function translate(texts, target, context = '', options = {}) {
+    const { signal } = options;
     const current = session;
     const revision = fallbackRevision;
     const config = await (current.settings ??= OpenTranslate.settings().catch(error => {
@@ -490,10 +625,10 @@
     return request(texts);
 
     async function request(texts) {
-      const viaGoogle = (items = texts) => cached(items, `g|${target}|`, googlePending[kind],
-        pending => google(pending, target, kind, engine === 'ai' ? allowFallback : undefined),
-        null, kind === 'page' ? () => [] : null);
-      const recover = items => allowFallback() ? viaGoogle(items).catch(() => []) : [];
+      const viaGoogle = (items = texts, owner = signal) => cached(items, `g|${target}|`, googlePending[kind],
+        (pending, _, shared) => google(pending, target, kind, shared, engine === 'ai' ? allowFallback : undefined),
+        null, kind === 'page' ? () => [] : null, owner);
+      const recover = (items, owner) => allowFallback() ? viaGoogle(items, owner).catch(() => []) : [];
       if (engine !== 'ai') return { translations: await viaGoogle() };
       const aiPause = current.pauses.get(kind);
       if (aiPause && allowFallback() && Date.now() < aiPause.until) return { translations: await viaGoogle(), notice: aiPause.reason };
@@ -509,20 +644,22 @@
           return text.length <= 120 && /\s|[?!.。！？]/.test(texts[i - 1]) ? texts[i - 1].slice(-120) : '';
         }) : null;
         const signature = `a|${kind}|${hash(JSON.stringify([service.aiBase, service.aiModel, target, service.glossary || '', service.useRecommendedGlossary, about, allowFallback()]))}|`;
-        translations = await cached(texts, signature, current.pending, async (pending, preceding) => {
-          const values = await ai(pending, target, service, about, kind, preceding);
+        translations = await cached(texts, signature, current.pending, async (pending, preceding, shared) => {
+          const values = await ai(pending, target, { ...service, signal: shared }, about, kind, preceding);
+          shared.throwIfAborted();
           const missing = [];
-          const incomplete = kind === 'subtitle' ? missingSubtitle : missingPage;
           values.forEach((value, i) => {
-            if (incomplete(pending[i], value, target, service)) missing.push(i);
+            const source = pending[i];
+            if (!preserved(source, value, target) || (target.startsWith('zh') && echoed(source, value, service, kind))) missing.push(i);
           });
           if (!missing.length) return values;
           // 补译服务失败时不能连带扔掉已正确翻译的句子。空项不进缓存，播放器仍可显示原文。
-          const fixes = await recover(missing.map(i => pending[i]));
+          const fixes = await recover(missing.map(i => pending[i]), shared);
           missing.forEach((i, j) => { values[i] = fixes[j] || ''; });
           return values;
-        }, previous, kind === 'page' ? recover : null);
+        }, previous, kind === 'page' ? recover : null, signal);
       } catch (error) {
+        signal?.throwIfAborted();
         if (!allowFallback()) throw error;
         const permanent = /401|403|Key|密钥/.test(error.message);
         const reason = `${error.message}，已临时改用 Google 翻译`;

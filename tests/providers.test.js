@@ -9,7 +9,7 @@ function setup(reply, { failGoogle = false, googleFallback = false } = {}) {
   const config = { aiBase: 'https://example.invalid', aiKey: 'test', aiModel: 'test', glossary: 'The New York Times = 保留', googleFallback };
   let changed;
   const context = {
-    URL, URLSearchParams, AbortSignal, setTimeout,
+    URL, URLSearchParams, AbortSignal, AbortController, setTimeout, clearTimeout,
     chrome: { storage: {
       local: { async get() { return { ...config }; } },
       onChanged: { addListener(fn) { changed = fn; } },
@@ -143,7 +143,7 @@ test('自定义译法、保留和短词优先，跨批次复用匹配规则时�
   const prompts = [];
   const { run, update } = setup((texts, prompt) => {
     prompts.push(prompt);
-    return ['我的译文'];
+    return ['我的译文 ' + texts[0].slice(-1)];
   });
   update({ glossary: 'release notes = 版本说明\nGitHub = 代码平台\nFrame Rate = 保留\nAI Agent =\nC++ = KEEP' });
   for (const n of [1, 2]) {
@@ -402,7 +402,7 @@ test('旧密钥请求的迟到失败不能覆盖新设置的在途任务或暂�
 test('字幕的 Google 回退按实时超时，重叠请求共享同一次补译', async () => {
   const { run, context, ai, google } = setup(() => [], { googleFallback: true });
   const limits = [];
-  context.AbortSignal = { timeout(ms) { limits.push(ms); } };
+  context.AbortSignal = { any: AbortSignal.any, timeout(ms) { limits.push(ms); return AbortSignal.timeout(ms); } };
   await Promise.all([run(['A']), run(['A'])]);
   assert.equal(ai.length, 1);
   assert.deepEqual(google, [['A']]);
@@ -518,7 +518,7 @@ test('测速不计入队列等待时间，网络超时与网页一致', async ()
     let calls = 0, now = 0;
     const limits = [];
     context.Date = { now: () => now };
-    context.AbortSignal = { timeout(ms) { limits.push(ms); } };
+    context.AbortSignal = { any: AbortSignal.any, timeout(ms) { limits.push(ms); return AbortSignal.timeout(ms); } };
     context.fetch = async (...args) => {
       if (++calls <= size) await waiting;
       else now += 85;
@@ -646,4 +646,171 @@ test('Google 独立分批也保留成功部分，再次翻译时只请求失败�
   assert.deepEqual(await p.run(texts, 'page', {}, 'google'), texts.map(t => '补译' + t));
   assert.deepEqual(p.google.at(-1), ['Line 128']);
   assert.equal(p.ai.length, 0);
+});
+
+test('只拦截损坏的译文，拒绝缓存或静默发送给其他服务', async () => {
+  const pairs = new Map([
+    ['The discount is 15% until Friday.', '优惠幅度为 50%，截至周五。'],
+    ['Save 25% today', '今天节省 25'],
+    ['The price is $42.50.', '售价 42.50 欧元。'],
+    ['Expires 2026-09-14', '有效期至 2026 年 9 月 15 日'],
+    ['You have {count} unsaved changes.', '你有未保存的更改。'],
+    ['Hello {{name}}, %1$s and $user!', '你好，{{name}}、%1$s 和 $other！'],
+    ['Visit https://example.org/help for details.', '详情见 https://example.org。'],
+    ['Upload complete<br>Open folder', '上传完成打开文件夹'],
+    ['First line\nNext line', '第一行下一行'],
+    ['この機能はまだ利用できません。', 'この機能はまだ利用できません。'],
+    ['아직 사용할 수 없습니다.', '아직 사용할 수 없습니다.'],
+    ['请在 GitHub 上选择 New issue。', '请在 GitHub 上选择 New issue。']
+  ]);
+  for (const googleFallback of [false, true]) {
+    const p = setup(items => items.map(t => pairs.get(t) || '已保存'), { googleFallback });
+    const inputs = [...pairs.keys()];
+    const expected = ['已保存', ...inputs.map(t => googleFallback ? '补译' + t : '')];
+    for (let i = 0; i < 2; i++) assert.deepEqual(await p.run(['Saved', ...inputs], 'page'), expected);
+    assert.deepEqual(p.ai.slice(1), googleFallback ? [] : [inputs]);
+    assert.deepEqual(p.google, googleFallback ? [inputs] : []);
+    assert.ok(Object.values(p.session).every(t => t === '已保存' || t.startsWith('补译')));
+  }
+});
+
+test('保留本地化数字、日期、换序变量、代码与指定保留的专名', async () => {
+  const pairs = new Map([
+    ['On 14 September 2026, save 15%.', '2026 年 9 月 14 日优惠百分之十五。'],
+    ['Expires 2026-09-14', '有效期至 ２０２６ 年 ９ 月 １４ 日'],
+    ['Pay $1,250.00 for 2 items', '两件共 1250 美元'],
+    ['Total €3.50', '共计 3,50 欧元'],
+    ['Hi, {{name}}!<br>Order {id}', '订单 {id}<br />你好，{{name}}！'],
+    ['Visit https://example.org/help.', '访问 https://example.org/help。'],
+    ['请使用 GitHub 和 VS Code。', '请使用 GitHub 和 VS Code。'],
+    ['支持 Visual Studio Code。', '支持 Visual Studio Code。'],
+    ['<a i=0 class="notranslate">npm run build -- --watch</a>', '<a i=0 class="notranslate">npm run build -- --watch</a>'],
+    ['さようなら', 'さようなら']
+  ]);
+  const p = setup(items => items.map(t => pairs.get(t)));
+  p.update({ glossary: 'さようなら = KEEP\nVisual Studio Code = KEEP' });
+  assert.deepEqual(await p.run([...pairs.keys()], 'page'), [...pairs.values()]);
+});
+
+test('AI 字幕及直接选择的 Google 均不缓存缺失数字或损坏的占位符', async () => {
+  const p = setup(() => ['等一下', '小费为 5%', '아직 사용할 수 없습니다.']);
+  assert.deepEqual(await p.run(['Wait.', 'Tip is 15%', '아직 사용할 수 없습니다.']), ['等一下', '', '']);
+  p.context.fetch = async () => ({ok:true, json:async () => [['已保存'], ['你好']]});
+  assert.deepEqual(await p.run(['Saved', 'Hello {user}'], 'page', {}, 'google'), ['已保存', '']);
+  assert.equal(Object.keys(p.session).length, 2);
+});
+
+test('释放单个标签页不影响其他页面共享的请求，最后一个离开才终止且不补译', async () => {
+  for (const engine of ['ai', 'google']) {
+    const p = setup(items => items.map(t => '译' + t), {googleFallback:true});
+    const fetch = p.context.fetch, requests = [];
+    p.context.fetch = (url, init) => new Promise((resolve, reject) => {
+      requests.push({signal:init.signal, finish:() => resolve(fetch(url, init))});
+      init.signal.addEventListener('abort', () => reject(init.signal.reason), {once:true});
+    });
+    const [a, b, c] = [new AbortController(), new AbortController(), new AbortController()];
+    const start = (text, {signal}) => p.context.OpenTranslateProviders.translate([text], 'zh-CN', {}, {engine,signal});
+    const left = assert.rejects(start('shared', a), {name:'AbortError'});
+    const right = start('shared', b);
+    const orphan = assert.rejects(start('obsolete', c), {name:'AbortError'});
+    await settle();
+    assert.equal(requests.length, 2);
+    a.abort();
+    c.abort();
+    assert.equal(requests[0].signal.aborted, false);
+    assert.equal(requests[1].signal.aborted, true);
+    await left;
+    const again = start('obsolete', b);
+    await settle();
+    assert.equal(requests.length, 3);
+    requests[0].finish();
+    requests[2].finish();
+    await orphan;
+    assert.ok((await right).translations[0].endsWith('shared'));
+    assert.ok((await again).translations[0].endsWith('obsolete'));
+    assert.equal(engine === 'ai' ? p.google.length : p.ai.length, 0);
+  }
+});
+
+test('拥塞时撤销排队中的翻译，不占用后续名额或触发补译', async () => {
+  for (const [engine, limit] of [['ai', 16], ['google', 4]]) {
+    const p = setup(items => items, {googleFallback:true});
+    const fetch = p.context.fetch, release = [];
+    p.context.fetch = (...args) => new Promise(resolve => release.push(() => resolve(fetch(...args))));
+    const work = Array.from({length:limit}, (_, i) => p.run(['p'+i], 'page', {}, engine));
+    const controller = new AbortController();
+    const pending = p.context.OpenTranslateProviders.translate(['skip'], 'zh-CN', {}, {engine,signal:controller.signal});
+    await settle();
+    assert.equal(release.length, limit);
+    controller.abort();
+    const cancelled = assert.rejects(pending, {name:'AbortError'});
+    for (const done of release) done();
+    await Promise.all([...work, cancelled]);
+    assert.equal(release.length, limit);
+    assert.ok(!p.google.flat().includes('skip'));
+  }
+});
+
+test('金额与日期在本地化后仍校验单位、顺序、符号和重复次数', async () => {
+  const correct = [
+    ['It ends on June 1, 2026.', '截止日期是 2026 年 6 月 1 日。'],
+    ['Save 15%', '优惠百分之十五左右'],
+    ['The population is 10,000.', '人口为 1 万。'],
+    ['Price $12,000', '售价 1.2 万美元'],
+    ['Total €1,234.56', '总计 1.234,56 欧元'],
+    ['Show 2 more', '再显示两条'],
+    ['Check $user.', '检查 $user。'],
+    ['Increase by 15 percent.', '增加了 15%。'],
+    ['Spend US$20', '花 20 美元'],
+    ['Wait 2 hours', '等待两小时'],
+    ['Available in 12 markets', '在 12 个市场销售'],
+    ['Use {{ name }} here', '在此使用 {{name}}'],
+    ['Send %s to %s', '向 %s 发送 %s']
+  ];
+  const bad = [
+    ['On 2026-07-09', '2026 年 9 月 7 日'],
+    ['Ship on March 5, 2026', '2026 年 4 月 5 日发货'],
+    ['Missing {{ name }}', '姓名缺失'],
+    ['Share: -15%', '占比 15%'],
+    ['Send {name} to {name}', '发送给 {name}'],
+    ['The deal is $12,000.', '金额为 12 万美元。'],
+    ['Cost ¥59', '售价 59 欧元'],
+    ['Use %1$s, not %2$s', '请使用 %2$s，别用 %2$s']
+  ];
+  const pairs = new Map([...correct,...bad]);
+  const p = setup(texts => texts.map(t => pairs.get(t)));
+  assert.deepEqual(await p.run([...pairs.keys()], 'page'), [...correct.map(([,t]) => t), ...bad.map(() => '')]);
+});
+
+test('Google 直接翻译或补译时，同样拦截原样返回的整句，不误删短品牌名', async () => {
+  for (const engine of ['ai', 'google']) {
+    const p = setup(items => items, {googleFallback:true});
+    p.context.fetch = async (url, init) => {
+      const texts = url.includes('googleapis') ? init.body.getAll('q') : JSON.parse(JSON.parse(init.body).messages[1].content);
+      return {ok:true, json:async () => url.includes('googleapis') ? texts.map(t => [t, 'en']) : {choices:[{message:{content:JSON.stringify(texts)}}]}};
+    };
+    const texts = ['OpenAI', 'Please select a branch.', 'この設定を変更します。', '기능을 사용할 수 없습니다.'];
+    assert.deepEqual(await p.run(texts, 'page', {}, engine), ['OpenAI', '', '', '']);
+    assert.ok(Object.values(p.session).every(t => t === 'OpenAI'));
+  }
+});
+
+test('等待限流重试时取消，立即停止定时器，不触发暂停或 Google 补译', async () => {
+  const p = setup(items => items.map(() => '完成'), {googleFallback:true});
+  const original = p.context.fetch;
+  let calls = 0, timer;
+  p.context.fetch = async () => { calls++; return {ok:false,status:429,headers:{get:() => '10'}}; };
+  p.context.setTimeout = () => timer = 1;
+  p.context.clearTimeout = handle => { if (timer === handle) timer = null; };
+  const controller = new AbortController();
+  const job = p.context.OpenTranslateProviders.translate(['old'], 'zh-CN', {}, {engine:'ai',signal:controller.signal});
+  await settle();
+  assert.equal(timer, 1);
+  controller.abort();
+  await assert.rejects(job, {name:'AbortError'});
+  assert.equal(timer, null);
+  assert.equal(calls, 1);
+  p.context.fetch = original;
+  assert.deepEqual(await p.run(['new'], 'page'), ['完成']);
+  assert.deepEqual(p.google, []);
 });

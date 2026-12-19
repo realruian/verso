@@ -53,7 +53,7 @@ function extension(browserLanguage = 'zh-CN') {
     }
   };
   const context = {
-    chrome, importScripts() {}, OpenTranslateProviders: providers,
+    chrome, AbortController, importScripts() {}, OpenTranslateProviders: providers,
     VersoToolbar: {
       busy(id, active, state) { toolbar.set(id, { active, ...state }); },
       forget(id) { toolbar.delete(id); }
@@ -264,4 +264,26 @@ test('翻译失败复用已经打开的设置，不导航到其他扩展或普�
   tabs.update = async (id, values) => { calls.push([id, values.active, values.url]); };
   assert.equal((await send({ type: 'OT_OPEN_SETTINGS' })).ok, true);
   assert.deepEqual(calls, [[24, true, 'chrome-extension://verso/options/options.html#services']]);
+});
+
+test('撤销请求只影响来源标签页、框架和对应任务，关闭标签页统一终止', async () => {
+  const {send, providers, removed} = extension();
+  const signals = [];
+  providers.translate = async (_, __, ___, {signal}) => {
+    signals.push(signal);
+    await new Promise(resolve => signal.addEventListener('abort', resolve, {once:true}));
+    return {translations:[]};
+  };
+  const page = {type:'OT_TRANSLATE_TEXTS', texts:['a']};
+  const subtitle = {...page, kind:'subtitle', requestId:1};
+  const jobs = [send(page), send(subtitle), send({...subtitle,requestId:2}), send(page,1), send(page,0,18)];
+  const cancelled = () => signals.map(s => s.aborted);
+  await send({type:'OT_CANCEL', kind:'page'});
+  assert.deepEqual(cancelled(), [true,false,false,false,false]);
+  await send({type:'OT_CANCEL', kind:'subtitle', requestId:2});
+  assert.deepEqual(cancelled(), [true,false,true,false,false]);
+  await removed.fire(17);
+  assert.deepEqual(cancelled(), [true,true,true,true,false]);
+  await removed.fire(18);
+  await Promise.all(jobs);
 });

@@ -23,7 +23,7 @@ function setup(path = '/watch?v=one') {
     track(query) { remember({ getEntries: () => [{ name: location.origin + '/api/timedtext?' + query }] }); },
     async advance(ms = 100) { now += ms; tick(); await flush(); },
     get visible() { return document.adoptedStyleSheets.length ? line.textContent : null; },
-    location, calls, downloads, notices
+    location, calls, downloads, notices, cancelled: []
   };
   const cc = {
     style: {}, get disabled() { return state.disabled; },
@@ -60,7 +60,11 @@ function setup(path = '/watch?v=one') {
     escapeHTML: (s) => s, decodeHTML: (s) => s,
     subtitleTarget: () => state.lang,
     fetch(url, init) { downloads.push(url); return state.fetch(url, init); },
-    send(msg) { calls.push(msg); return state.send(msg); }
+    send(msg) {
+      if (msg.type === 'OT_CANCEL') { state.cancelled.push(msg.requestId); return Promise.resolve(); }
+      calls.push(msg);
+      return state.send(msg);
+    }
   });
   state.api.start();
   return state;
@@ -560,4 +564,134 @@ test('整轨迟到后同一句短答再次出现，不沿用上一次读屏对�
   p.text = 'I am good.';
   await p.advance();
   assert.equal(p.visible, '我很好');
+});
+
+test('连续快进到第三个位置无需等待旧批次，旧请求晚到或失败不改变落点', async () => {
+  const p = setup();
+  p.events = dialogue(150);
+  const waiting = [];
+  p.send = ({texts}) => new Promise(resolve => waiting.push(() => resolve({ translations: texts.map(t => '译' + t) })));
+  p.track('v=one&lang=en');
+  await p.advance();
+  await p.advance();
+  p.video.paused = true;
+  for (const time of [60, 120, 180]) {
+    p.video.currentTime = time;
+    await p.advance();
+    assert.deepEqual([...p.calls.at(-1).texts], ['Line ' + time / 2 + '.']);
+  }
+  waiting.pop()();
+  await flush();
+  for (const done of waiting) done();
+  await p.advance();
+  assert.equal(p.visible, '译Line 90.');
+  assert.equal(p.calls.length, 5);
+  assert.equal(p.cancelled.length, 4);
+});
+
+test('批次中单句空白，暂停在该句时延迟单独补一次，不反复请求', async () => {
+  for (const success of [true, false]) {
+    const p = setup();
+    p.events = dialogue(20);
+    p.send = async ({texts}) => ({translations: texts.map(t => t !== 'Line 1.' || (success && p.calls.length > 1) ? '译' + t : '')});
+    p.track('v=one&lang=en');
+    await p.advance();
+    p.video.paused = true;
+    p.video.currentTime = 2;
+    await p.advance();
+    assert.equal(p.visible, null);
+    assert.equal(p.calls.length, 1);
+    await p.advance(1500);
+    assert.deepEqual([...p.calls[1].texts], ['Line 1.']);
+    assert.equal(p.visible, success ? '译Line 1.' : null);
+    for (let i = 0; i < 8; i++) await p.advance(5000);
+    assert.equal(p.calls.length, 2);
+  }
+});
+
+test('慢连接在剩余八秒时补齐下一批，快连接保持六秒阈值，两者都限制预取量', async () => {
+  for (const slow of [false, true]) {
+    const p = setup();
+    p.events = dialogue(90);
+    const waiting = [];
+    p.send = ({texts}) => new Promise(resolve => waiting.push(() => resolve({translations: texts.map(() => '译文')})));
+    p.track('v=one&lang=en');
+    await p.advance();
+    await p.advance();
+    await p.advance(slow ? 4200 : 200);
+    for (const done of waiting.splice(0)) done();
+    await flush();
+    assert.equal(p.calls.flatMap(c => c.texts).length, 16);
+    p.video.currentTime = 24;
+    await p.advance();
+    assert.equal(p.calls.length, slow ? 3 : 2);
+    p.video.currentTime = 26;
+    await p.advance();
+    assert.equal(p.calls.length, 3);
+    assert.ok(p.calls[2].texts.length <= 16);
+  }
+});
+
+test('人工和自动字幕优先在较长的日韩分句边界断开，不改变出现时间', async () => {
+  for (const kind of ['manual', 'asr']) {
+    const p = setup();
+    const first = '新しい翻訳モデルについて詳しく説明します、';
+    const second = 'それでは始めましょう。';
+    p.events = [cue(0, first, 1300), cue(1320, second, 1600)];
+    if (kind === 'asr') p.events = [{tStartMs:0,segs:[{utf8:first},{utf8:second,tOffsetMs:1320}]}];
+    p.send = async () => ({translations:['我们详细介绍新模型','开始吧']});
+    p.track('v=one&lang=en&kind=' + kind);
+    await p.advance();
+    assert.deepEqual([...p.calls[0].texts], [first, second]);
+    assert.equal(p.visible, '我们详细介绍新模型');
+    p.video.currentTime = 1.32;
+    await p.advance();
+    assert.equal(p.visible, '开始吧');
+  }
+});
+
+test('播放时消除短空隙闪烁，暂停及长停顿恢复原生时间边界', async () => {
+  const p = setup();
+  p.events = [cue(0, 'Here.', 900), cue(1000, 'Now.', 800), cue(3000, 'Later.', 500)];
+  p.send = async () => ({translations:['这里','现在','稍后']});
+  p.track('v=one&lang=en');
+  await p.advance();
+  p.video.currentTime = 0.95;
+  await p.advance();
+  assert.equal(p.visible, '这里');
+  p.video.paused = true;
+  await p.advance();
+  assert.equal(p.visible, null);
+  p.video.paused = false;
+  p.video.currentTime = 1.2;
+  await p.advance();
+  assert.equal(p.visible, '现在');
+  p.video.currentTime = 2;
+  await p.advance();
+  assert.equal(p.visible, null);
+});
+
+test('读屏快进取消过时请求，暂停时同一空白字幕最多重试一次', async () => {
+  const p = setup();
+  let seek;
+  p.video = {...p.video, paused:true, addEventListener(name, fn) { if (name === 'seeked') seek = fn; }};
+  p.send = () => new Promise(() => {});
+  p.text = 'First.';
+  await p.advance();
+  p.text = 'Second.';
+  await p.advance();
+  p.text = 'Third.';
+  p.send = async () => ({ translations:[''] });
+  seek();
+  await flush();
+  assert.equal(p.cancelled.length, 2);
+  assert.equal(p.calls.at(-1).texts[0], 'Third.');
+  for (let i = 0; i < 6; i++) await p.advance(3000);
+  assert.equal(p.calls.length, 4);
+  assert.equal(p.visible, null);
+  p.text = 'Next.';
+  p.send = async () => ({ translations:['下一句'] });
+  await p.advance();
+  await p.advance();
+  assert.equal(p.visible, '下一句');
 });

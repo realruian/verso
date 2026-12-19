@@ -85,7 +85,7 @@ function summarize(batches) {
 
 function provider(config, fetch) {
   const context = {
-    URL, URLSearchParams, AbortSignal, setTimeout, fetch,
+    URL, URLSearchParams, AbortSignal, AbortController, setTimeout, clearTimeout, fetch,
     chrome: { storage: {
       local: { get: async () => config },
       // Cold runs. Do not use browser settings or previously translated samples.

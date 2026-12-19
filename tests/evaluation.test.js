@@ -31,7 +31,8 @@ test('模拟两次模型评测，记录用量，报告不含密钥，样本不�
   const mock = text => async (url, init) => {
     calls.push([url, init.redirect]);
     const inputs = JSON.parse(JSON.parse(init.body).messages[1].content);
-    const message = { content: JSON.stringify(inputs.map(source => source.startsWith('<a i=') ? source.replace(/>[^<]+</g, '>' + text + '<') : text)) };
+    // 模拟服务仍需原样保留数字、变量、链接与换行。
+    const message = { content: JSON.stringify(inputs.map(source => source.startsWith('<a i=') ? source.replace('>', '>' + text) : text + source)) };
     return { ok: true, json: async () => ({ choices: [{ message }], usage: { total_tokens: 12 } }) };
   };
   const a = await evaluate(config, mock('译文'));
