@@ -528,49 +528,46 @@
 
   async function translateBatch(batch, session) {
     const results = new Map();
+    const missing = new Set();
     for (const item of batch) {
       for (const segment of item.segments) {
-        if (!memo.has(segment.html)) continue;
+        if (!memo.has(segment.html)) {
+          missing.add(segment.html);
+          continue;
+        }
         const value = memo.get(segment.html);
         memo.delete(segment.html); // 命中即移到末尾（LRU）
         memo.set(segment.html, value);
         results.set(segment.html, value);
       }
     }
-    const unique = [...new Set(batch.flatMap((item) => item.segments.map((segment) => segment.html)).filter((html) => !results.has(html)))];
     try {
-      if (unique.length) {
+      if (missing.size) {
+        const unique = [...missing];
         const response = await send({ type: 'OT_TRANSLATE_TEXTS', target, context, texts: unique });
+        if (session !== run) return;
         if (response?.error) throw new Error(response.error);
-        if (!Array.isArray(response?.translations) || response.translations.length !== unique.length ||
-            response.translations.some(text => typeof text !== 'string' || !text.trim())) {
+        if (!Array.isArray(response?.translations) || response.translations.length !== unique.length) {
           throw new Error('翻译服务未返回完整译文，请重试');
         }
-        if (session !== run) return;
         if (response.notice && !notice) {
           notice = response.notice;
         }
         unique.forEach((html, index) => {
-          results.set(html, response.translations[index]);
-          memo.set(html, response.translations[index]);
+          const value = response.translations[index];
+          if (typeof value !== 'string' || !value.trim()) {
+            lastError = '翻译服务未返回完整译文，请重试';
+            return;
+          }
+          results.set(html, value);
+          memo.set(html, value);
         });
         while (memo.size > 8000) memo.delete(memo.keys().next().value);
       }
     } catch (error) {
       if (session !== run) return;
       lastError = error.message;
-      for (const { unit, version } of batch) {
-        if (!units.has(unit)) continue;
-        if (version === unit.version) unit.state = FAILED;
-        else {
-          unit.state = 0;
-          if (active()) enqueue(unit);
-        }
-      }
-      report();
-      return;
     }
-    if (session !== run) return;
     flushPageMutations();
     const painted = [];
     for (const { unit, segments, version } of batch) {
@@ -580,12 +577,17 @@
         if (active()) enqueue(unit);
         continue;
       }
+      // 以完整段落为单位显示，缺一段不拖累同批的译文和缓存命中项。
+      if (segments.some(segment => !results.has(segment.html))) {
+        unit.state = FAILED;
+        continue;
+      }
       apply(unit, segments, results);
       unit.state = DONE;
       releaseWatch(unit.anchor);
       painted.push(unit);
     }
-    schedulePaint(painted);
+    if (painted.length) schedulePaint(painted);
     report();
   }
 
@@ -743,8 +745,13 @@
     box.setAttribute('data-opentranslate-ignore', '');
     box.setAttribute('translate', 'no');
     box.lang = target;
+    box.dir = target === 'ar' ? 'rtl' : 'ltr';
+    const heading = /^h[1-6]$/.test(unit.anchor.localName);
     box.style.display = 'block';
-    box.style.marginTop = '0.3em';
+    box.style.marginBlockStart = heading ? '0.2em' : '0.4em';
+    box.style.lineHeight = heading ? '1.35' : cjkTarget() ? '1.6' : '1.5';
+    if (heading) box.style.fontSize = '0.85em';
+    box.style.overflowWrap = 'anywhere';
     let link = null;
     let linkCopy = null;
     let lastChar = '';
@@ -871,7 +878,7 @@
 
   // 顶部状态栏只在主框架出现。收起不取消翻译，也不在每次滚动后重新弹出。
   const toast = (() => {
-    let host, box, face, badge, label, select, current, announce, timer;
+    let host, box, face, badge, label, select, current, announce, timer, busyTimer;
     let dismissed = false;
     const defaultColor = VersoAppearance.normalize({}).themeColor;
     let themeColor;
@@ -1066,7 +1073,21 @@
       if (kind === 'busy') dismissed = false;
       else if (page && dismissed) return;
       // 字幕或服务切换提示不抢走整页翻译的进度。
-      if (!page && mode === 'translating' && box?.classList.contains('busy')) return;
+      if (!page && mode === 'translating' && (busyTimer || box?.classList.contains('busy'))) return;
+      clearTimeout(busyTimer);
+      busyTimer = 0;
+      // 快速命中缓存时直接显示结果，避免进度条一闪而过。
+      if (kind === 'busy' && !box?.classList.contains('on')) {
+        busyTimer = setTimeout(() => {
+          busyTimer = 0;
+          if (mode === 'translating') present(text, kind, page);
+        }, 150);
+        return;
+      }
+      present(text, kind, page);
+    }
+
+    function present(text, kind, page) {
       build();
       const success = kind === 'success';
       const to = select.parentElement;
@@ -1104,6 +1125,8 @@
     }
 
     function hide() {
+      clearTimeout(busyTimer);
+      busyTimer = 0;
       clearTimeout(timer);
       if (box) {
         box.inert = true;
@@ -1131,6 +1154,8 @@
     const CJK = '"PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
     const TAG = /^[[(（【♪].*[\])）】♪]$/;           // [Music]、(Laughter) 这类声音标注，单独成句
     const END = /[.?!。？！…][”"')\]]*$/;             // 句末
+    const SPEAKER = /^(?:>>|[-–—]\s)/;
+    const endsSentence = text => END.test(text) && !/\b(?:Mr|Mrs|Ms|Dr|Prof)\.$/i.test(text);
     const trackUrls = new Map();   // 视频 ID -> 播放器请求过的字幕轨地址
     const own = new Set();         // 自己下载字幕产生的请求，不当作播放器换轨
     let offsets = {};              // 控制栏显示 / 隐藏时，原生字幕离播放器底部的距离
@@ -1205,7 +1230,10 @@
       const timeout = setTimeout(() => controller.abort(), 7000);
       try {
         const result = await download(url, controller.signal);
-        if (run === generation && videoId() === activeId) track = result;
+        if (run === generation && videoId() === activeId) {
+          track = result;
+          tick();
+        }
       } catch {
         // 空响应、超时和直播都可以继续用读屏字幕
       } finally {
@@ -1232,8 +1260,10 @@
     // 人工字幕合并成整句；自动生成的字幕按停顿和长度切成句
     function build(current) {
       current.cues = current.kind === 'asr' ? fromWords(current.events) : fromLines(current.events);
-      current.chunks = new Array(Math.ceil(current.cues.length / CHUNK)).fill(0);
-      current.pauseUntil = 0;
+      current.chunks = Array.from({ length: Math.ceil(current.cues.length / CHUNK) }, () => ({
+        pending: false, done: false, retryAt: 0
+      }));
+      current.prefetchAfter = 0;
       current.inflight = 0;
       return current;
     }
@@ -1252,8 +1282,8 @@
           item.end = next > item.start ? Math.min(next, item.start + 5000) : item.start + 2500;
         }
         const last = cues.at(-1);
-        if (last && (last.start === item.start || (!END.test(last.text) && !TAG.test(last.text) && !TAG.test(item.text)
-          && item.start - last.end < 1500 && last.text.length + item.text.length <= 90 && item.end - last.start <= 7000))) {
+        if (last && (last.start === item.start || (!endsSentence(last.text) && !TAG.test(last.text) && !TAG.test(item.text)
+          && !SPEAKER.test(item.text) && item.start - last.end < 1500 && last.text.length + item.text.length <= 90 && item.end - last.start <= 7000))) {
           last.text += ` ${item.text}`;
           last.end = Math.max(last.end, item.end);
         } else {
@@ -1263,7 +1293,7 @@
       return cues;
     }
 
-    // 自动生成的字幕：逐词、没有标点，按停顿和长度切成句
+    // 自动字幕保留问答、换人和明显停顿的时间边界，避免把下一句提前显示。
     function fromWords(events) {
       const words = [];
       for (const event of events) {
@@ -1280,7 +1310,8 @@
       for (const word of words) {
         const gap = current ? word.at - current.last : 0;
         const size = current ? current.text.length : 0;
-        if (!current || (word.at > current.last && (TAG.test(word.text.trim()) || TAG.test(current.text) || END.test(current.text) ||
+        if (!current || (word.at > current.last && (TAG.test(word.text.trim()) || SPEAKER.test(word.text.trimStart()) ||
+          TAG.test(current.text.trimEnd()) || endsSentence(current.text.trimEnd()) ||
           gap > 900 || size >= 80 || word.at - current.start >= 6500 || (size >= 45 && gap > 280)))) {
           if (current) groups.push(current);
           current = { start: word.at, last: word.at, text: word.text.trim() };
@@ -1290,16 +1321,6 @@
         }
       }
       if (current) groups.push(current);
-      for (let index = groups.length - 2; index >= 0; index -= 1) {
-        const group = groups[index];
-        const next = groups[index + 1];
-        if (group.text.length < 20 && !TAG.test(group.text) && !TAG.test(next.text) && next.start - group.last < 1500 &&
-          next.last - group.start <= 7000 && group.text.length + next.text.length <= 80) {
-          next.start = group.start;
-          next.text = `${group.text} ${next.text}`;
-          groups.splice(index, 1);
-        }
-      }
       return groups.map((group, index) => ({
         start: group.start,
         end: Math.min(groups[index + 1]?.start ?? Infinity, group.last + 2200),
@@ -1326,19 +1347,23 @@
     }
 
     function schedule(index) {
-      if (!track || Date.now() < track.pauseUntil) return;
-      const first = Math.floor(Math.max(0, index) / CHUNK);
-      // 快进落在新的批次时，旧位置的两批预译可能还在路上，给当前字幕留一个优先位置。
-      if (track.inflight === 2 && track.chunks[first] === 0) translateChunk(track, first);
-      for (let chunk = first; chunk < Math.min(track.chunks.length, first + AHEAD) && track.inflight < 2; chunk += 1) {
-        if (!track.chunks[chunk]) translateChunk(track, chunk);
+      const now = Date.now();
+      const first = Math.floor(index / CHUNK);
+      track.wanted = first;
+      // 失败时暂停预取，快进到其他位置仍可立即翻译。只给当前批次留一个额外并发位。
+      const end = Math.min(track.chunks.length, first + (now < track.prefetchAfter ? 1 : AHEAD));
+      for (let i = first; i < end; i += 1) {
+        if (track.inflight >= (i === first ? 3 : 2)) break;
+        const chunk = track.chunks[i];
+        if (!chunk.done && !chunk.pending && now >= chunk.retryAt) translateChunk(track, i);
       }
     }
 
-    function translateChunk(current, chunk) {
+    function translateChunk(current, index) {
       const run = generation;
-      const part = current.cues.slice(chunk * CHUNK, (chunk + 1) * CHUNK);
-      current.chunks[chunk] = 1;
+      const chunk = current.chunks[index];
+      const part = current.cues.slice(index * CHUNK, (index + 1) * CHUNK);
+      chunk.pending = true;
       current.inflight += 1;
       Promise.resolve(send({ type: 'OT_TRANSLATE_TEXTS', target: language, engine, kind: 'subtitle', context: videoContext(), texts: part.map((cue) => escapeHTML(cue.text)) }))
         .then((response) => {
@@ -1346,7 +1371,7 @@
           if (run !== generation) return;
           if (response?.translations?.length !== part.length) throw new Error('翻译服务连接中断');
           part.forEach((cue, index) => { cue.tr = polish(decodeHTML(response.translations[index] || '')); });
-          current.chunks[chunk] = 2;
+          chunk.done = true;
           if (visible && response.notice && !warned) {
             warned = true;
             toast.show(response.notice, 'warn');
@@ -1354,14 +1379,17 @@
         })
         .catch((error) => {
           if (run !== generation) return;
-          current.chunks[chunk] = 0;
-          current.pauseUntil = Date.now() + 5000; // 过一会儿再试，不连续请求
+          chunk.retryAt = current.prefetchAfter = Date.now() + 5000;
           if (visible && !warned) {
             warned = true;
             toast.show(`字幕翻译失败：${error.message}`, 'error');
           }
         })
-        .finally(() => { current.inflight -= 1; });
+        .finally(() => {
+          chunk.pending = false;
+          current.inflight -= 1;
+          if (chunk.done && track === current && current.wanted === index) tick(false);
+        });
     }
 
     // ----- 退回模式：读取播放器正在显示的字幕 -----
@@ -1511,10 +1539,10 @@
       hideNative(Boolean(text));
       if (!line) return;
       if (line.textContent !== text) line.textContent = text;
-      wrap.hidden = !text;
+      if (wrap.hidden !== !text) wrap.hidden = !text;
     }
 
-    function tick() {
+    function tick(prefetch = true) {
       if (!visible) return;
       if (document.hidden) return render('');
       const id = videoId();
@@ -1550,10 +1578,10 @@
         const index = findCue(track.cues, time);
         const cue = track.cues[index];
         const current = cue && time < cue.end;
-        schedule(current ? index : index + 1);
+        if (prefetch) schedule(current ? index : index + 1);
         if (current) {
           source = 'track';
-          text = cue.tr || liveText(playerEl, track.chunks[Math.floor(index / CHUNK)] === 2);
+          text = cue.tr || liveText(playerEl, track.chunks[Math.floor(index / CHUNK)].done);
         }
       }
       if (source === 'live') text = liveText(playerEl, true, nativeChinese);
@@ -1735,7 +1763,7 @@
     touched.clear();
     for (const unit of units) enqueue(unit);
     schedulePump();
-    paintAll();
+    if (!firstScan) paintAll();
     report('正在翻译可见内容');
     toast.show('翻译中', 'busy', true);
     youtubeSwitch?.resume(options);
@@ -1783,7 +1811,8 @@
         if (record) {
           const data = mutation.target.data;
           if (data === record.shown) continue;
-          if (mutation.target.parentElement?.isContentEditable) {
+          if (mutation.target.parentElement?.isContentEditable ||
+              (!record.keep && LETTER.test(data) && alreadyTarget(data))) {
             detachRecord(record);
             continue;
           }

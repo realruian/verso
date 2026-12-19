@@ -127,6 +127,59 @@ test('空轨之后有新轨即恢复。ASR 保留带文字的追加事件，缺�
   assert.equal(p.visible, null);
 });
 
+test('短问答、停顿和说话人切换各自按时间出现，不把回答提前到提问时', async () => {
+  const p = setup();
+  p.events = [cue(0, 'Ready?'), cue(500, 'No.'), cue(950, 'Please wait'),
+    cue(2100, 'just a bit'), cue(2700, '>> Okay')];
+  const lines = ['准备好了吗？', '还没', '等等', '再等一下', '好'];
+  p.send = async ({ texts }) => ({ translations: lines.slice(0, texts.length) });
+  p.track('v=one&lang=en&kind=asr');
+  await p.advance();
+  await p.advance();
+  assert.deepEqual([...p.calls[0].texts], p.events.map(event => event.segs[0].utf8));
+  for (const [i, event] of p.events.entries()) {
+    p.video.currentTime = event.tStartMs / 1000;
+    await p.advance();
+    assert.equal(p.visible, lines[i]);
+  }
+});
+
+test('自动字幕和人工字幕都保留称谓与人名，换人后单独显示', async () => {
+  for (const kind of ['asr', 'manual']) {
+    const p = setup();
+    p.events = [cue(0, 'Dr.'), cue(120, 'Smith is here'), cue(1200, '>> Thanks.')];
+    p.track('v=one&lang=en&kind=' + kind);
+    await p.advance();
+    assert.deepEqual([...p.calls[0].texts], ['Dr. Smith is here', '>> Thanks.']);
+  }
+});
+
+test('整轨就绪立即预译，单批失败只延迟该批重试和后台预取，不阻塞快进', async () => {
+  const p = setup();
+  p.events = Array.from({ length: 90 }, (_, i) => cue(i * 2000, 'Line ' + i + '.', 1500));
+  let offline = true;
+  p.send = async ({ texts }) => offline && texts[0] === 'Line 16.' ? { error: 'offline' }
+    : { translations: texts.map(text => text.replace('Line ', '字幕')) };
+  p.track('v=one&lang=en');
+  await p.advance();
+  assert.equal(p.calls.length, 2);
+  assert.equal(p.visible, '字幕0.');
+  p.video.currentTime = 32;
+  await p.advance();
+  assert.equal(p.visible, null);
+  assert.equal(p.calls.length, 2);
+  p.video.currentTime = 100;
+  await p.advance();
+  assert.equal(p.calls.length, 3);
+  assert.equal(p.visible, '字幕50.');
+  p.video.currentTime = 32;
+  offline = false;
+  await p.advance(3000);
+  assert.equal(p.calls.length, 3);
+  await p.advance(2000);
+  assert.equal(p.visible, '字幕16.');
+});
+
 test('切视频后丢弃旧下载，缺失时长仍能显示，换繁中保留原轨并重新翻译', async () => {
   const p = setup();
   let resolve;
@@ -245,13 +298,14 @@ test('查看原文期间换轨或明确关闭字幕，迟到的旧翻译均不�
     await p.advance();
     p.api.pause();
     action();
-    p.send = async () => ({ translations: ['新字幕'] });
+    let resolveNew;
+    p.send = () => new Promise(done => { resolveNew = done; });
     p.api.start();
     resolve({ translations: ['旧字幕'] });
     await flush();
     assert.equal(p.visible, null);
-    await p.advance();
-    await p.advance();
+    resolveNew({ translations: ['新字幕'] });
+    await flush();
     assert.equal(p.visible, '新字幕');
   }
   assert.equal(p.downloads.length, 4);

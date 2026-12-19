@@ -214,12 +214,24 @@ test('空白及非文本的网页结果只补译缺项，补译失败不缓存�
   const fetch = context.fetch;
   context.fetch = (url, init) => url.startsWith('https://example.invalid/')
     ? fetch(url, init) : { ok: true, json: async () => [' ', null, { message: 'unexpected' }] };
-  await assert.rejects(run(['A', 'B', 'C', 'D'], 'page'), /未能翻译/);
+  assert.deepEqual(await run(['A', 'B', 'C', 'D'], 'page'), ['好', '', '', '']);
   assert.deepEqual(Object.values(session), ['好']);
   context.fetch = fetch;
   assert.deepEqual(await run(['A', 'B', 'C', 'D'], 'page'), ['好', '补译B', '补译C', '补译D']);
   assert.deepEqual(ai[1], ['B', 'C', 'D']);
   assert.deepEqual(google, [['B', 'C', 'D']]);
+});
+
+test('Google 返回部分空项时保持顺序且不缓存空项，条数错位时整批拒绝', async () => {
+  const { context, run, google } = setup(() => []);
+  const fetch = context.fetch;
+  context.fetch = async () => ({ ok: true, json: async () => [['你好', 'en'], [' '], null] });
+  const texts = ['Hello', 'World', 'Today'];
+  assert.deepEqual(await run(texts, 'page', {}, 'google'), ['你好', '', '']);
+  await assert.rejects(run(['Other'], 'page', {}, 'google'), /条数/);
+  context.fetch = fetch;
+  assert.deepEqual(await run(texts, 'page', {}, 'google'), ['你好', '补译World', '补译Today']);
+  assert.deepEqual(google, [['World', 'Today']]);
 });
 
 test('旧密钥请求的迟到失败不能覆盖新设置的在途任务或暂停新配置', async () => {
@@ -282,4 +294,47 @@ test('临时读取失败不会让以后所有翻译卡在同一个失败结果',
   await assert.rejects(run(['Hello']), /unavailable/);
   context.OpenTranslate.settings = read;
   assert.deepEqual(await run(['Hello']), ['译文']);
+});
+
+test('同批和跨消息的重复片段在缓存读取时就合并，只查询新增项', async () => {
+  const { context, run, ai } = setup(texts => texts.map(t => '译' + t));
+  const reads = [];
+  context.chrome.storage.session.get = async keys => {
+    reads.push(keys.length);
+    await settle();
+    return {};
+  };
+  const results = await Promise.all([run(['A', 'A', 'B']), run(['B', 'A']), run(['C', 'B'])]);
+  assert.deepEqual(reads, [2, 1]);
+  assert.deepEqual(results, [['译A', '译A', '译B'], ['译B', '译A'], ['译C', '译B']]);
+  assert.deepEqual(ai.flat().sort(), ['A', 'B', 'C']);
+});
+
+test('并发读取命中项不受同批其他片段翻译失败影响，失败后可重试', async () => {
+  let fail = true;
+  const { run, ai } = setup(texts => fail && texts.includes('B') ? [] : texts.map(t => '译' + t));
+  await run(['A']);
+  await Promise.all([
+    assert.rejects(run(['A', 'B']), /条数/),
+    run(['A']).then(values => assert.deepEqual(values, ['译A']))
+  ]);
+  fail = false;
+  assert.deepEqual(await run(['A', 'B']), ['译A', '译B']);
+  assert.deepEqual(ai, [['A'], ['B'], ['B']]);
+});
+
+test('缓存写入失败保留已有译文及其他会话数据，照常返回译文且允许下次重试', async () => {
+  const { context, run, session, ai, google } = setup(texts => texts.map(t => '译' + t));
+  session.other = '保留';
+  await run(['A']);
+  const storage = context.chrome.storage.session;
+  const set = storage.set;
+  storage.clear = async () => { for (const key of Object.keys(session)) delete session[key]; };
+  storage.set = async () => { throw new Error('session unavailable'); };
+  assert.deepEqual(await run(['B']), ['译B']);
+  assert.equal(session.other, '保留');
+  storage.set = set;
+  assert.deepEqual(await run(['A', 'B']), ['译A', '译B']);
+  assert.deepEqual(ai, [['A'], ['B'], ['B']]);
+  assert.deepEqual(google, []);
 });

@@ -27,7 +27,7 @@ python3 scripts/package.py
 ```
 
 - `scripts/check.py` 检查常见密钥格式、敏感文件名和符号链接。提交前仍需检查暂存的差异、截图和测试数据。
-- 在浏览器打开 `tests/page.html`，再分别加上 `?bench`、`?lazy`、`?late`、`?empty`、`?fields` 和 `?retry`。页面输出断言，控制台中的 `window.report` 给出明细。这些测试用模拟服务，不需要 API Key。
+- 在浏览器打开 `tests/page.html`，再分别加上 `?bench`、`?lazy`、`?late`、`?empty`、`?fields`、`?retry` 和 `?reading`。页面输出断言，控制台中的 `window.report` 给出明细。这些测试用模拟服务，不需要 API Key。
 - `scripts/package.py` 按文件清单生成 `dist/Verso-x.y.z.zip` 和 SHA-256 校验文件。新增运行资源时须更新清单。安装包内的 `manifest.json` 放在顶层。
 
 ## 提交改动

@@ -1,7 +1,7 @@
 <!doctype html>
 <meta charset="utf-8">
 <title></title>
-<!-- 在浏览器中单独打开，另测 ?bench、?lazy、?late、?empty、?fields、?retry。翻译接口仅用本地替身。 -->
+<!-- 在浏览器中单独打开，另测 ?bench、?lazy、?late、?empty、?fields、?retry、?reading。翻译接口仅用本地替身。 -->
 <pre id="log" data-opentranslate-ignore></pre>
 <main id="fixture"></main>
 <script>
@@ -145,6 +145,12 @@
     fixture.firstChild.data = 'New sentence';
     await until(() => fixture.textContent.includes('译'));
     check('后来出现的外语文字仍然翻译', calls.length === 1);
+    fixture.firstChild.data = '加载完成';
+    await new Promise(resolve => setTimeout(resolve, 320));
+    check('同一节点更新为目标语言时不再请求', calls.length === 1 && fixture.textContent === '加载完成');
+    fixture.firstChild.data = 'Another sentence';
+    await until(() => fixture.textContent.includes('译'));
+    check('再次出现外语时能继续翻译', calls.length === 2);
   }
   async function fields() {
     fixture.innerHTML = '<p>Visible label</p><input type="submit" value="Save"><input type="submit" value="Send"><div>Editable later</div>';
@@ -187,6 +193,42 @@
     check('重试后正确还原行内链接和代码', first.querySelector('a').textContent.includes('译') && first.querySelector('code').textContent === 'inline');
     mode('original');
     check('重试成功后可完整还原原文和 DOM', fixture.innerHTML === original);
+    chrome.runtime.sendMessage = async request => {
+      const result = await send(request);
+      if (result) result.translations[request.texts.indexOf('Plain text')] = '';
+      return result;
+    };
+    start('ja');
+    await until(() => statusOfPage().mode === 'error' && first.textContent.includes('訳'));
+    check('同批漏译时保留成功的段落，只标记缺失项', statusOfPage().failed === 1 && other.textContent === 'Plain text');
+    chrome.runtime.sendMessage = send;
+    start('ja');
+    await until(() => statusOfPage().mode === 'translated' && other.textContent.includes('訳'));
+    check('重试只请求缺失的段落', JSON.stringify(calls.at(-1).texts) === '["Plain text"]');
+  }
+  async function reading() {
+    fixture.innerHTML = '<h2>Reading across languages</h2><p>Read this <a href="#fixture">short guide</a> today.</p>' +
+      '<button>Show more results</button><div style="height:20px;overflow:hidden">A small fixed card</div>';
+    const [heading, paragraph, button, card] = fixture.children;
+    const original = fixture.innerHTML;
+    hold = 'zh-CN';
+    start('zh-CN', 'bilingual');
+    check('翻译开始时不立即闪现进度条', !document.querySelector('ot-toast'));
+    await until(() => release.length && document.querySelector('ot-toast'));
+    check('慢请求会显示进度条', statusOfPage().mode === 'translating');
+    hold = '';
+    release.forEach(resolve => resolve());
+    await until(() => paragraph.querySelector('ot-tr') && statusOfPage().mode === 'translated');
+    const title = heading.querySelector('ot-tr'), body = paragraph.querySelector('ot-tr');
+    check('双语标题与原文区分，正文保留原字号', title && parseFloat(getComputedStyle(title).fontSize) < parseFloat(getComputedStyle(heading).fontSize)
+      && getComputedStyle(body).fontSize === getComputedStyle(paragraph).fontSize);
+    check('译文保留链接和正确的语言方向', body.querySelector('a')?.hash === '#fixture' && body.lang === 'zh-CN' && body.dir === 'ltr');
+    check('按钮和放不下双语的卡片保持原地替换', [button, card].every(el => !el.querySelector('ot-tr') && el.textContent.includes('译')));
+    start('ar', 'bilingual');
+    await until(() => paragraph.querySelector('ot-tr')?.dir === 'rtl');
+    check('切换到阿拉伯语只改变译文方向', !paragraph.dir && paragraph.querySelector('ot-tr').lang === 'ar');
+    mode('original');
+    check('切回原文不残留双语样式', fixture.innerHTML === original);
   }
   async function benchmark() {
     const count = 2400;
@@ -212,7 +254,7 @@
   }
   (async () => {
     try {
-      const scenario = { bench: benchmark, lazy, late, empty, fields, retry }[location.search.slice(1)] || regression;
+      const scenario = { bench: benchmark, lazy, late, empty, fields, retry, reading }[location.search.slice(1)] || regression;
       const metrics = await scenario();
       window.report = { results, metrics };
     } catch (error) {

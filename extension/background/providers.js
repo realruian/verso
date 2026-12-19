@@ -118,8 +118,8 @@
     if (texts.length === 1 && typeof list[0] === 'string') list = [list[0]];
     if (list.length !== texts.length) throw new Error('Google 翻译返回的条数不一致');
     const values = list.map(item => Array.isArray(item) ? item[0] : item);
-    if (!values.every(validText)) throw new Error('Google 翻译返回了空白或非文本结果');
-    return values;
+    if (!values.some(validText)) throw new Error('Google 翻译返回了空白或非文本结果');
+    return values.map(value => validText(value) ? value : '');
   }
 
   function google(texts, target, realtime, allowed) {
@@ -280,27 +280,38 @@
   // Google 网页和字幕共享已完成的译文。两者超时策略不同，不共用正在下载的请求。
   const googlePending = { page: new Map(), subtitle: new Map() };
 
-  // 批内与跨标签页的重复片段只发一次。按原始顺序订阅每个片段，写入完成或失败后释放。
-  async function cached(texts, signature, pending, run) {
-    const keys = texts.map(text => CACHE_PREFIX + hash(signature + text));
-    const hits = await chrome.storage.session.get(keys).catch(() => ({}));
-    const misses = new Map();
-    keys.forEach((key, i) => {
-      if (!validText(hits[key]) && !pending.has(key)) misses.set(key, texts[i]);
+  // 命中项立即可用，只有未命中的片段需要等待翻译。
+  async function lookup(items, run) {
+    const keys = [...items.keys()];
+    const values = await chrome.storage.session.get(keys).catch(() => ({}));
+    const misses = keys.filter(key => !validText(values[key]));
+    if (!misses.length) return values;
+    const batch = run(misses.map(key => items.get(key))).then(async results => {
+      const store = {};
+      misses.forEach((key, i) => { if (validText(results[i])) store[key] = results[i]; });
+      // 缓存写入失败不影响译文，也不清除其他会话数据。
+      if (Object.keys(store).length) await chrome.storage.session.set(store).catch(() => {});
+      return results;
     });
-    if (misses.size) {
-      const ids = [...misses.keys()];
-      const batch = run([...misses.values()]).then(async results => {
-        const store = {};
-        ids.forEach((id, i) => { if (validText(results[i])) store[id] = results[i]; });
-        if (Object.keys(store).length) {
-          await chrome.storage.session.set(store).catch(() => chrome.storage.session.clear().catch(() => {}));
-        }
-        return results;
-      }).finally(() => { for (const id of ids) pending.delete(id); });
-      ids.forEach((id, i) => pending.set(id, batch.then(results => results[i])));
+    misses.forEach((key, i) => { values[key] = batch.then(results => results[i]); });
+    return values;
+  }
+
+  // 读取缓存前就登记在途片段，让并发消息共享查询和翻译，按原顺序返回。
+  function cached(texts, signature, pending, run) {
+    const items = new Map();
+    const keys = texts.map(text => {
+      const key = CACHE_PREFIX + hash(signature + text);
+      if (!pending.has(key)) items.set(key, text);
+      return key;
+    });
+    if (items.size) {
+      const lookupResult = lookup(items, run);
+      for (const key of items.keys()) {
+        pending.set(key, lookupResult.then(values => values[key]).finally(() => pending.delete(key)));
+      }
     }
-    return Promise.all(keys.map(key => validText(hits[key]) ? hits[key] : pending.get(key)));
+    return Promise.all(keys.map(key => pending.get(key)));
   }
 
   // AI 有时返回正确条数，却把某句留空或原样复制。保留其余译文，只补译漏掉的句子。
@@ -355,8 +366,8 @@
       current.pauses.set(kind, { until: Date.now() + (permanent ? 10 * 60000 : 60000), reason });
       return { translations: await viaGoogle(), notice: reason };
     }
-    // 字幕空项可显示原文，网页则必须报告失败，让用户能重试。已完成的行仍可命中缓存。
-    if (kind === 'page' && !translations.every(validText)) throw new Error('部分网页内容未能翻译，请重试');
+    // 保留部分成功时的占位和顺序，由网页按段落重试空项。字幕空项则显示原文。
+    if (kind === 'page' && !translations.some(validText)) throw new Error('网页内容未能翻译，请重试');
     return { translations };
   }
 
