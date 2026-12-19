@@ -55,3 +55,58 @@ Version 2.4.7 fixes a scrolling issue.	2.4.7 版修复了滚动问题。	2.4.7
 在 VS Code 里打开这个文件。	在 VS Code 里打开这个文件。	VS Code
 Press Ctrl+K to search.	按 Ctrl+K 搜索。	Ctrl+K
 There are 2 files in /tmp/demo.	/tmp/demo 中有 2 个文件。	/tmp/demo;2
+# 日本語 · 写真の共有
+写真をまとめて選択します。	批量选择照片。
+このアルバムは非公開です。	此相册不公开。
+リンクの有効期限が切れました。	链接已过期。
+元のサイズで保存する	以原始尺寸保存
+撮影日順に並べ替える	按拍摄日期排序
+変更を反映するには再読み込みしてください。	请重新加载以应用更改。
+共有を停止しても写真は削除されません。	停止共享不会删除照片。
+名前を付けて保存	另存为
+位置情報を含めない	不包含位置信息
+まだ誰も参加していません。	还没有人加入。
+# 한국어 · 음악 재생
+다음 곡을 재생합니다.	播放下一首歌。
+가사를 불러올 수 없습니다.	无法加载歌词。
+목록에 추가했습니다.	已添加到列表。
+무작위 재생	随机播放
+한 곡 반복	单曲循环
+이 기기에서만 사용할 수 있습니다.	仅可在这台设备上使用。
+재생 기록을 지우시겠어요?	要清除播放记录吗？
+새 앨범이 공개되었습니다.	新专辑已发布。
+오프라인으로 듣기	离线收听
+잠시 후 다시 시도해 주세요.	请稍后重试。
+# Français · Service de prêt
+Votre carte est valable un an.	您的借书证有效期为一年。
+Ce livre est déjà réservé.	这本书已被预约。
+Prolonger le prêt	续借
+Le retour est prévu pour lundi.	应于周一归还。
+Aucun frais ne sera facturé.	不会收取任何费用。
+Les enfants doivent être accompagnés.	儿童须有人陪同。
+La salle reste ouverte le midi.	阅览室中午照常开放。
+Cet ouvrage est à consulter sur place.	此书仅供馆内查阅。
+Ajouter à ma liste de lecture	添加到我的阅读清单
+Prévenez-moi dès son retour.	归还后请立即通知我。
+# Español · Reservas de tren
+Elige un asiento junto a la ventana.	选择靠窗座位。
+No quedan plazas disponibles.	已无余票。
+Consultar horarios	查询时刻表
+El billete incluye un cambio gratuito.	车票包含一次免费改签。
+La salida se ha retrasado.	发车时间已推迟。
+Viaje de ida y vuelta	往返行程
+Añadir pasajero	添加乘客
+Los precios pueden variar.	价格可能会变动。
+Se requiere una reserva previa.	需要提前预订。
+Guarda el código de reserva.	请保存预订码。
+# Inline links, numbers and shortcuts
+<a i=0>See the </a><a i=1>full report</a><a i=2> for details.</a>	<a i=0>详情请参阅</a><a i=1>完整报告</a><a i=2>。</a>	<a i=1>
+Save {filename} before closing.	关闭前请保存 {filename}。	{filename}
+Open https://example.org/start in a new tab.	在新标签页中打开 https://example.org/start。	https://example.org/start
+Press Shift+Enter to insert a line break.	按 Shift+Enter 换行。	Shift+Enter
+Processing<br>Please wait	正在处理<br>请稍候	<br>
+Restore version 1.8.3 from backup.	从备份恢复 1.8.3 版。	1.8.3
+The file is 25% smaller.	文件缩小了 25%。	25%
+No more than 16 items per page.	每页最多 16 项。	16
+Welcome back, {user}!	欢迎回来，{user}！	{user}
+Next sync in {count} minutes.	将在 {count} 分钟后再次同步。	{count}

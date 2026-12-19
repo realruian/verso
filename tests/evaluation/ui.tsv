@@ -53,3 +53,58 @@ Free shipping over $50	满 50 美元免运费	50
 Track package	追踪包裹
 Return item	退货
 Continue shopping	继续购物
+# Download manager
+Resume	继续下载	下载
+Pause all downloads	暂停所有下载
+Clear completed	清除已完成的下载
+Open containing folder	打开所在文件夹
+Retry failed downloads	重试失败的下载
+Show in Finder	在 Finder 中显示	Finder
+Download interrupted	下载中断
+Keep file	保留文件
+Remove from list	从列表中移除
+Set speed limit	设置限速
+# Job applications
+Resume	简历	简历
+Cover letter	求职信
+Save application	保存申请
+Work experience	工作经历
+Add position	添加职位
+Current employer	当前雇主
+Education	教育背景
+Start date	开始日期
+Upload portfolio	上传作品集
+Withdraw application	撤回申请
+# Issue tracker
+Issue	议题	议题
+Assign to me	指派给我
+Mark as duplicate	标记为重复
+Reopen issue	重新打开议题
+Link pull request	关联拉取请求
+Unsubscribe from updates	取消订阅更新
+Sort by activity	按活跃度排序
+Add a reaction	添加表情回应
+Copy permalink	复制永久链接
+Lock conversation	锁定讨论
+# Magazine archive
+Issue	期刊	期
+Previous issue	上期
+Next issue	下期
+Table of contents	目录
+Read sample	试读
+Download PDF	下载 PDF	PDF
+Print edition	纸质版
+Editor's note	编者按
+Subscribe now	立即订阅
+Browse by year	按年份浏览
+# Social profile
+Following	正在关注	关注
+Follow back	回关
+Unfollow	取消关注
+Remove follower	移除粉丝
+Edit profile	编辑个人资料
+Joined in {year}	{year} 年加入	{year}
+Hide replies	隐藏回复
+View conversation	查看对话
+Suggested accounts	推荐账号
+Report post	举报帖子

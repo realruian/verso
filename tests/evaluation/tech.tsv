@@ -53,3 +53,58 @@ Text-to-video generation is still in beta.	文生视频功能仍处于测试阶�
 The image-to-video model preserves the subject.	图生视频模型能保持主体一致。	图生视频
 Use a mask to isolate the foreground.	用蒙版分离前景。	蒙版
 Keep the aspect ratio at 16:9.	将宽高比保持在 16:9。	16:9
+# Background jobs and cancellation
+Cancel the queued job before replacing its input.	替换输入前先取消排队中的任务。
+Retry only the items that failed validation.	只重试未通过校验的项目。
+A canceled request may still incur a charge.	已取消的请求仍可能产生费用。
+Closing the tab does not undo a completed job.	关闭标签页无法撤销已完成的任务。
+The worker wakes up on demand.	工作线程按需唤醒。
+Do not block the main thread while waiting.	等待期间不要阻塞主线程。	主线程
+A slow client must not stall the entire queue.	不能让一个慢速客户端拖住整个队列。
+Back off for 30 seconds before trying again.	等 30 秒后重试。	30
+No jobs are lost when the worker restarts.	工作线程重启时不会丢失任务。
+Only one retry is allowed per batch.	每批只允许重试一次。
+# Database migration
+Make a backup before dropping the column.	删除该列前请先备份。
+This query returns rows in no particular order.	此查询返回的行没有固定顺序。
+The migration runs inside a transaction.	迁移在事务中执行。	事务
+A null value is different from an empty string.	空值与空字符串不同。	空字符串
+The index covers both columns.	该索引涵盖这两列。	索引
+Roll back if either write fails.	任意一次写入失败都要回滚。	回滚
+Reads remain available during maintenance.	维护期间仍可读取数据。
+The schema has not changed since version 3.2.	自 3.2 版以来，表结构没有变化。	3.2
+A row may reference itself.	一行数据可以引用自身。
+Use a shared connection pool.	使用共享连接池。	连接池
+# Rendering and layout
+Observe the element only while it is mounted.	只在元素挂载期间监听它。
+The computed height includes padding.	计算出的高度包含内边距。	内边距
+An empty box can still affect layout.	空盒子仍可能影响布局。
+Reserve space for the image before it loads.	图片加载前先为其预留空间。
+Offscreen items do not need to be painted.	无需绘制屏幕外的项目。
+This selector matches the first child only.	此选择器只匹配第一个子元素。
+Avoid reading layout between writes.	避免在两次写入之间读取布局信息。
+The focus ring follows keyboard navigation.	焦点框随键盘导航移动。
+The overlay must not intercept clicks.	浮层不能拦截点击。
+Keep the scroll position when inserting rows.	插入行时保持滚动位置不变。
+# Model inference and evaluation
+The model may abstain when evidence is missing.	证据不足时，模型可以不作答。
+Evaluate on examples the model has never seen.	使用模型从未见过的样本进行评估。
+A longer context window need not improve recall.	上下文窗口更长，召回率未必更高。	上下文窗口
+The benchmark excludes network latency.	基准测试不计网络延迟。
+Batch size affects throughput.	批次大小会影响吞吐量。	吞吐量
+The output is truncated at 512 tokens.	输出在 512 个词元处截断。	512
+The agent has read-only access.	该智能体只有读取权限。
+A smaller model can outperform a larger one.	小模型也可能胜过大模型。
+Cache hits are billed separately.	缓存命中单独计费。
+Do not train on the test set.	不要用测试集训练模型。	测试集
+# Packaging a browser extension
+Load the unpacked extension from this directory.	从此目录加载已解压的扩展程序。
+The manifest must be at the root of the archive.	清单文件必须位于压缩包根目录。
+Reload the extension after updating its files.	更新文件后重新加载扩展程序。
+The patch requires no new permissions.	此补丁无需新增权限。
+Check the SHA-256 digest before installation.	安装前请核对 SHA-256 摘要。	SHA-256
+Release builds omit the sample configuration.	正式版不包含示例配置。
+Pinned tabs keep their position.	固定标签页的位置保持不变。
+This setting applies to the current profile only.	此设置仅对当前用户配置生效。
+The shortcut is already in use.	该快捷键已被占用。
+Closing the popup leaves the task running.	关闭弹窗后任务会继续运行。

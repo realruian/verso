@@ -2,13 +2,13 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { corpus, score, summarize, evaluate, compare } = require('./evaluation/run');
 
-test('6 类各 50 条，离线回放通过真实提示词和结果解析，不输出模型得分', async () => {
+test('6 类各 100 条，离线回放通过真实提示词和结果解析，不输出模型得分', async () => {
   const groups = corpus();
   const rows = groups.flatMap(g => g.rows);
-  assert.equal(new Set(rows.map(r => r.id)).size, 300);
-  assert.equal(new Set(rows.map(r => r.source)).size, 299); // Two senses of “I am good.”
+  assert.equal(new Set(rows.map(r => r.id)).size, 600);
+  assert.equal(new Set(rows.map(r => r.source)).size, 593); // Deliberate repetitions across contexts.
   for (const row of rows) assert.equal(score(row, row.reference).f1, 1, row.id);
-  assert.deepEqual(await evaluate(), { mode: 'offline', groups: 32, samples: 300 });
+  assert.deepEqual(await evaluate(), { mode: 'offline', groups: 62, samples: 600 });
 });
 
 test('评测分别统计空译、原样返回、词条缺失和未报告的用量', () => {
@@ -42,18 +42,18 @@ test('模拟两次模型评测，记录用量，报告不含密钥，样本不�
       ...(calls.length % 2 ? {prompt_cache_hit_tokens: 3} : {prompt_tokens_details: {cached_tokens: 3}})
     } }) };
   };
-  const a = await evaluate(config, mock('译文'), { maxRequests: 32 });
+  const a = await evaluate(config, mock('译文'), { maxRequests: 62 });
   const b = await evaluate(config, mock('译文二'));
   assert.ok(calls.every(([url, redirect]) => url === config.aiBase + '/chat/completions' && redirect === 'error'));
   assert.equal(a.overall.tokens, 12 * a.overall.requests);
   assert.equal(a.overall.inputTokens, 8 * a.overall.requests);
   assert.equal(a.overall.outputTokens, 4 * a.overall.requests);
   assert.equal(a.overall.cachedInputTokens, 3 * a.overall.requests);
-  assert.equal(a.overall.samples, 300);
+  assert.equal(a.overall.samples, 600);
   assert.equal(a.overall.missing, 0);
   assert.ok(!JSON.stringify(a).includes(config.aiKey));
   assert.equal(compare(a, a).review.length, 0);
-  assert.equal(compare(a, b).review.length, 299); // one Chinese sentence is preserved locally
+  assert.equal(compare(a, b).review.length, 599); // one Chinese sentence is preserved locally
   b.batches[0].rows[0].source = 'changed';
   assert.throws(() => compare(a, b), /different samples/);
 });
@@ -70,7 +70,7 @@ test('评测拒绝非 HTTPS 地址，认证失败后立即停止', async () => {
 test('离线统计实际请求中的 UTF-8 字节，不把字符数当成模型 Token 数或质量评估', async () => {
   const profile = await evaluate(null, null, {profile:true});
   assert.equal(profile.mode, 'profile');
-  assert.equal(profile.overall.requests, 32);
+  assert.equal(profile.overall.requests, 62);
   const expected = corpus().reduce((size, group) => {
     // mixed-47 只发操作标签，mixed-48 仅含中文与保留的品牌名。
     const texts = group.rows.filter(row => row.id !== 'mixed-48')
@@ -78,7 +78,7 @@ test('离线统计实际请求中的 UTF-8 字节，不把字符数当成模型 
     return size + Buffer.byteLength(JSON.stringify(texts));
   }, 0);
   assert.equal(profile.overall.sourceBytes, expected);
-  assert.ok(profile.overall.instructionBytes > 0 && profile.overall.instructionBytes < 30000);
+  assert.ok(profile.overall.instructionBytes > 0 && profile.overall.instructionBytes < 55000);
   assert.ok(!('inputTokens' in profile.overall) && !('bigramF1' in profile.overall));
   assert.equal(Object.values(profile.byCategory).reduce((sum,b) => sum + b.instructionBytes, 0), profile.overall.instructionBytes);
 });

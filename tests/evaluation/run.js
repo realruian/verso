@@ -23,7 +23,7 @@ function corpus() {
       assert.ok(group && source && reference && extra === undefined && terms.every(t => t && reference.includes(t)), id);
       group.rows.push({ id, source, reference, terms });
     }
-    assert.equal(count, 50, category);
+    assert.equal(count, 100, category);
   }
   for (const group of groups) assert.ok(group.rows.length > 0 && group.rows.length <= 10, group.title);
   return groups;
