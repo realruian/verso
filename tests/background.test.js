@@ -53,7 +53,7 @@ function extension(browserLanguage = 'zh-CN') {
     }
   };
   const context = {
-    chrome, AbortController, importScripts() {}, OpenTranslateProviders: providers,
+    chrome, URL, AbortController, importScripts() {}, OpenTranslateProviders: providers,
     VersoToolbar: {
       busy(id, active, state) { toolbar.set(id, { active, ...state }); },
       forget(id) { toolbar.delete(id); }
@@ -68,7 +68,7 @@ function extension(browserLanguage = 'zh-CN') {
     startup, changed, updated, removed, menuUpdates, toolbar, providers, runtime: chrome.runtime, tabs: chrome.tabs };
 }
 
-test('按需注入与 YouTube 预加载的文件一致，单开字幕不触发网页翻译', async () => {
+test('普通网页不注入 YouTube 专用模块，单开字幕不触发网页翻译', async () => {
   const { send, calls } = extension();
   assert.equal((await send({ type: 'OT_SET_SUBTITLES', tabId: 17, enabled: true })).ok, true);
   assert.deepEqual(calls[0], ['shared/languages.js', 'shared/ui-icons.js', 'shared/appearance.js', 'content/video-tracks.js', 'content/content.js']);
@@ -304,4 +304,13 @@ test('撤销请求只影响来源标签页、框架和对应任务，关闭标�
   assert.deepEqual(cancelled(), [true,true,true,true,false]);
   await removed.fire(18);
   await Promise.all(jobs);
+});
+
+test('在已打开的 YouTube 页面按清单顺序加载专用字幕模块', async () => {
+  const { send, calls, tabs } = extension();
+  tabs.get = async () => ({url:'https://www.youtube.com/watch?v=test'});
+  await send({ type: 'OT_SET_SUBTITLES', tabId: 17, enabled: true });
+  const scripts = manifest.content_scripts[0].js;
+  assert.deepEqual(calls[0], scripts);
+  assert.equal(scripts.at(-2), 'content/youtube.js');
 });

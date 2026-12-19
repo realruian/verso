@@ -236,7 +236,7 @@ test('切换字幕服务清除旧降级提示，忽略迟到的旧请求，切�
   const messages = [];
   let io, send;
   const setVideo = vm.runInNewContext(binding + '\nsetVideo', {
-    location: { hostname: 'video.example' }, subtitleTarget: () => 'zh-CN',
+    youtubePage: false, location: { hostname: 'video.example' }, subtitleTarget: () => 'zh-CN',
     OTVideoTracks(hooks) { io = hooks; return { hide() {}, start() {} }; },
     escapeHTML: value => value, decodeHTML: value => value, send: request => send(request),
     toast: { show: text => messages.push(text), clearCaption: reset => { if (reset) messages.push('清除'); } }

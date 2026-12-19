@@ -1,11 +1,10 @@
 // node --test tests/youtube.test.js
-// 只加载 content.js 中的 YouTube 闭包，用可控时钟和播放器验证可见结果与请求。
+// 加载独立的 YouTube 字幕模块，用可控时钟和播放器验证可见结果与请求。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const source = fs.readFileSync(require.resolve('../extension/content/content.js'), 'utf8');
-const moduleCode = source.match(/const subtitles = \(\(\) => \{[\s\S]*?\n  \}\)\(\);/)[0];
+const moduleCode = fs.readFileSync(require.resolve('../extension/content/youtube.js'), 'utf8');
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 const cue = (tStartMs, utf8, dDurationMs) => ({ tStartMs, segs: [{ utf8 }], dDurationMs });
 const dialogue = (count, interval = 2000) => Array.from({ length: count }, (_, i) => cue(i * interval, 'Line ' + i + '.', interval * 0.9));
@@ -49,11 +48,11 @@ function setup(path = '/watch?v=one') {
     }
   };
   const window = {};
-  state.api = vm.runInNewContext(moduleCode + '\nsubtitles', {
+  state.api = vm.runInNewContext(moduleCode + '\nOTYouTubeCaptions(globalThis)', {
     location, window, top: window, document, URL, URLSearchParams, AbortController, reducedMotion: null,
     setTimeout, clearTimeout, setInterval: (fn) => { tick = fn; }, clearInterval() {},
     Date: { now: () => now },
-    observer: { takeRecords() {} }, flushPageMutations() {},
+    mountHost(player, host) { player.append(host); },
     toast: { show: msg => notices.push(msg), clearCaption: () => state.recovered++ },
     PerformanceObserver: class { constructor(fn) { remember = fn; } observe() {} disconnect() {} },
     CSSStyleSheet: class { replaceSync() {} },
@@ -141,10 +140,13 @@ test('空轨之后有新轨即恢复。ASR 保留带文字的追加事件，缺�
   assert.equal(p.visible, '你好');
   p.video.currentTime = 10;
   p.text = 'Another line.';
+  let finish;
+  p.send = () => new Promise(resolve => { finish = resolve; });
   await p.advance();
   assert.equal(p.visible, null);
   assert.equal(p.calls.at(-1).texts[0], p.text);
-  await p.advance();
+  finish({ translations: ['你好'] });
+  await flush();
   assert.equal(p.visible, '你好');
   p.api.hide();
   assert.equal(p.visible, null);
@@ -694,4 +696,35 @@ test('读屏快进取消过时请求，暂停时同一空白字幕最多重试�
   await p.advance();
   await p.advance();
   assert.equal(p.visible, '下一句');
+});
+
+test('读屏译文到达时立即显示，期间换句不显示旧译文也不额外发请求', async () => {
+  for (const changed of [true, false]) {
+    const p = setup('/live/one');
+    let finish;
+    p.send = () => new Promise(resolve => { finish = resolve; });
+    p.text = 'First line.';
+    await p.advance();
+    assert.equal(p.visible, null);
+    if (changed) p.text = 'Something new.';
+    finish({ translations: ['第一句'] });
+    await flush();
+    assert.equal(p.visible, changed ? null : '第一句');
+    assert.equal(p.calls.length, 1);
+    if (changed) {
+      await p.advance();
+      assert.equal(p.calls[1].texts[0], p.text);
+    }
+  }
+});
+
+test('英文全名和不带空格的中文说话人单独成句，跨条日文及英文分词保留', async () => {
+  for (const kind of ['manual', 'asr']) {
+    const p = setup();
+    p.events = ['Look', 'here', 'Mary Jane: Please', '小明：わかり', 'ました', '、ありがとう', '太郎：はい']
+      .map((text, i) => cue(i * 300, text, 300));
+    p.track('v=one&lang=ja&kind=' + kind);
+    await p.advance();
+    assert.deepEqual([...p.calls[0].texts], ['Look here', 'Mary Jane: Please', '小明：わかりました、ありがとう', '太郎：はい']);
+  }
 });

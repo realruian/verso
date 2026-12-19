@@ -17,7 +17,7 @@ RUNTIME = """
 manifest.json
 _locales/en/messages.json _locales/zh_CN/messages.json
 background/background.js background/providers.js background/toolbar.js
-content/content.js content/video-tracks.js
+content/content.js content/video-tracks.js content/youtube.js
 offscreen/scheme.html offscreen/scheme.js
 options/options.css options/options.html options/options.js options/appearance-options.js
 options/options-i18n.js options/config.js options/speed.js

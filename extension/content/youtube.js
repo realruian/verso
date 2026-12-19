@@ -1,0 +1,611 @@
+// YouTube 顶层播放器。优先读取已有字幕轨，直播或轨道迟到时回退到读屏。
+globalThis.OTYouTubeCaptions = function ({
+  send, toast, subtitleTarget, escapeHTML, decodeHTML, reducedMotion, mountHost
+}) {
+  const isYouTube = () => /(^|\.)youtube\.com$/.test(location.hostname);
+  const MAX_CUES = 16;          // 限制密集对话的预译量
+  const REFILL_MS = 6000;
+  const LOOKAHEAD_MS = 32000;   // 常速每两秒一句，补满 16 句，减少连续播放时的请求次数
+  const FONT = '"YouTube Noto", Roboto, Arial, Helvetica, Verdana, sans-serif';
+  const CJK = '"PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
+  const TAG = /^[[(（【♪].*[\])）】♪]$/;           // [Music]、(Laughter) 这类声音标注，单独成句
+  const END = /[.?!。？！…][”"')\]]*$/;             // 句末
+  const SPEAKER = /^(?:>>|[-–—]\s|(?:[A-Z][\p{L}'’-]{1,20}(?: [A-Z][\p{L}'’-]{1,20}){0,2}|Speaker \d{1,2})[:：](?:\s|$)|[\p{Script=Han}]{1,6}[:：])/u;
+  const endsSentence = text => END.test(text) && !/\b(?:Mr|Mrs|Ms|Dr|Prof|e\.g|i\.e)\.$/i.test(text);
+  const width = text => text.length + (text.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu)?.length || 0);
+  const clause = /[,;:，；、：]$/;
+  // 只移除跨字幕片段额外插入的空格，保留原字幕内部的分词和英文间距。
+  const compactEnd = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]$/u;
+  const compactStart = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}、。，！？]/u;
+  const joinLine = (left, right) => left + (compactEnd.test(left) && compactStart.test(right) ? '' : ' ') + right;
+  const trackUrls = new Map();   // 视频 ID -> 播放器请求过的字幕轨地址
+  const own = new Set();         // 自己下载字幕产生的请求，不当作播放器换轨
+  let offsets = {};              // 控制栏显示 / 隐藏时，原生字幕离播放器底部的距离
+  let enabled = false;
+  let visible = false;
+  let engine = 'google';
+  let aiStale = false;
+  let generation = 0;            // 换视频、换语言、换翻译服务后，旧请求的结果作废
+  let serial = 0;
+  let activeId = '';
+  let activeKey = '';
+  let language = '';
+  let activatedButton = null;
+  let watchedVideo = null;
+  let track = null;
+  let attempted = null;          // 每次播放器请求最多跟进一次，即使重试时地址相同也能恢复
+  let loading = null;
+  let warned = false;
+  let captionError = false;
+  let live = null;               // 退回模式：读屏幕上的字幕
+  let resources = null;          // 监听页面资源请求（字幕轨地址）
+  let look = null;               // 从原生字幕取到的样式
+  let host, wrap, line, hideSheet, timer = 0;
+
+  const CSS = `
+    :host { all: initial; }
+    .wrap { position: absolute; left: 0; right: 0; bottom: 2%; z-index: 40; display: flex; justify-content: center; pointer-events: none; }
+    .wrap[hidden] { display: none; }
+    .text { max-width: min(92%, 22em); text-align: center; text-wrap: balance; overflow-wrap: anywhere; line-height: 1.45; -webkit-font-smoothing: antialiased;
+      font-family: var(--font); font-size: var(--size); font-weight: var(--weight, 400); color: var(--color, #fff); text-shadow: var(--shadow, none); }
+    .text span { padding: 0 .25em; background: var(--bg, rgba(8, 8, 8, .75)); -webkit-box-decoration-break: clone; box-decoration-break: clone; }`;
+
+  const player = () => (location.pathname.startsWith('/shorts/') &&
+    document.querySelector('ytd-reel-video-renderer[is-active] .html5-video-player, ytm-reel-video-renderer[is-active] .html5-video-player')) ||
+    document.querySelector('#movie_player') || document.querySelector('.html5-video-player');
+  const videoId = () => (location.pathname === '/watch' && new URLSearchParams(location.search).get('v')) ||
+    location.pathname.match(/^\/(?:shorts|live|embed)\/([\w-]+)/)?.[1] || '';
+  const trackKey = (url) => ['lang', 'kind', 'name', 'tlang'].map((key) => url.searchParams.get(key) || '').join('|');
+  const videoContext = () => ({
+    title: (document.querySelector('h1.ytd-watch-metadata')?.textContent || document.title.replace(/ - YouTube$/, '')).replace(/\s+/g, ' ').trim().slice(0, 120),
+    host: 'youtube.com'
+  });
+
+  // 记下播放器请求的字幕轨地址；当前视频换了字幕轨（在播放器里改了语言）就重新载入
+  function remember(entries) {
+    for (const entry of entries) {
+      if (!entry.name.includes('/api/timedtext') || own.delete(entry.name)) continue;
+      try {
+        const url = new URL(entry.name);
+        if (url.origin !== location.origin || url.pathname !== '/api/timedtext') continue;
+        const id = url.searchParams.get('v');
+        if (!id || !url.searchParams.get('lang')) continue;
+        trackUrls.delete(id);
+        trackUrls.set(id, url);
+        if (trackUrls.size > 24) trackUrls.delete(trackUrls.keys().next().value);
+      } catch {}
+    }
+  }
+
+  // 首次可用时打开一次。不要反复切换 CC，也不因按钮未就绪而永久跳过这个视频。
+  function captionsOn(playerEl) {
+    const button = playerEl.querySelector('.ytp-subtitles-button');
+    if (!button || activatedButton === button || button.disabled ||
+      button.getAttribute('aria-disabled') === 'true' || button.style.display === 'none') return;
+    const pressed = button.getAttribute('aria-pressed');
+    if (pressed !== 'true' && pressed !== 'false') return;
+    activatedButton = button;
+    if (pressed === 'false') button.click();
+  }
+
+  async function load(url) {
+    attempted = url;
+    const run = generation;
+    const controller = new AbortController();
+    loading = controller;
+    const timeout = setTimeout(() => controller.abort(), 7000);
+    try {
+      const result = await download(url, controller.signal);
+      if (run === generation && videoId() === activeId) {
+        track = result;
+        tick();
+      }
+    } catch {
+      // 空响应、超时和直播都可以继续用读屏字幕
+    } finally {
+      clearTimeout(timeout);
+      if (loading === controller) loading = null;
+    }
+  }
+
+  async function download(url, signal) {
+    const address = new URL(url.href);
+    address.searchParams.set('fmt', 'json3');
+    address.searchParams.delete('tlang'); // YouTube 自带的自动翻译：取原文，由我们来翻
+    own.add(address.href);
+    if (own.size > 24) own.delete(own.values().next().value);
+    const response = await fetch(address.href, { credentials: 'same-origin', signal });
+    const body = response.ok ? await response.text() : '';
+    const data = body ? JSON.parse(body) : null;
+    if (!Array.isArray(data?.events)) throw new Error('字幕为空');
+    const cues = address.searchParams.get('kind') === 'asr' ? fromWords(data.events) : fromLines(data.events);
+    if (!cues.length) throw new Error('字幕为空');
+    return build(cues);
+  }
+
+  function build(cues) {
+    return { cues, prefetchAfter: 0, jobs: new Map(), latency: 0 };
+  }
+
+  // 人工字幕：一条常是半句话，按句末标点合并成整句（不超过约两行中文、7 秒）
+  function fromLines(events) {
+    const lines = events.filter((event) => event.segs && Number.isFinite(event.tStartMs)).map((event) => ({
+      start: event.tStartMs,
+      end: event.tStartMs + (event.dDurationMs || 0),
+      text: event.segs.map((seg) => seg.utf8 || '').join('').replace(/\s+/g, ' ').trim()
+    })).filter((item) => item.text).sort((a, b) => a.start - b.start);
+    const cues = [];
+    for (const [index, item] of lines.entries()) {
+      if (item.end <= item.start) {
+        const next = lines[index + 1]?.start;
+        item.end = next > item.start ? Math.min(next, item.start + 5000) : item.start + 2500;
+      }
+      const last = cues.at(-1);
+      if (last && (last.start === item.start || (!endsSentence(last.text) && !TAG.test(last.text) && !TAG.test(item.text)
+        && !SPEAKER.test(item.text) && item.start - last.end < 1500 && width(last.text) + width(item.text) <= 84
+        && !(width(last.text) >= 40 && clause.test(last.text)) && item.end - last.start <= 7000))) {
+        last.text = joinLine(last.text, item.text);
+        last.end = Math.max(last.end, item.end);
+      } else {
+        cues.push({ ...item });
+      }
+    }
+    return cues;
+  }
+
+  // 自动字幕保留问答、换人和明显停顿的时间边界，避免把下一句提前显示。
+  function fromWords(events) {
+    const words = [];
+    for (const event of events) {
+      // aAppend 既可能是换行，也可能带有补充词，按实际文字过滤
+      if (!event.segs || !Number.isFinite(event.tStartMs)) continue;
+      event.segs.forEach((seg, index) => {
+        const text = (seg.utf8 || '').replace(/\n/g, ' ');
+        if (text.trim()) words.push({ at: event.tStartMs + (seg.tOffsetMs || 0), text: index === 0 ? text.trim() : text, first: index === 0 });
+      });
+    }
+    words.sort((a, b) => a.at - b.at);
+    const groups = [];
+    let current = null;
+    for (const word of words) {
+      const gap = current ? word.at - current.last : 0;
+      const size = current?.width || 0;
+      const next = width(word.text);
+      if (!current || (word.at > current.last && (TAG.test(word.text.trim()) || SPEAKER.test(word.text.trimStart()) ||
+        TAG.test(current.text.trimEnd()) || endsSentence(current.text.trimEnd()) ||
+        gap > 900 || size + next > 80 || word.at - current.start >= 6500 ||
+        (size >= 40 && (gap > 280 || clause.test(current.text.trimEnd())))))) {
+        if (current) groups.push(current);
+        current = { start: word.at, last: word.at, text: word.text.trim(), width: next };
+      } else {
+        current.text = word.first ? joinLine(current.text, word.text) : current.text + word.text;
+        current.width += next;
+        current.last = word.at;
+      }
+    }
+    if (current) groups.push(current);
+    return groups.map((group, index) => ({
+      start: group.start,
+      end: Math.min(groups[index + 1]?.start ?? Infinity, group.last + 2200),
+      text: group.text.replace(/\s+/g, ' ').trim()
+    }));
+  }
+
+  function findCue(cues, time) {
+    let low = 0;
+    let high = cues.length - 1;
+    let found = -1;
+    while (low <= high) {
+      const middle = (low + high) >> 1;
+      if (cues[middle].start <= time) { found = middle; low = middle + 1; } else high = middle - 1;
+    }
+    return found;
+  }
+
+  // 简体中文不用逗号和句号，改为一个空格；繁体中文只去掉句末的
+  function polish(text) {
+    let value = text.replace(/\s+/g, ' ').trim();
+    if (language === 'zh-CN') value = value.replace(/[，。]+/gu, ' ').replace(/(^|\s)呃+(?=\s|$)/gu, ' '); // “呃”是口头语，不上字幕
+    return value.replace(/[\s，。、]+$/u, '').replace(/ {2,}/g, ' ').trim();
+  }
+
+  function schedule(video, time, index) {
+    const { cues, prefetchAfter, jobs, latency } = track;
+    const now = Date.now();
+    // 暂停或失败冷却时只翻当下这一句。播放时按实际可观看秒数补足缓冲。
+    const rate = video.paused || video.ended || aiStale || now < prefetchAfter ? 0 : (video.playbackRate ?? 1);
+    const needed = cue => cue.tr === undefined && !cue.pending && (cue.retryAt ?? 0) <= now;
+    let first = index;
+    while (first < cues.length && !needed(cues[first])) {
+      if (!rate || first - index >= MAX_CUES / 2) return;
+      first += 1;
+    }
+    // 慢连接提前补下一批，仍遵守 16 句上限和暂停限制，首批不随网络延迟变大。
+    const lead = Math.max(REFILL_MS, Math.min(10000, latency * 2));
+    if (!cues[first] || cues[first].start > time + lead * rate) return;
+    // 首次播放或快进先发短批，给当前句保留一个额外并发位。续播仅批量补齐缺口。
+    const urgent = cues[first].start <= time;
+    if (jobs.size >= (urgent ? 3 : 2)) return;
+    const until = time + (urgent ? REFILL_MS : LOOKAHEAD_MS) * rate;
+    let end = first + 1;
+    const limit = Math.min(index + MAX_CUES, cues.length);
+    while (!cues[first].retried && end < limit && cues[end].start < until && needed(cues[end])) end++;
+    translateChunk(track, cues.slice(first, end), cues[first - 1]);
+  }
+
+  function notify(error, notice) {
+    if (!visible) return;
+    if (error) {
+      if (!captionError) toast.show(error, 'error');
+      captionError = true;
+    } else {
+      if (captionError) toast.clearCaption();
+      captionError = false;
+      if (notice && !warned) {
+        warned = true;
+        toast.show(notice, 'warn');
+      }
+    }
+  }
+
+  function translateChunk(current, part, previous) {
+    const run = generation;
+    const requestId = ++serial;
+    const started = Date.now();
+    for (const cue of part) cue.pending = true;
+    current.jobs.set(requestId, part);
+    const context = videoContext();
+    if (engine === 'ai' && (previous?.pending || previous?.tr) && part[0].start - previous.end < 1500) {
+      context.previous = previous.text.slice(-120);
+    }
+    Promise.resolve(send({ type: 'OT_TRANSLATE_TEXTS', requestId, target: language, engine, kind: 'subtitle', context, texts: part.map((cue) => escapeHTML(cue.text)) }))
+      .then((response) => {
+        if (run !== generation || !current.jobs.has(requestId)) return;
+        if (response?.error) throw new Error(response.error);
+        if (response?.translations?.length !== part.length) throw new Error('翻译服务连接中断');
+        const elapsed = Date.now() - started;
+        current.latency = current.latency ? (current.latency * 2 + elapsed) / 3 : elapsed;
+        part.forEach((cue, index) => {
+          const text = polish(decodeHTML(response.translations[index] || ''));
+          if (text || cue.retried) cue.tr = text;
+          else {
+            cue.retried = true;
+            cue.retryAt = Date.now() + 1000;
+          }
+        });
+        if (part.some(cue => cue.tr)) notify('', response.notice);
+        else if (part.every(cue => cue.tr === '')) notify('翻译服务未返回完整译文，请重试');
+      })
+      .catch((error) => {
+        if (run !== generation || !current.jobs.has(requestId)) return;
+        current.prefetchAfter = Date.now() + 5000;
+        for (const cue of part) {
+          if (cue.retried) cue.tr = '';
+          else cue.retryAt = current.prefetchAfter;
+        }
+        notify(error.message);
+      })
+      .finally(() => {
+        if (!current.jobs.delete(requestId)) return;
+        for (const cue of part) cue.pending = false;
+        if (track === current && part.includes(current.wanted) && current.wanted.tr !== undefined) tick(false);
+      });
+  }
+
+  // ----- 退回模式：读取播放器正在显示的字幕 -----
+  function startLive(cache = new Map()) {
+    live = { cache, pending: new Map(), last: '', changedAt: 0, nextRequest: 0, latest: null };
+  }
+
+  function readCaptions(playerEl) {
+    const container = playerEl.querySelector('.ytp-caption-window-container');
+    if (!container) return { text: '', rollup: false };
+    const lines = [...container.querySelectorAll('.caption-visual-line')];
+    const raw = lines.length ? lines.map((item) => item.textContent).join(' ') : container.textContent;
+    return { text: raw.replace(/\s+/g, ' ').trim(), rollup: Boolean(container.querySelector('.ytp-caption-window-rollup')) };
+  }
+
+  async function translateLive(state, text, key) {
+    const requestedAt = Date.now();
+    const requestId = ++serial;
+    state.pending.set(key, requestId);
+    try {
+      const context = videoContext();
+      if (state.previous) context.previous = state.previous;
+      const response = await send({ type: 'OT_TRANSLATE_TEXTS', requestId, target: language, engine, kind: 'subtitle', context, texts: [escapeHTML(text)] });
+      if (live !== state) return;
+      if (response?.error) throw new Error(response.error);
+      const tr = polish(decodeHTML(response?.translations?.[0] || ''));
+      if (!tr) {
+        if (state.key !== key) return;
+        state.empty = (state.empty || 0) + 1;
+        state.retryAt = Date.now() + 1500;
+        if (state.empty >= 2) notify('翻译服务未返回完整译文，请重试');
+        return;
+      }
+      notify('', response.notice);
+      state.cache.set(key, tr);
+      if (!state.latest || requestedAt > state.latest.requestedAt) state.latest = { text, tr, requestedAt };
+      while (state.cache.size > 400) state.cache.delete(state.cache.keys().next().value);
+      // 回包时重新核对播放器和当前字幕，省去下一轮 100 ms 轮询等待。
+      if (state.key === key) tick(false);
+    } catch (error) {
+      if (live !== state) return;
+      state.nextRequest = Date.now() + 3000;
+      notify(error.message);
+    } finally {
+      state.pending.delete(key);
+    }
+  }
+
+  // 滚动字幕即使连续更新也定期取样，避免永远等不到停顿。只沿用仍在画面里的前半句。
+  function liveText(playerEl, request = true, nativeChinese = false) {
+    const { text, rollup } = readCaptions(playerEl);
+    const now = Date.now();
+    if (aiStale && !track && text && text !== live.last) {
+      startLive();
+      aiStale = false;
+    }
+    if (text !== live.last) {
+      live.previous = engine === 'ai' && !rollup && live.last && now - live.seenAt < 1500 &&
+        (live.cache.has(live.key) || live.pending.has(live.key)) ? live.last.slice(-120) : '';
+      live.key = live.previous ? live.previous + '\0' + text : text;
+      live.last = text;
+      live.changedAt = now;
+      live.empty = live.retryAt = 0;
+    }
+    live.seenAt = now;
+    if (!text || (nativeChinese && /\p{Script=Han}/u.test(text)) || !/\p{L}/u.test(text.replace(/\p{Script=Han}/gu, ''))) return '';
+    if (live.cache.has(live.key)) return live.cache.get(live.key);
+    if (request && live.empty < 2 && now >= live.retryAt && now >= live.nextRequest && live.pending.size < 2 && !live.pending.has(live.key) &&
+      (!rollup || now - live.changedAt >= 200 || now - live.nextRequest >= 250)) {
+      live.nextRequest = now + (rollup ? 650 : 0);
+      translateLive(live, text, live.key);
+    }
+    const recent = live.latest;
+    if (!rollup || !recent || now - recent.requestedAt >= 3000) return '';
+    // 滚动换行后，原来的第一行可能离开画面，末尾几个词仍在下一行开头。
+    const tail = recent.text.split(' ').slice(-4).join(' ');
+    return text.includes(recent.text) || (tail.length >= 12 && text.includes(tail)) ? recent.tr : '';
+  }
+
+  // ----- 显示 -----
+  function hideNative(on) {
+    try {
+      if (!on && !hideSheet) return;
+      if (!hideSheet) {
+        hideSheet = new CSSStyleSheet();
+        hideSheet.replaceSync(':is(#movie_player, .html5-video-player):has(> ot-subtitles) .ytp-caption-window-container { opacity: 0 !important; }');
+      }
+      if (on === document.adoptedStyleSheets.includes(hideSheet)) return;
+      document.adoptedStyleSheets = on ? [...document.adoptedStyleSheets, hideSheet] : document.adoptedStyleSheets.filter((item) => item !== hideSheet);
+    } catch {}
+  }
+
+  function mount(playerEl) {
+    if (host?.isConnected && host.parentElement === playerEl) return true;
+    host?.remove();
+    host = document.createElement('ot-subtitles');
+    host.setAttribute('data-opentranslate-ignore', '');
+    const root = host.attachShadow({ mode: 'closed' });
+    try {
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(CSS);
+      root.adoptedStyleSheets = [sheet];
+    } catch {
+      const style = document.createElement('style');
+      style.textContent = CSS;
+      root.append(style);
+    }
+    wrap = document.createElement('div');
+    wrap.className = 'wrap';
+    wrap.hidden = true;
+    const text = document.createElement('div');
+    text.className = 'text';
+    line = document.createElement('span');
+    text.append(line);
+    wrap.append(text);
+    root.append(wrap);
+    mountHost(playerEl, host);
+    return true;
+  }
+
+  // 字体、字号、颜色、底色、位置跟随原生字幕（含用户在 YouTube 里改过的字幕样式）
+  function follow(playerEl) {
+    const height = playerEl.clientHeight || 360;
+    const segment = playerEl.querySelector('.ytp-caption-segment');
+    if (segment) {
+      const style = getComputedStyle(segment);
+      look = {
+        font: style.fontFamily.replace(/,\s*sans-serif\s*$/i, ''),
+        ratio: parseFloat(style.fontSize) / height,
+        color: style.color,
+        bg: style.backgroundColor,
+        weight: style.fontWeight,
+        shadow: style.textShadow
+      };
+    }
+    const controls = !playerEl.classList.contains('ytp-autohide');
+    const native = playerEl.querySelector('.caption-window');
+    if (native) {
+      const box = native.getBoundingClientRect();
+      if (box.height) offsets[controls] = Math.max(0, Math.round(playerEl.getBoundingClientRect().bottom - box.bottom));
+    }
+    wrap.style.setProperty('--font', `${look?.font || FONT}, ${CJK}`);
+    wrap.style.setProperty('--size', `${Math.max(14, Math.round((look?.ratio || 16 / 360) * height))}px`);
+    if (look) {
+      wrap.style.setProperty('--color', look.color);
+      wrap.style.setProperty('--bg', look.bg);
+      wrap.style.setProperty('--weight', look.weight);
+      wrap.style.setProperty('--shadow', look.shadow);
+    }
+    const bottom = Math.min(height * .8, offsets[controls] ?? Math.round(height * 0.02) + (controls ? 61 : 0));
+    const before = parseFloat(wrap.style.bottom) || 0;
+    if (bottom !== before) {
+      wrap.style.transition = reducedMotion?.matches ? 'none'
+        : bottom > before ? 'bottom .25s cubic-bezier(0, 0, .2, 1)' : 'bottom .1s cubic-bezier(.4, 0, 1, 1)';
+      wrap.style.bottom = `${bottom}px`;
+    }
+  }
+
+  function render(text) {
+    hideNative(Boolean(text));
+    if (!line) return;
+    if (line.textContent !== text) line.textContent = text;
+    if (wrap.hidden !== !text) wrap.hidden = !text;
+  }
+
+  function seeked() {
+    for (const requestId of live.pending.values()) send({ type: 'OT_CANCEL', kind: 'subtitle', requestId }).catch(() => {});
+    startLive(live.cache);
+    tick(true, true);
+  }
+
+  function watchVideo(video) {
+    if (watchedVideo === video) return;
+    watchedVideo?.removeEventListener?.('seeked', seeked);
+    watchedVideo = video;
+    watchedVideo?.addEventListener?.('seeked', seeked);
+  }
+
+  function tick(prefetch = true, seek = false) {
+    if (!visible) return;
+    if (document.hidden) return render('');
+    const id = videoId();
+    const url = trackUrls.get(id);
+    const key = url ? trackKey(url) : '';
+    if (id !== activeId || (activeKey && key !== activeKey)) {
+      if (id !== activeId) {
+        activatedButton = null;
+        look = null;
+        offsets = {};
+      }
+      reset(true);
+    } else if (language !== subtitleTarget()) reset();
+    activeId = id;
+    activeKey = key;
+
+    // 站内跳转、Shorts 滑动不一定发 yt-navigate-finish。每轮校验当前地址和活动播放器。
+    const playerEl = id ? player() : null;
+    const video = playerEl?.querySelector('video');
+    watchVideo(video);
+    if (!video || video.seeking || playerEl.classList.contains('ad-showing')) return render('');
+    mount(playerEl);
+    captionsOn(playerEl);
+
+    // 原生中文轨无需整轨翻译，若其中有完整外语字幕，仍可通过读屏补译。
+    const nativeChinese = /^zh\b/i.test(url?.searchParams.get('tlang') || url?.searchParams.get('lang') || '');
+    if (url && !nativeChinese && !track && !loading && attempted !== url &&
+      !url.searchParams.has('seq') && !url.searchParams.has('sq')) load(url);
+    let text = '';
+    let source = 'live';
+    if (track) {
+      const time = video.currentTime * 1000;
+      const index = findCue(track.cues, time);
+      if (aiStale && track.wanted !== track.cues[index]) reset();
+      const cue = track.cues[index];
+      if (seek || Math.abs(time - track.lastTime) > 2500) {
+        // 保留覆盖新位置的在途请求。其余任务立即让出名额，迟到的回包不能改写新任务。
+        for (const [requestId, part] of track.jobs) {
+          if (part.includes(cue) || (!video.paused && part[0].start > time && part[0].start - time <= REFILL_MS)) continue;
+          track.jobs.delete(requestId);
+          for (const item of part) item.pending = false;
+          send({ type: 'OT_CANCEL', kind: 'subtitle', requestId }).catch(() => {});
+        }
+      }
+      track.lastTime = time;
+      // 播放中相邻字幕之间不足两帧轮询的空隙，延续上一句，暂停时严格按时间轴。
+      const next = track.cues[index + 1];
+      const current = cue && (time < cue.end || (!video.paused && cue.tr && next && next.start - cue.end <= 160));
+      // 整轨迟到时，只让接管瞬间的这一句复用读屏 AI 结果，避免后续同文异义。
+      if (current && !Object.hasOwn(track, 'wanted') && cue.text === live.last) cue.liveKey = live.key;
+      track.wanted = cue;
+      const key = current && (engine === 'ai' ? cue.liveKey : cue.text);
+      if (key && cue.tr === undefined && live.cache.has(key)) cue.tr = live.cache.get(key);
+      if (prefetch) schedule(video, time, current && !live.pending.has(key) ? index : index + 1);
+      if (current) {
+        source = 'track';
+        if (cue.tr) text = cue.tr;
+        else if (key || cue.tr !== undefined) text = liveText(playerEl, false);
+      }
+    }
+    if (source === 'live') text = liveText(playerEl, prefetch && (!loading || !video.paused), nativeChinese);
+    if (host.dataset.source !== source) host.dataset.source = source;
+    if (text) follow(playerEl);
+    render(text);
+  }
+
+  function reset(sourceChanged = false) {
+    generation += 1;
+    if (track?.jobs.size || live?.pending.size) send({ type: 'OT_CANCEL', kind: 'subtitle' }).catch(() => {});
+    language = subtitleTarget();
+    aiStale = false;
+    if (warned || captionError) toast.clearCaption(true);
+    captionError = false;
+    warned = false;
+    loading?.abort();
+    loading = null;
+    attempted = null;
+    // 换服务或目标语言时可复用原始字幕。每次新建翻译任务，旧请求不会占用新视频的并发数。
+    track = !sourceChanged && track ? build(track.cues.map(({ start, end, text }) => ({ start, end, text }))) : null;
+    startLive();
+    render('');
+  }
+
+  function show() {
+    if (!enabled || visible) return;
+    visible = true;
+    if (!resources) {
+      resources = new PerformanceObserver((list) => remember(list.getEntries()));
+      try { resources.observe({ type: 'resource', buffered: true }); } catch {}
+    }
+    timer = setInterval(tick, 100);
+    tick();
+  }
+
+  // 查看原文时只暂停渲染和预译。恢复时 tick 会先校验视频和轨道，再复用已有译文。
+  function pause() {
+    if (!visible) return;
+    visible = false;
+    watchVideo(null);
+    clearInterval(timer);
+    timer = 0;
+    render('');
+    host?.remove();
+    host = wrap = line = null;
+  }
+
+  function hide() {
+    if (!enabled) return;
+    pause();
+    reset(true);
+    activatedButton = null;
+    resources?.disconnect();
+    resources = null;
+    enabled = false;
+  }
+
+  return {
+    player,
+    isVisible: () => visible,
+    start(options = {}) {
+      if (!isYouTube() || window !== top) return;
+      const nextEngine = options.subtitleEngine || engine;
+      const changed = !enabled || aiStale || language !== subtitleTarget() || nextEngine !== engine;
+      enabled = true;
+      engine = nextEngine;
+      if (changed) reset();
+      if (!visible && !options.paused) show();
+    },
+    setEngine(value, aiChanged = false) {
+      // 编辑术语或模型时不反复翻译暂停画面，等下一句或主动开启时生效。
+      if (aiChanged && engine === 'ai' && enabled) aiStale = true;
+      if (!value || value === engine) return;
+      engine = value;
+      if (enabled) reset();
+    },
+    pause,
+    hide,
+    destroy: hide
+  };
+};

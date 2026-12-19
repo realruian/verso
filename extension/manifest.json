@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Verso",
-  "version": "2.4.12",
+  "version": "2.5.0",
   "default_locale": "zh_CN",
   "description": "__MSG_description__",
   "minimum_chrome_version": "116",
@@ -61,6 +61,7 @@
         "shared/ui-icons.js",
         "shared/appearance.js",
         "content/video-tracks.js",
+        "content/youtube.js",
         "content/content.js"
       ],
       "run_at": "document_start"

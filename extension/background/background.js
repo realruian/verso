@@ -55,16 +55,18 @@ function mainFrameStatus(tabId) {
 }
 
 const contentFiles = chrome.runtime.getManifest().content_scripts[0].js;
+const pageFiles = contentFiles.filter(file => file !== 'content/youtube.js');
 async function inject(tabId) {
   const tab = await chrome.tabs.get(tabId);
   const url = tab.url || '';
   const restricted = OpenTranslate.restriction(url);
   if (restricted) throw new Error(restricted);
+  const files = !url || /(^|\.)youtube\.com$/.test(new URL(url).hostname) ? contentFiles : pageFiles;
   try {
-    await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: contentFiles });
+    await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files });
   } catch {
     try {
-      await chrome.scripting.executeScript({ target: { tabId }, files: contentFiles });
+      await chrome.scripting.executeScript({ target: { tabId }, files });
     } catch {
       if (/^file:/i.test(url)) throw new Error('请在扩展详情页开启“允许访问文件网址”');
       if (/\.pdf($|[?#])/i.test(url)) throw new Error('暂不支持翻译 PDF');
