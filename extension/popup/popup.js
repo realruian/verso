@@ -2,6 +2,7 @@
 const $ = selector => document.querySelector(selector);
 const { t, problem } = OpenTranslate;
 OpenTranslate.addMessages({
+  '页面响应超时，请重试或刷新网页。': 'Page timed out. Try again or reload the page.',
   '设置': 'Settings', '网页': 'Page', '视频': 'Video', '翻译为': 'Translate to',
   '自动检测': 'Auto-detect', '显示方式': 'Display', '双语对照': 'Bilingual', '仅译文': 'Translation only',
   '网页翻译': 'Translator', '随滚动翻译': 'Translate as you scroll',
@@ -37,7 +38,22 @@ let retryRequest;
 let successTimer;
 let successHidden = false;
 let page = { mode: 'idle' };
-const send = message => chrome.runtime.sendMessage(message).catch(error => ({ error: error.message }));
+// 这里只等页面指令的确认，正文翻译由内容脚本独立执行。
+async function send(message) {
+  let timer;
+  try {
+    return await Promise.race([
+      chrome.runtime.sendMessage(message),
+      new Promise(resolve => {
+        timer = setTimeout(() => resolve({ error: '页面响应超时，请重试或刷新网页。' }), 8000);
+      })
+    ]);
+  } catch (error) {
+    return { error: error.message };
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 function hostLabel(url) {
   try {
@@ -51,7 +67,7 @@ function hostLabel(url) {
 function feedback() {
   if (blocked || failure) {
     const text = blocked || failure;
-    if (['保存失败，请重试', '无法读取当前页面，请重新打开 Verso。', '当前页面没有可翻译的文字。', '无法打开，请从扩展设置中查看。'].includes(text)) {
+    if (['页面响应超时，请重试或刷新网页。', '保存失败，请重试', '无法读取当前页面，请重新打开 Verso。', '当前页面没有可翻译的文字。', '无法打开，请从扩展设置中查看。'].includes(text)) {
       return { message: t(text) };
     }
     return problem(text);

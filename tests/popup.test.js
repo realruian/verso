@@ -88,7 +88,7 @@ async function popup({
       async sendMessage(message) {
         if (message.type === 'OT_GET_STATE') return status();
         p.commands.push(message);
-        return { ok: true };
+        return p.reply || { ok: true };
       }
     }
   };
@@ -288,4 +288,24 @@ test('无需翻译和嵌入内容受限使用不同提示，部分完成时不�
   assert.equal(p.$('#status').textContent, '有 2 处嵌入内容无法翻译。');
   assert.equal(p.$('#feedback').hidden, false);
   assert.equal(p.$('#host').textContent, 'example.org');
+});
+
+test('启动确认丢失后恢复按钮，迟到的成功消息不关闭弹窗，可以再次启动', async () => {
+  const p = await popup();
+  const stalled = deferred();
+  p.reply = stalled.promise;
+  const button = p.$('#primary');
+  button.dispatchEvent(new Event('click'));
+  assert.equal(button.disabled, true);
+  p.expire();
+  await settle();
+  assert.equal(button.disabled, false);
+  assert.match(p.$('#status').textContent, /超时/);
+  stalled.resolve({ ok: true });
+  await settle();
+  assert.ok(!p.closed);
+  p.reply = null;
+  button.dispatchEvent(new Event('click'));
+  await settle();
+  assert.equal(p.closed, true);
 });

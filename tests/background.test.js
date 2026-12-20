@@ -53,7 +53,7 @@ function extension(browserLanguage = 'zh-CN') {
     }
   };
   const context = {
-    chrome, URL, AbortController, importScripts() {}, OpenTranslateProviders: providers,
+    chrome, URL, setTimeout, clearTimeout, AbortController, importScripts() {}, OpenTranslateProviders: providers,
     VersoToolbar: {
       busy(id, active, state) { toolbar.set(id, { active, ...state }); },
       forget(id) { toolbar.delete(id); }
@@ -65,7 +65,7 @@ function extension(browserLanguage = 'zh-CN') {
     if (!receive(request, { tab: { id }, frameId }, resolve)) resolve();
   });
   return { send, calls, settings, installed, clicked, command, menus, statuses, injected,
-    startup, changed, updated, removed, menuUpdates, toolbar, providers, runtime: chrome.runtime, tabs: chrome.tabs };
+    startup, changed, updated, removed, menuUpdates, toolbar, providers, scripting: chrome.scripting, runtime: chrome.runtime, tabs: chrome.tabs };
 }
 
 test('普通网页不注入 YouTube 专用模块，单开字幕不触发网页翻译', async () => {
@@ -313,4 +313,19 @@ test('在已打开的 YouTube 页面按清单顺序加载专用字幕模块', as
   const scripts = manifest.content_scripts[0].js;
   assert.deepEqual(calls[0], scripts);
   assert.equal(scripts.at(-2), 'content/youtube.js');
+});
+
+test('嵌入页面一直未就绪时从主页面启动，迟到的注入不重复翻译', { timeout: 2500 }, async () => {
+  const { scripting, calls, send } = extension();
+  let finish;
+  const targets = [];
+  scripting.executeScript = async ({ target, injectImmediately }) => {
+    targets.push([target.tabId, !!target.allFrames, injectImmediately]);
+    if (target.allFrames) await new Promise(resolve => { finish = resolve; });
+  };
+  assert.equal((await send({ type: 'OT_START', tabId: 17 })).ok, true);
+  assert.deepEqual(targets, [[17, true, true], [17, false, true]]);
+  finish();
+  await settle();
+  assert.equal(calls.filter(call => call.message?.type === 'OT_TRANSLATE').length, 1);
 });

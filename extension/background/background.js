@@ -56,6 +56,20 @@ function mainFrameStatus(tabId) {
 
 const contentFiles = chrome.runtime.getManifest().content_scripts[0].js;
 const pageFiles = contentFiles.filter(file => file !== 'content/youtube.js');
+async function injectWithin(target, files, milliseconds) {
+  let timer;
+  try {
+    await Promise.race([
+      chrome.scripting.executeScript({ target, files, injectImmediately: true }),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Injection timed out')), milliseconds);
+      })
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function inject(tabId) {
   const tab = await chrome.tabs.get(tabId);
   const url = tab.url || '';
@@ -63,10 +77,12 @@ async function inject(tabId) {
   if (restricted) throw new Error(restricted);
   const files = !url || /(^|\.)youtube\.com$/.test(new URL(url).hostname) ? contentFiles : pageFiles;
   try {
-    await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files });
+    // 慢 iframe 不应挡住正文。迟到的注入由内容脚本的 alive 检查去重，
+    // 只有本函数返回后才会发送一次翻译指令。
+    await injectWithin({ tabId, allFrames: true }, files, 500);
   } catch {
     try {
-      await chrome.scripting.executeScript({ target: { tabId }, files });
+      await injectWithin({ tabId }, files, 4000);
     } catch {
       if (/^file:/i.test(url)) throw new Error('请在扩展详情页开启“允许访问文件网址”');
       if (/\.pdf($|[?#])/i.test(url)) throw new Error('暂不支持翻译 PDF');
