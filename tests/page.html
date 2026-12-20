@@ -513,7 +513,11 @@
     await until(() => release.length);
     last.scrollIntoView();
     await until(() => release.length === 2);
-    check('滚动停下后撤销远离视口的旧批次', ids[0] != null && cancellations.some(c => c.requestId === ids[0] && c.kind === 'page'));
+    // Chromium 可在派发滚动停止事件前先通知新视口。两个请求都保持挂起，
+    // 独立等待首批的取消信号，不能把第二批发出当作滚动已停止。
+    const firstCancelled = () => ids[0] != null && cancellations.some(c => c.requestId === ids[0] && c.kind === 'page');
+    await until(firstCancelled, 700).catch(() => {});
+    check('滚动停下后撤销远离视口的旧批次', firstCancelled());
     mode('original');
     check('切回原文立即撤销剩余网页请求', cancellations.length === 2 && cancellations.every(c => c.kind === 'page'));
     hold = '';
