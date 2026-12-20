@@ -615,7 +615,8 @@
       return { translations: request.texts.map(text => text === 'Article text' ? '正文' : null) };
     };
     start();
-    await until(() => statusOfPage().mode === 'error');
+    // 状态更新和成功段落的下一帧绘制可以分开完成。
+    await until(() => statusOfPage().mode === 'error' && article.textContent === '正文');
     check('正文成功，临时卡片失败', article.textContent === '正文' && statusOfPage().failed === 2);
     first.remove();
     await until(() => statusOfPage().failed === 1, 6000);
