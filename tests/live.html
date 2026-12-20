@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Verso live check</title>
+<style>body{max-width:760px;margin:2em auto;font:20px/1.6 system-ui}video{width:100%}section{min-height:100vh}</style>
+<h1>Reading an article with captions</h1>
+<p id="intro">The article explains how to switch between languages while watching a video.</p>
+<video muted playsinline controls></video>
+<p translate="no">Keep this sentence unchanged.</p>
+<main></main>
+<script>
+  // Use the installed extension and a native track. No mock extension API or external media.
+  const video = document.querySelector('video');
+  const canvas = document.createElement('canvas');
+  canvas.width = 640;
+  canvas.height = 360;
+  const ctx = canvas.getContext('2d');
+  setInterval(() => {
+    ctx.fillStyle = '#24344a';
+    ctx.fillRect(0, 0, 640, 360);
+    ctx.fillStyle = '#82c9ff';
+    ctx.fillRect(0, 0, 640 * (video.currentTime % 12) / 12, 8);
+  }, 200);
+  video.srcObject = canvas.captureStream(5);
+  video.muted = true;
+  const track = video.addTextTrack('subtitles', 'English', 'en');
+  track.mode = 'showing';
+  for (let i = 0; i < 120; i++) {
+    track.addCue(new VTTCue(i * 6, i * 6 + 6, i % 2 ? 'The next train arrives in ten minutes.' : 'Welcome to the train station.'));
+  }
+  video.play().catch(() => {});
+  for (let i = 1; i <= 30; i++) {
+    const section = document.createElement('section');
+    section.textContent = 'Chapter ' + i + ' describes the journey through the mountains and the villages along the railway.';
+    document.querySelector('main').append(section);
+  }
+</script>

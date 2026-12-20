@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Verso",
-  "version": "2.5.9",
+  "version": "2.5.11",
   "default_locale": "zh_CN",
   "description": "__MSG_description__",
   "minimum_chrome_version": "116",

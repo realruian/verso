@@ -260,6 +260,8 @@
       // 只在量词和百分比等上下文解析中文数字。
       plain = plain.replace(/百分之\s*([一二两兩三四五六七八九十]{1,3}|\d+(?:\.\d+)?)/g,
         (_, n) => chineseNumber(n) + '%')
+        .replace(/第([一二三四五六七八九]?十[一二三四五六七八九]?|[一二三四五六七八九])(?=[章节節])/g,
+          (_, ordinal) => '第' + chineseNumber(ordinal))
         .replace(/[一二两兩三四五六七八九十]{1,3}(?=[个個件条條岁歲天年月日次分秒%]|小[时時]|$|[，。！？\s])/g, chineseNumber)
         .replace(/美元|美金|US\$|USD|\bdollars?\b/gi, '$').replace(/欧元|歐元|EUR|\beuros?\b/gi, '€').replace(/英镑|英鎊|GBP/gi, '£')
         .replace(/人民币|人民幣|日元|日圆|日圓|CNY|JPY|元/gi, '¥')
@@ -295,10 +297,53 @@
     return true;
   }
 
+  // 一些服务会重复链接编号。仅把损坏段落的可译片段重新合批一次，再按原位置组装。
+  async function repairGoogleMarkup(texts, values, target, options) {
+    const pending = [], repairs = [];
+    texts.forEach((text, i) => {
+      if (values[i] || !text.startsWith('<a i=0')) return;
+      const parts = [...text.matchAll(/(<a i=\d+(?: class="notranslate")?>)(.*?)<\/a>/gs)];
+      if (parts.length < 2 || parts.map(m => m[0]).join('') !== text) return;
+      // 链接前后有普通正文时，保留句子上下文，只让服务标注中间片段。
+      if (parts.length === 3 && !parts.some(m => m[1].includes('notranslate'))) {
+        const sentence = parts[0][2] + ' ' + parts[1][0] + ' ' + parts[2][2];
+        repairs.push({ i, sentence: pending.push(sentence) - 1 });
+        return;
+      }
+      const slots = parts.map(([raw, tag, part]) => {
+        if (tag.includes('notranslate') || !/\p{L}/u.test(part)) return { raw };
+        return { tag, index: pending.push(part) - 1 };
+      });
+      repairs.push({ i, slots });
+    });
+    if (!pending.length) return;
+    let results;
+    try {
+      results = await runBatches(pending, 8000, 128, batch => googleBatch(batch, target, options, false));
+    } catch {
+      options.signal?.throwIfAborted();
+      return; // 不让补译失败影响同批的成功项
+    }
+    for (const { i, slots, sentence } of repairs) {
+      if (sentence !== undefined) {
+        const match = results[sentence]?.match(/^([^<>]+)(<a i=["']?1["']?>[^<>]+<\/a>)([^<>]+)$/);
+        if (match) {
+          const html = '<a i=0>' + match[1] + '</a>' + match[2] + '<a i=2>' + match[3] + '</a>';
+          values[i] = googleValue(texts[i], html, target, options);
+        }
+        continue;
+      }
+      if (slots.some(s => !s.raw && !results[s.index])) continue;
+      const html = slots.map(s => s.raw || s.tag + results[s.index] + '</a>').join('');
+      values[i] = googleValue(texts[i], html, target, options);
+    }
+  }
+
   // Google：一次请求翻译整批，format=html 保留 <a i=N> 行内标记
-  async function googleBatch(texts, target, options) {
+  async function googleBatch(texts, target, options, repair = true) {
     const body = new URLSearchParams();
-    for (const text of texts) body.append('q', text);
+    const encoded = texts.map(text => options.protect ? protectNames(text) : { text, names: [] });
+    for (const item of encoded) body.append('q', item.text);
     const data = await fetchJSON(googleGate, `${GOOGLE_URL}?client=gtx&sl=auto&tl=${encodeURIComponent(target)}&format=html`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
@@ -309,8 +354,9 @@
     if (list.length !== texts.length) throw new Error('Google 翻译返回的条数不一致');
     const values = list.map(item => Array.isArray(item) ? item[0] : item);
     if (!values.some(validText)) throw new Error('Google 翻译返回了空白或非文本结果');
-    return values.map((value, i) => preserved(texts[i], value, target) &&
-      (!target.startsWith('zh') || !echoed(texts[i], value, {}, options.kind)) ? value : '');
+    const checked = values.map((value, i) => googleValue(texts[i], restoreNames(value, encoded[i].names), target, options));
+    if (repair && options.kind === 'page') await repairGoogleMarkup(texts, checked, target, options);
+    return checked;
   }
 
   function google(texts, target, options) {
@@ -387,6 +433,40 @@
   const bounded = pattern => '(?<!' + identifier + ')(?:' + pattern + ')(?!' + identifier + ')';
   const wholeTerms = forms => new RegExp(bounded(
     [...forms].sort((a, b) => b.length - a.length).map(escapeTerm).join('|')), 'gu');
+
+  // Google 会将部分应用名当作普通动词或数量。只保护完整、区分大小写的专名。
+  const googleNames = new RegExp(bounded([
+    'Ask9to5Mac', '9to5Mac', '9to5Google', 'Disbar', 'iPhone Mirroring',
+    ...Object.values(OpenTranslate.recommendedTerms ?? {}).flat()
+      .filter(([, translation]) => !translation).map(([name]) => name)
+  ].sort((a, b) => b.length - a.length).map(escapeTerm).join('|')), 'gu');
+  function protectNames(text) {
+    const names = [];
+    if (/VXKEEP\d+XV/i.test(text)) return { text, names };
+    const encoded = text.split(/(<[^>]*>|https?:\/\/[^\s<>]+)/g).map((part, i) =>
+      i % 2 ? part : part.replace(googleNames, name => 'VXKEEP' + (names.push(name) - 1) + 'XV')).join('');
+    return { text: encoded, names };
+  }
+
+  function restoreNames(value, names) {
+    if (!names.length || !validText(value)) return value;
+    const seen = new Set();
+    let invalid = false;
+    const clean = value.replace(/VXKEEP(\d+)XV/gi, (_, id) => {
+      if (seen.has(id) || !names[id]) invalid = true;
+      seen.add(id);
+      return names[id] || '';
+    });
+    return invalid || seen.size !== names.length ? '' : clean;
+  }
+
+  function googleValue(source, value, target, { kind, protect }) {
+    if (!preserved(source, value, target)) return '';
+    // 品牌中的小写字母（如 Ask9to5Mac 的 to）不是英文句子的依据。
+    const plain = text => protect ? text.replace(googleNames, '') : text;
+    if (target.startsWith('zh') && echoed(plain(source), plain(value), {}, kind)) return '';
+    return value;
+  }
 
   // One scan per batch, with longer phrases first. Only the listed forms share an entry.
   let termIndex;
@@ -720,9 +800,10 @@
     return request(texts, labels);
 
     async function request(texts, labels) {
-      const viaGoogle = (items = texts, owner = signal) => cached(items, `g|${target}|`, googlePending[kind],
+      const protect = config.useRecommendedGlossary !== false;
+      const viaGoogle = (items = texts, owner = signal) => cached(items, `g2|${target}|${protect}|`, googlePending[kind],
         (pending, _, shared) => google(pending, target, {
-          kind, signal: shared, prefetch: options.prefetch, allowed: engine === 'ai' ? allowFallback : undefined
+          kind, protect, signal: shared, prefetch: options.prefetch, allowed: engine === 'ai' ? allowFallback : undefined
         }),
         null, kind === 'page' ? () => [] : null, owner);
       const recover = (items, owner) => allowFallback() ? viaGoogle(items, owner).catch(() => []) : [];

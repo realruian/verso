@@ -998,3 +998,58 @@ test('仅在相关批次加强语气、归因和字幕价格约束', async () =>
   assert.match(prompts[1], /price verbatim/);
   assert.doesNotMatch(prompts[2], /emoji|attribution|price verbatim|standalone controls/);
 });
+
+test('中文章节序号和原文数字相符才接受，错误章节仍被拦截', async () => {
+  const { run } = setup(() => ['第一章介绍车站。', '第十二章介绍铁路。', '第三章介绍旅程。', '第十章介绍村庄。']);
+  assert.deepEqual(await run(['Chapter 1 describes the station.', 'Chapter 12 describes the railway.',
+    'Chapter 2 describes the journey.', 'Chapter 10 describes the villages.'], 'page'),
+    ['第一章介绍车站。', '第十二章介绍铁路。', '', '第十章介绍村庄。']);
+});
+
+test('Google 保留多次出现的应用名和带数字的品牌名，拒绝重复或遗漏的占位符', async () => {
+  const p = setup(() => []);
+  const requests = [];
+  p.context.fetch = async (_, init) => {
+    requests.push(init.body.getAll('q'));
+    return { ok: true, json: async () => [
+      ['从设置中移除 VXKEEP0XV，然后打开 VXKEEP1XV。'],
+      ['VXKEEP0XV 每日'], ['VXKEEP0XV VXKEEP0XV'], ['禁止'], ['VXKEEP0XV'],
+      ['请访问 https://example.org/Disbar 和 DisbarKit']
+    ] };
+  };
+  const result = await p.run(['Remove Disbar then open Disbar.', '9to5Mac Daily', 'Remove Disbar',
+    'Choose Disbar', 'Ask9to5Mac', 'Visit https://example.org/Disbar and DisbarKit'], 'page', {}, 'google');
+  assert.deepEqual(requests[0].slice(0,2), ['Remove VXKEEP0XV then open VXKEEP1XV.', 'VXKEEP0XV Daily']);
+  assert.equal(requests[0].at(-1), 'Visit https://example.org/Disbar and DisbarKit');
+  assert.deepEqual(result, ['从设置中移除 Disbar，然后打开 Disbar。', '9to5Mac 每日', '', '', 'Ask9to5Mac',
+    '请访问 https://example.org/Disbar 和 DisbarKit']);
+});
+
+test('Google 重复链接编号时只重译有问题的一句，保留链接、版本号和原有顺序', async () => {
+  const p = setup(() => []);
+  const calls = [];
+  p.context.fetch = async (_, init) => {
+    calls.push(init.body.getAll('q'));
+    return { ok: true, json: async () => calls.length === 1
+      ? [['标题'], ['<a i=0>最近</a><a i=1>更新</a><a i=2>详情</a><a i=2>1.3.4</a>']]
+      : [['查看<a i="1">更新</a>，版本为 1.3.4。']] };
+  };
+  const html = '<a i=0>Read</a><a i=1>updates</a><a i=2>for version 1.3.4.</a>';
+  const inputs = ['Title', html];
+  const expected = ['标题', '<a i=0>查看</a><a i="1">更新</a><a i=2>，版本为 1.3.4。</a>'];
+  assert.deepEqual(await p.run(inputs, 'page', {}, 'google'), expected);
+  assert.deepEqual(await p.run(inputs, 'page', {}, 'google'), expected);
+  assert.deepEqual(calls, [inputs, ['Read <a i=1>updates</a> for version 1.3.4.']]);
+});
+
+test('Google 按片段补译时跳过代码，并在编号或数字仍不完整时保留失败状态', async () => {
+  const p = setup(() => []);
+  const calls = [];
+  p.context.fetch = async (_, init) => {
+    calls.push(init.body.getAll('q'));
+    return { ok: true, json: async () => calls.length === 1 ? [['缺失'], ['缺失']] : [['运行'], ['版本']] };
+  };
+  const inputs = ['<a i=0>Run</a><a i=1 class="notranslate">npm test</a>', '<a i=0>Version 4</a><a i=1>5</a>'];
+  assert.deepEqual(await p.run(inputs, 'page', {}, 'google'), ['<a i=0>运行</a><a i=1 class="notranslate">npm test</a>', '']);
+  assert.deepEqual(calls, [inputs, ['Run', 'Version 4']]);
+});

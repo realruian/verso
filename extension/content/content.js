@@ -138,7 +138,11 @@
     if (!old) total++;
     else if (!next) total--;
     if (old === DONE) completed--;
-    if (old === FAILED) failed--;
+    if (old === FAILED) {
+      failed--;
+      // 删除动态内容时可能没有新请求来触发 finish，仍需更新页面和弹窗。
+      if (mode === 'error') schedulePump();
+    }
     if (next === DONE) completed++;
     if (next === FAILED) failed++;
     unit.state = next;
@@ -751,6 +755,7 @@
   function finish() {
     const first = mode === 'translating';
     const recovered = mode === 'error' && !failed;
+    if (!failed) lastError = '';
     const newError = failed && mode !== 'error';
     if (!total) {
       mode = 'translated';
@@ -967,6 +972,13 @@
     if (value !== record.source && !(node || el).isConnected) return;
     if (node) {
       if (node.data !== record.shown) return;
+      // 部分站点使用 ::before { content: attr(attr-title) } 叠画标题轮廓。
+      // 仅同步与可见原文一致的副本，页面自己改写后的属性不能覆盖。
+      const heading = node.parentElement?.closest('h1[attr-title],h2[attr-title],h3[attr-title],h4[attr-title],h5[attr-title],h6[attr-title]');
+      if (heading && heading.textContent.trim() === record.shown.trim() &&
+          heading.getAttribute('attr-title') === record.shown.trim()) {
+        heading.setAttribute('attr-title', value.trim());
+      }
       node.data = value;
     } else {
       if (!attributeAllowed(el, attr) || el.getAttribute(attr) !== record.shown) return;
@@ -1412,7 +1424,7 @@
       if (view.action) fix.textContent = ui.t({ retry: '重试', services: '检查翻译服务', reload: '刷新页面' }[view.action]);
       announce.textContent = label.title = description;
       label.textContent = kind === 'success' ? ui.t('已翻译') : description;
-      update();
+      if (kind === 'busy') update();
     }
 
     async function recover() {
@@ -1479,6 +1491,11 @@
     }
 
     function update() {
+      if (view?.page && view.kind === 'error' && mode === 'error' && failed && view.count !== failed) {
+        view.count = failed;
+        copy();
+        return;
+      }
       if (!box?.matches('.on.busy') || mode !== 'translating') return;
       const full = scope === 'full' && total;
       const value = full && completed ? Math.floor(100 * completed / total) + '%'

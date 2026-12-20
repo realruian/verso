@@ -602,6 +602,44 @@
     await until(() => statusOfPage().mode === 'translated' && other.textContent.includes('訳'));
     check('重试只请求缺失的段落', JSON.stringify(calls.at(-1).texts) === '["Plain text"]');
   }
+  async function removedErrors() {
+    fixture.innerHTML = '<p>Article text</p><p>Temporary card</p><p>Another card</p>';
+    const [article, first, last] = fixture.children;
+    const send = chrome.runtime.sendMessage;
+    chrome.runtime.sendMessage = async request => {
+      if (request.type !== 'OT_TRANSLATE_TEXTS') return send(request);
+      return { translations: request.texts.map(text => text === 'Article text' ? '正文' : null) };
+    };
+    start();
+    await until(() => statusOfPage().mode === 'error');
+    check('正文成功，临时卡片失败', article.textContent === '正文' && statusOfPage().failed === 2);
+    first.remove();
+    await until(() => statusOfPage().failed === 1, 6000);
+    await new Promise(resolve => setTimeout(resolve, 150));
+    check('移除一张卡片后错误数同步', statusOfPage().message.startsWith('1 段未完成'));
+    last.remove();
+    await until(() => !statusOfPage().failed, 6000);
+    await new Promise(resolve => setTimeout(resolve, 150));
+    const state = statusOfPage();
+    check('最后的失败内容离开页面后清除旧提示', state.mode === 'translated' && !state.error && !state.message.includes('未完成'));
+  }
+  async function mirroredHeadings() {
+    fixture.innerHTML = '<style>h2::before{content:attr(attr-title)}</style>' +
+      '<h2 attr-title="Podcasts">Podcasts</h2><h2 attr-title="Guides"><span>Guides</span></h2>' +
+      '<h2 attr-title="metadata">Videos</h2>';
+    const [a,b,c] = fixture.querySelectorAll('h2');
+    const same = el => getComputedStyle(el, '::before').content === JSON.stringify(el.innerText);
+    start('zh-CN', 'bilingual');
+    await until(() => a.innerText === '译' && b.innerText === '译');
+    check('标题与 CSS 轮廓同步翻译', same(a) && same(b));
+    check('不同于标题的原始属性不修改', c.getAttribute('attr-title') === 'metadata');
+    mode('original');
+    check('恢复原文同时恢复轮廓', same(a) && same(b) && a.innerText === 'Podcasts');
+    mode('translated');
+    b.setAttribute('attr-title', 'New metadata');
+    mode('original');
+    check('不覆盖网站新写入的属性', b.getAttribute('attr-title') === 'New metadata');
+  }
   async function reading() {
     fixture.innerHTML = '<h2>Reading across languages</h2><p>Read this <a href="#fixture" rel="nofollow"><strong>short guide</strong></a> <em>today</em> with <code>npm test</code>.</p>' +
       '<button>Show more results</button><div style="height:20px;overflow:hidden">A small fixed card</div>';
@@ -885,7 +923,7 @@
     return { count, scanMs: +scan.toFixed(1), switchProbeMs: +switchMs.toFixed(1), requests: calls.length, statusMs: +statusMs.toFixed(2) };
   }
   (async () => {
-    const scenarios = { regression, latency, bench: benchmark, lazy, sidebar, fling, late, recycle, empty, fields, dynamic, repeated, areas, topics, interrupt, churn, retry, reading, viewport, services, toast, speed, position, memory };
+    const scenarios = { regression, latency, bench: benchmark, lazy, sidebar, fling, late, recycle, empty, fields, dynamic, repeated, areas, topics, interrupt, churn, retry, removedErrors, mirroredHeadings, reading, viewport, services, toast, speed, position, memory };
     // 导航到新文档，使每个场景独占顶层视口，避免滚动位置、脚本单例和计时器串扰。
     const suite = new URLSearchParams(location.search).get('suite');
     const key = 'verso-test-results';

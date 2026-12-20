@@ -40,6 +40,12 @@ jobs:
           cd dist
           sha256sum --check Verso-*.zip.sha256
           unzip -t Verso-*.zip
+      - name: Test the installation ZIP and browser scenarios
+        run: |
+          npm install --prefix "$RUNNER_TEMP/verso-browser" --ignore-scripts --no-audit --no-fund playwright-core@1.65.2
+          export NODE_PATH="$RUNNER_TEMP/verso-browser/node_modules"
+          node "$NODE_PATH/playwright-core/cli.js" install chromium --no-shell
+          node scripts/browser-check.js
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'push' && github.ref_type == 'tag'
         with:

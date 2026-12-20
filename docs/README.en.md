@@ -27,7 +27,7 @@ Google Translate works out of the box without an API key. You can choose a diffe
 - **Context-aware translation.** For short labels, the model can use the page title, description and section context. In the [evaluation samples](../tests/evaluation/2.5.0.md), it translated `Resume` as 继续播放 in a media player, 继续下载 in a download manager and 简历 on a job application.
 - **Terminology.** The [built-in AI glossary for Simplified Chinese](../extension/shared/glossary.js) includes 200 entries across six categories and recognizes common plurals and spelling variants. Your own rules take priority and can keep product names unchanged.
 - **Reading and playback priority.** Verso prioritizes captions over page text. On long pages, it translates visible paragraphs first, preloads nearby text and picks up new comments as they appear.
-- **On-demand loading.** Regular pages load the translation script when you start translating. The YouTube player module loads only on YouTube. The 2.5.9 ZIP is approximately **397 KiB**.
+- **On-demand loading.** Regular pages load the translation script when you start translating. The YouTube player module loads only on YouTube. The 2.5.11 ZIP is approximately **402 KiB**.
 
 In a [prompt evaluation on 600 public samples](#performance-and-evaluation), 2.5.0 used **23.1% fewer input tokens** than 2.4.12.
 
