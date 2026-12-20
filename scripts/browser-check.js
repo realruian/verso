@@ -95,7 +95,16 @@ async function check() {
   });
   try {
     context.setDefaultTimeout(12000);
-    const page = context.pages()[0];
+    // Chrome may reuse the initial blank tab for the first-run options page.
+    // Wait for that navigation before opening a dedicated fixture tab.
+    const installed = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
+    const optionsURL = new URL('/' + manifest.options_page, installed.url()).href;
+    const deadline = Date.now() + 12000;
+    while (!context.pages().some(tab => tab.url() === optionsURL)) {
+      if (Date.now() >= deadline) throw new Error('First-run options page did not open');
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    const page = await context.newPage();
     await context.route('**/*', route => {
       const url = new URL(route.request().url());
       if (url.protocol === 'chrome-extension:') return route.continue();
