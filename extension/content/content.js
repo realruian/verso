@@ -2076,7 +2076,7 @@
       button.setAttribute('aria-label', ui.t('Verso 中文字幕'));
       button.setAttribute('aria-pressed', String(visible));
       button.title = ui.t(visible ? 'Verso · 中文字幕已开启' : 'Verso · 中文字幕已关闭');
-      icon.style.opacity = visible ? '1' : '.72';
+      icon.style.opacity = visible ? '1' : '.4';
       icon.style.transition = reducedMotion?.matches ? 'none' : 'opacity 120ms ease';
     }
 

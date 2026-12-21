@@ -188,13 +188,13 @@ test('Verso 标志按钮紧邻原生 CC，点击同步视觉状态、aria、字�
   assert.equal(p.logo.children[0].localName, 'image');
   assert.match(p.logo.children[0].getAttribute('href'), /^data:image\/png;base64,iVBOR/);
   assert.equal(p.logo.getAttribute('aria-hidden'), 'true');
-  const off = p.logo.style.opacity;
+  assert.equal(Number(p.logo.style.opacity), 0.4);
   button.dispatchEvent(new Event('click'));
   assert.equal(button.getAttribute('aria-pressed'), 'true');
-  assert.notEqual(p.logo.style.opacity, off);
+  assert.equal(Number(p.logo.style.opacity), 1);
   button.dispatchEvent(new Event('click'));
   assert.equal(button.getAttribute('aria-pressed'), 'false');
-  assert.equal(p.logo.style.opacity, off);
+  assert.equal(Number(p.logo.style.opacity), 0.4);
   assert.deepEqual(p.actions, ['ai', 'hide']);
   assert.deepEqual(p.writes, [true, false]);
   p.api.destroy();
@@ -206,6 +206,7 @@ test('CC 迟到或控制栏重建时只挂载一个开关，跟随外部设置�
   p.rebuild();
   p.tick();
   assert.equal(p.controls.children[0].getAttribute('aria-pressed'), 'true');
+  assert.equal(Number(p.logo.style.opacity), 1);
   for (const fn of p.listeners) fn({ subtitleOn: { newValue: false } }, 'local');
   p.rebuild();
   p.tick();
@@ -214,6 +215,7 @@ test('CC 迟到或控制栏重建时只挂载一个开关，跟随外部设置�
   const [button] = p.controls.children;
   assert.equal(button.nextElementSibling, p.cc);
   assert.equal(button.getAttribute('aria-pressed'), 'false');
+  assert.equal(Number(p.logo.style.opacity), 0.4);
   assert.deepEqual(p.actions, ['ai', 'hide']);
   assert.deepEqual(p.writes, []);
   p.api.destroy();
