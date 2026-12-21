@@ -132,6 +132,7 @@
     if (inflight.size) send({ type: 'VERSO_CANCEL', kind: 'page' }).catch(() => {});
     if (resume && inflight.size && active()) schedulePump();
     for (const batch of inflight) releaseBatch(batch, resume);
+    clearFeedback();
     clearTimeout(prefetchTimer);
     scrollUntil = deferredAt = prefetchAfter = 0;
   }
@@ -151,6 +152,8 @@
     if (next === DONE) completed++;
     if (next === FAILED) failed++;
     unit.state = next;
+    if (next === INFLIGHT && unit.view) startFeedback(unit);
+    else if (next !== DONE) stopFeedback(unit);
   }
 
   function state() {
@@ -306,6 +309,7 @@
 
   function invalidate(unit) {
     if (unit.invalidated) return;
+    stopFeedback(unit);
     unit.invalidated = true;
     unit.version += 1;
     unit.dual = undefined;
@@ -523,7 +527,12 @@
         if (!entry.isIntersecting && !box.width && !box.height) watchProxy(entry.target);
         for (const unit of watchers.get(entry.target) || []) {
           unit[key] = entry.isIntersecting;
-          if (unit.state === INFLIGHT && key === 'view' && unit.view) entered = true;
+          if (unit.state === INFLIGHT && key === 'view') {
+            if (unit.view) {
+              entered = true;
+              startFeedback(unit);
+            } else stopFeedback(unit);
+          }
           if (unit.state === QUEUED) {
             place(unit);
             moved = true;
@@ -1129,6 +1138,109 @@
   // 译文与原文相同（专有名词、本就是目标语言）时不重复显示
   const unchanged = (unit) => unit.records.every((record) => record.hidden || record.translated.replace(/\s+/g, ' ').trim() === record.source.replace(/\s+/g, ' ').trim());
 
+  // 仅对等待较久的可见正文扫光。用遮罩改变字面亮度，保留原节点、链接、选区和站点配色。
+  const feedback = new Map();
+  const prose = 'p,blockquote,figcaption,dd,li,h1,h2,h3,h4,h5,h6';
+  const nonText = ':not(a,abbr,b,bdi,bdo,br,cite,code,del,em,i,ins,kbd,mark,q,ruby,rt,s,small,span,strong,sub,sup,time,u,wbr)';
+  // 只接受可计算的 sRGB 颜色。半透明文字先与底色合成，图片或复杂混色保持原样。
+  function rgba(color) {
+    const match = /^rgba?\((\d+), (\d+), (\d+)(?:, ([\d.]+))?\)$/.exec(color);
+    return match && [+match[1], +match[2], +match[3], Number(match[4] ?? 1)];
+  }
+
+  function luminance([r, g, b]) {
+    const linear = x => x <= .04045 ? x / 12.92 : ((x + .055) / 1.055) ** 2.4;
+    return .2126 * linear(r / 255) + .7152 * linear(g / 255) + .0722 * linear(b / 255);
+  }
+
+  function feedbackAlpha(el) {
+    const colors = new Set();
+    for (const node of [el, ...el.querySelectorAll('*')]) {
+      const style = getComputedStyle(node);
+      if (style.maskImage !== 'none' || style.opacity !== '1' || style.backgroundImage !== 'none' ||
+          style.backgroundColor !== 'rgba(0, 0, 0, 0)' || style.mixBlendMode !== 'normal' ||
+          style.filter !== 'none') return 1;
+      colors.add(style.webkitTextFillColor || style.color);
+    }
+    let bg;
+    for (let node = parentOf(el); node; node = parentOf(node)) {
+      const style = getComputedStyle(node);
+      if (style.opacity !== '1' || style.filter !== 'none' || style.mixBlendMode !== 'normal') return 1;
+      if (bg) continue;
+      if (style.backgroundImage !== 'none') return 1;
+      const color = rgba(style.backgroundColor);
+      if (!color || (color[3] !== 0 && color[3] !== 1)) return 1;
+      if (color[3]) bg = color;
+    }
+    if (!bg) {
+      // 透明子框架可能透出父页面，不能假设白底。
+      if (window !== top || getComputedStyle(document.documentElement).colorScheme !== 'normal') return 1;
+      bg = [255, 255, 255];
+    }
+    const paper = luminance(bg);
+    let alpha = .82;
+    for (const color of colors) {
+      const fg = rgba(color);
+      if (!fg) return 1;
+      // 包括行内链接，整段取能维持 4.5:1 对比度的最保守档位。
+      alpha = [.82, .86, .90, .94].find(a => {
+        if (a < alpha) return false;
+        const ink = luminance(bg.slice(0, 3).map((v, i) => Math.round(v + (fg[i] - v) * fg[3] * a)));
+        return (Math.max(ink, paper) + .05) / (Math.min(ink, paper) + .05) >= 4.5;
+      });
+      if (!alpha) return 1;
+    }
+    return alpha;
+  }
+
+  function sweepMask(alpha) {
+    // 画布宽 250%，44% 到 56% 的余弦光带占正文宽度的 30%。
+    const stops = Array.from({ length: 9 }, (_, i) => {
+      const weight = (1 - Math.cos(Math.PI * i / 4)) / 2;
+      const opacity = alpha + (1 - alpha) * weight;
+      return `rgb(0 0 0 / ${opacity.toFixed(3)}) ${44 + i * 1.5}%`;
+    });
+    return `linear-gradient(90deg, ${stops.join(', ')})`;
+  }
+
+  function startFeedback(unit) {
+    const el = unit.anchor;
+    if (unit.kind !== 'text' || feedback.has(unit) || reducedMotion?.matches ||
+        !el.animate || !('maskPosition' in el.style) || !el.matches(prose + ',div')) return;
+    const entry = {};
+    feedback.set(unit, entry);
+    entry.timer = setTimeout(() => {
+      if (!el.isConnected || document.hidden || unit.state !== INFLIGHT ||
+          el.closest(UI_AREA) || el.querySelector(nonText + ',' + UI_AREA) || el.getAnimations().length) return;
+      // 通用容器也可能只是侧栏标签或操作入口。
+      if (el.localName === 'div' && el.textContent.trim().length < 24) return;
+      entry.alpha = feedbackAlpha(el);
+      if (entry.alpha === 1) return;
+      const maskImage = sweepMask(entry.alpha);
+      entry.motion = el.animate(['100%', '0%'].map(maskPosition => ({
+        maskImage, maskSize: '250% 100%', maskPosition
+      })), { id: 'verso-wait', duration: 2000, iterations: 2, fill: 'forwards', easing: 'linear' });
+    }, 180);
+  }
+
+  function stopFeedback(unit, reveal = false) {
+    const entry = feedback.get(unit);
+    if (!entry) return;
+    feedback.delete(unit);
+    clearTimeout(entry.timer);
+    if (!entry.motion) return;
+    entry.motion.cancel();
+    if (reveal && !reducedMotion?.matches && unit.anchor.isConnected && (unit.tr || !unchanged(unit))) {
+      (unit.tr || unit.anchor).animate({ opacity: [entry.alpha, 1] },
+        { id: 'verso-reveal', duration: 160, easing: 'cubic-bezier(.22,1,.36,1)' });
+    }
+  }
+
+  function clearFeedback() {
+    for (const unit of feedback.keys()) stopFeedback(unit);
+  }
+  reducedMotion?.addEventListener?.('change', clearFeedback);
+
   function paint(unit) {
     const show = active() && ready(unit);
     const dual = show && display === 'bilingual' && unit.dual && !unchanged(unit);
@@ -1140,13 +1252,22 @@
 
   // 浏览器通常会自动锚定。只补偿布局更新后阅读段落仍然存在的位移。
   function readingAnchor() {
-    if (document.hidden || window.scrollY < 1) return null;
-    const el = document.elementFromPoint(innerWidth / 2, innerHeight / 4)?.closest('p,li,blockquote,h1,h2,h3,h4,h5,h6');
+    if (document.hidden) return null;
+    const el = document.elementFromPoint?.(innerWidth / 2, innerHeight / 4)?.closest(prose);
     if (!el || el.closest(UI_AREA)) return null;
     for (let node = el; node && node !== document.body; node = node.parentElement) {
-      if (node.scrollTop || /fixed|sticky/.test(getComputedStyle(node).position)) return null;
+      const style = getComputedStyle(node);
+      if (/fixed|sticky/.test(style.position)) return null;
+      if (node !== el && /auto|scroll/.test(style.overflowY) && node.scrollHeight > node.clientHeight) {
+        // 独立滚动的阅读区按容器内坐标补偿，不移动外层页面。
+        if (node.scrollTop < 1) return null;
+        const offset = () => el.getBoundingClientRect().top - node.getBoundingClientRect().top;
+        return { el, scroller: node, offset, top: offset() };
+      }
     }
-    return { el, top: el.getBoundingClientRect().top };
+    if (window.scrollY < 1) return null;
+    const offset = () => el.getBoundingClientRect().top;
+    return { el, scroller: window, offset, top: offset() };
   }
 
   // 读写分离：先统一读布局，再统一写 DOM，最后一次性检查溢出
@@ -1168,9 +1289,12 @@
       unit.dual = false;
       paint(unit);
     }
+    if (feedback.size) {
+      for (const unit of list) if (unit.state === DONE) stopFeedback(unit, active() && ready(unit));
+    }
     if (anchor?.el.isConnected) {
-      const delta = anchor.el.getBoundingClientRect().top - anchor.top;
-      if (Math.abs(delta) >= 1) window.scrollBy({ top: delta, behavior: 'instant' });
+      const delta = anchor.offset() - anchor.top;
+      if (Math.abs(delta) >= 1) anchor.scroller.scrollBy({ top: delta, behavior: 'instant' });
     }
     observer.takeRecords(); // 丢弃自己写入产生的变更
   }
@@ -2041,6 +2165,7 @@
     stopPageRequests();
     removeEventListener('scroll', scrolling, true);
     removeEventListener('pagehide', pageHidden);
+    reducedMotion?.removeEventListener?.('change', clearFeedback);
     if (restore) {
       try {
         mode = 'original';

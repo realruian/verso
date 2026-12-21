@@ -20,7 +20,7 @@ Verso translates web pages into **17 languages**. Read a translation below each 
 
 Pages and captions share one AI connection. New installations default to **DeepSeek’s official API**. Bring your own key or use a compatible OpenAI Chat Completions endpoint. Translation and connection tests may incur charges.
 
-**[2.8.1](https://github.com/realruian/verso/releases/tag/v2.8.1)** opens Services on first install. If a translation stops partway through, the popup shows how many sections you can retry. If the provider rejects your key or model access, you can go straight to your connection settings. No new extension permissions are required. [Test results in Chinese](ACCEPTANCE-2.8.1.md)
+**[2.8.2](https://github.com/realruian/verso/releases/tag/v2.8.2)** adds a subtle shimmer to visible paragraphs after 180 ms of waiting. Translations appear as soon as they arrive. Low-contrast text stays still, as does all text when reduced motion is enabled. Verso also helps keep your place in scrollable reading panes. No new extension permissions are required.
 
 ![Verso switches between bilingual, translation-only and original views of the travel story “At first light”](assets/page.webp)
 
@@ -40,7 +40,7 @@ Requires **Chrome 116 or later**.
 3. The **Services** tab opens automatically. Choose **Set up connection**, enter your API key and save. You can also choose **Set up translation** in the popup.
 4. On a web page, press <kbd>⌥ W</kbd> on macOS or <kbd>Alt + W</kbd> on Windows or Linux. Press it again to restore the original. You can also choose **Translate page** in the toolbar popup or use the page context menu.
 
-**Upgrading an existing installation.** You can upgrade directly to 2.8.1. Record any session counters you need, back up the existing folder and extract the new files into the same location. Reload Verso on the extensions page and refresh open tabs. If you use 2.5.x, [review the AI connection and billing changes](https://github.com/realruian/verso/releases/tag/v2.6.1). Version 2.6.0 removed Google Translate and cross-provider fallback.
+**Upgrading an existing installation.** You can upgrade directly to 2.8.2. Record any session counters you need, back up the existing folder and extract the new files into the same location. Reload Verso on the extensions page and refresh open tabs. If you use 2.5.x, [review the AI connection and billing changes](https://github.com/realruian/verso/releases/tag/v2.6.1). Version 2.6.0 removed Google Translate and cross-provider fallback.
 
 <details>
 <summary>Installation from source and keyboard shortcuts</summary>

@@ -1,7 +1,7 @@
 <!doctype html>
 <meta charset="utf-8">
 <title></title>
-<!-- 在浏览器中单独打开，?suite 逐页运行全部场景。可单测 ?latency、?bench、?lazy、?sidebar、?fling、?late、?recycle、?empty、?fields、?dynamic、?repeated、?areas、?topics、?interrupt、?churn、?retry、?opening、?partial、?partialLong、?partialStale、?promote、?crowded、?addresses、?summary、?slowScroll、?diskCache、?childErrors、?removedErrors、?mirroredHeadings、?reading、?viewport、?services、?toast、?speed、?position、?memory。翻译接口仅用本地替身。 -->
+<!-- 在浏览器中单独打开，?suite 逐页运行全部场景。可单测 ?latency、?bench、?lazy、?sidebar、?fling、?late、?recycle、?empty、?fields、?dynamic、?repeated、?areas、?topics、?interrupt、?churn、?retry、?opening、?partial、?partialLong、?partialStale、?promote、?crowded、?addresses、?summary、?slowScroll、?diskCache、?childErrors、?removedErrors、?mirroredHeadings、?reading、?viewport、?services、?toast、?speed、?position、?panelPosition、?feedback、?contrast、?memory。翻译接口仅用本地替身。 -->
 <pre id="log" data-verso-ignore></pre>
 <main id="fixture"></main>
 <script>
@@ -726,13 +726,19 @@
     start(hold, 'replace', 'lazy');
     await until(() => release.length >= 2);
     const job = jobs.find(q => q.prefetch);
+    const motion = !statusOfPage().reducedMotion && 'maskPosition' in near.style;
+    const waiting = () => near.getAnimations().some(effect => effect.id === 'verso-wait');
+    await new Promise(resolve => setTimeout(resolve, 250));
+    check('预取不在屏外播放扫光', !waiting());
     check('屏外段落先进入预取', job?.texts[0] === 'Upcoming paragraph' && !promotions.length);
     release[0]();
     near.scrollIntoView({ block: 'center' });
     await until(() => promotions.length);
+    if (motion) await until(waiting);
     check('滚进视口时只通知当前批次', promotions.length === 1 && promotions[0] === job.requestId);
     scrollTo(0, 0);
-    await until(() => near.getBoundingClientRect().top > innerHeight);
+    await until(() => near.getBoundingClientRect().top > innerHeight && !waiting());
+    check('离开视口立即清除扫光', getComputedStyle(near).maskImage === 'none');
     await new Promise(requestAnimationFrame);
     near.scrollIntoView({ block: 'center' });
     await new Promise(requestAnimationFrame);
@@ -1149,6 +1155,87 @@
     check('浏览器自带锚定生效时不重复补偿', Math.abs(top() - original) <= 1);
   }
 
+  async function panelPosition() {
+    log.hidden = true;
+    fixture.style.cssText = 'height:80vh;overflow:auto;overflow-anchor:none';
+    fixture.innerHTML = Array.from({ length: 60 }, (_, i) =>
+      '<p style="margin:0;line-height:36px">Reading in a panel ' + i + '</p>').join('');
+    const anchor = fixture.children[30];
+    const top = () => anchor.getBoundingClientRect().top;
+    fixture.scrollTop = top() - innerHeight / 4 + 10;
+    const original = top();
+    start('zh-CN', 'bilingual');
+    await until(() => fixture.querySelectorAll('verso-tr').length === 60);
+    check('双语补译保持独立滚动区的阅读位置', !scrollY && Math.abs(top() - original) <= 1);
+    mode('original');
+    check('还原时仅补偿内层滚动区', !scrollY && Math.abs(top() - original) <= 1);
+  }
+
+  async function feedback() {
+    log.hidden = true;
+    fixture.innerHTML = '<p>Reading a longer article</p><p>Still waiting for translation</p>' +
+      '<nav><p>Open other projects</p></nav><p style="mask-image:linear-gradient(black,transparent)">Site mask</p>';
+    const [a, b, nav, masked] = fixture.children;
+    const { jobs } = watchPageJobs();
+    const waiting = el => el.getAnimations().some(effect => effect.id === 'verso-wait');
+    const originalHeight = fixture.offsetHeight;
+    hold = 'zh-CN';
+    start(hold);
+    await until(() => release.length);
+    check('请求发出时不立即扫光', !waiting(a));
+    const motion = !statusOfPage().reducedMotion && 'maskPosition' in a.style;
+    if (!motion) {
+      await new Promise(resolve => setTimeout(resolve, 300));
+      check('减少动态效果或缺少遮罩支持时保留静态原文', !waiting(a) && !waiting(b));
+    } else {
+      await until(() => waiting(a) && waiting(b));
+      const pos = getComputedStyle(a).maskPosition;
+      await until(() => getComputedStyle(a).maskPosition !== pos);
+      check('扫光移动时原文可读，段落高度不变', getComputedStyle(a).maskImage !== 'none' &&
+        a.textContent === 'Reading a longer article' && fixture.offsetHeight === originalHeight);
+      check('不影响导航和已有遮罩', !waiting(nav.firstChild) && !waiting(masked));
+    }
+    deliver(jobs[0], [[jobs[0].texts.indexOf(a.textContent), '阅读长文']]);
+    await until(() => a.textContent === '阅读长文');
+    check('部分返回只结束对应段落的提示', !waiting(a) && getComputedStyle(a).maskImage === 'none' &&
+      (!motion || waiting(b)));
+    mode('original');
+    check('取消时立即移除待译效果', !waiting(b) && b.textContent === 'Still waiting for translation');
+    release.forEach(resolve => resolve());
+  }
+
+  async function contrast() {
+    log.hidden = true;
+    fixture.style.cssText = 'color:#333;background:white;line-height:1.25';
+    fixture.innerHTML = '<section style="background:#131416;color:#b9b9ba"><p>Dark page example</p></section>' +
+      '<p style="color:#666">Medium gray text</p><p style="color:#767676">Low contrast text</p>' +
+      '<p>Read this <a style="color:#666" href="#topic">article link</a></p>' +
+      '<section style="background:linear-gradient(white,gray)"><p>Photo background</p></section>' +
+      '<p style="color:rgba(0,0,0,.6)">Translucent ink</p>';
+    const [dark, gray, low, link, image, translucent] = fixture.querySelectorAll('p');
+    const wait = el => el.getAnimations().find(a => a.id === 'verso-wait');
+    const mask = el => getComputedStyle(el).maskImage;
+    hold = 'zh-CN';
+    start(hold, 'bilingual');
+    await until(() => release.length);
+    if (statusOfPage().reducedMotion || !('maskPosition' in dark.style)) {
+      await new Promise(resolve => setTimeout(resolve, 300));
+      check('关闭动效后不启动自适应扫光', !fixture.getAnimations({ subtree: true }).length);
+    } else {
+      await until(() => wait(dark) && wait(gray) && wait(link) && wait(translucent));
+      const timing = wait(dark).effect.getTiming();
+      check('两秒一轮，最多两轮', timing.duration === 2000 && timing.iterations === 2 && timing.easing === 'linear');
+      check('深色正文使用 82% 起始的窄光带', mask(dark).includes('0.82) 44%') && mask(dark).includes('0.82) 56%') &&
+        getComputedStyle(dark).maskSize === '250% 100%');
+      check('白底灰字、浅色链接和半透明字均提高到 90%', [gray, link, translucent].every(p => mask(p).includes('0.9) 44%')));
+      check('低对比度或背景不确定时保持原文', !wait(low) && !wait(image));
+    }
+    release.forEach(resolve => resolve());
+    await until(() => dark.querySelector('verso-tr') && gray.querySelector('verso-tr'));
+    check('双语译文到达即撤下遮罩，保留原文与链接', mask(dark) === 'none' && mask(gray) === 'none' &&
+      dark.firstChild.data === 'Dark page example' && link.querySelector('a').getAttribute('href') === '#topic');
+  }
+
   async function memory() {
     // 总计超过 200 万字符，但远低于 8000 项，检验长文本的独立限制。
     const pages = Array.from({ length: 540 }, (_, i) => 'W'.repeat(3800) + i);
@@ -1226,7 +1313,7 @@
     return { count, scanMs: +scan.toFixed(1), switchProbeMs: +switchMs.toFixed(1), requests: calls.length, statusMs: +statusMs.toFixed(2) };
   }
   (async () => {
-    const scenarios = { regression, latency, bench: benchmark, lazy, sidebar, fling, late, recycle, empty, fields, dynamic, repeated, areas, topics, interrupt, churn, retry, opening, partial, partialLong, partialStale, promote, crowded, addresses, summary, slowScroll, diskCache, childErrors, removedErrors, mirroredHeadings, reading, viewport, services, toast, speed, position, memory };
+    const scenarios = { regression, latency, bench: benchmark, lazy, sidebar, fling, late, recycle, empty, fields, dynamic, repeated, areas, topics, interrupt, churn, retry, opening, partial, partialLong, partialStale, promote, crowded, addresses, summary, slowScroll, diskCache, childErrors, removedErrors, mirroredHeadings, reading, viewport, services, toast, speed, position, panelPosition, feedback, contrast, memory };
     // 导航到新文档，使每个场景独占顶层视口，避免滚动位置、脚本单例和计时器串扰。
     const suite = new URLSearchParams(location.search).get('suite');
     const key = 'verso-test-results';
