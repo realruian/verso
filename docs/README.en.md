@@ -100,7 +100,7 @@ Verso = KEEP
 
 ![Earth seen from orbit, with Chinese captions from Verso above the YouTube player controls](assets/captions.webp)
 
-Screenshot from NASA’s [Down to Earth: The Astronaut’s Perspective at 07:52](https://www.youtube.com/watch?v=DIkqs9_FK28&t=472s). Verso translated the English captions into Chinese during playback.
+Still from NASA’s [Down to Earth (07:52)](https://www.youtube.com/watch?v=DIkqs9_FK28&t=472s "Down to Earth: The Astronaut’s Perspective"), with Chinese captions by Verso.
 
 <details>
 <summary>Caption sources and compatibility</summary>

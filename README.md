@@ -100,7 +100,7 @@ Verso = 保留
 
 ![从太空俯瞰地球，Verso 的中文字幕显示在 YouTube 播放器控制栏上方](docs/assets/captions.webp)
 
-截图取自 NASA 纪录片 [《Down to Earth: The Astronaut’s Perspective》07:52](https://www.youtube.com/watch?v=DIkqs9_FK28&t=472s)。Verso 在播放时将英文字幕译成中文。
+截图来自 NASA [《Down to Earth》07:52](https://www.youtube.com/watch?v=DIkqs9_FK28&t=472s "Down to Earth: The Astronaut’s Perspective")，中文字幕由 Verso 翻译。
 
 <details>
 <summary>字幕来源与兼容范围</summary>
