@@ -113,6 +113,10 @@ Still from NASA’s [Down to Earth (07:52)](https://www.youtube.com/watch?v=DIkq
 
 ## Performance and evaluation
 
+**[2.7.1 and 2.8.0 test results](ACCEPTANCE-2.8.0.md)** (in Chinese). Version 2.7.1 stops repeated caption requests after authentication failures and uses context to distinguish short replies. Version 2.8.0 displays cached paragraphs sooner and prioritizes queued text as it scrolls into view. In 12 paired runs on one article with only the headings cached, median time to the translated headline fell from 640 ms to 24.5 ms. First visits showed no speedup.
+
+### Versions 2.6.3 and 2.7.0
+
 We alternated between the two versions on the same device, translating into Simplified Chinese with the official `deepseek-flash` API. Each page run started with an empty session and disk caching disabled. Latency is the median time from the page script receiving a command to writing the translation into the page.
 
 | Measurement | 2.6.3 | 2.7.0 | Reduction |

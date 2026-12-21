@@ -1,7 +1,7 @@
 <!doctype html>
 <meta charset="utf-8">
 <title></title>
-<!-- 在浏览器中单独打开，?suite 逐页运行全部场景。可单测 ?latency、?bench、?lazy、?sidebar、?fling、?late、?recycle、?empty、?fields、?dynamic、?repeated、?areas、?topics、?interrupt、?churn、?retry、?opening、?crowded、?addresses、?summary、?slowScroll、?diskCache、?childErrors、?removedErrors、?mirroredHeadings、?reading、?viewport、?services、?toast、?speed、?position、?memory。翻译接口仅用本地替身。 -->
+<!-- 在浏览器中单独打开，?suite 逐页运行全部场景。可单测 ?latency、?bench、?lazy、?sidebar、?fling、?late、?recycle、?empty、?fields、?dynamic、?repeated、?areas、?topics、?interrupt、?churn、?retry、?opening、?partial、?partialLong、?partialStale、?promote、?crowded、?addresses、?summary、?slowScroll、?diskCache、?childErrors、?removedErrors、?mirroredHeadings、?reading、?viewport、?services、?toast、?speed、?position、?memory。翻译接口仅用本地替身。 -->
 <pre id="log" data-verso-ignore></pre>
 <main id="fixture"></main>
 <script>
@@ -627,6 +627,113 @@
     mode('original');
     check('首段和标题同时恢复', fixture.querySelector('p').textContent === lead && fixture.querySelector('h1').textContent === 'Changing trains');
   }
+  function watchPageJobs() {
+    const send = chrome.runtime.sendMessage;
+    const jobs = [], promotions = [];
+    chrome.runtime.sendMessage = request => {
+      if (request.type === 'VERSO_TRANSLATE_TEXTS') jobs.push(request);
+      if (request.type === 'VERSO_PROMOTE') promotions.push(request.requestId);
+      return send(request);
+    };
+    return { jobs, promotions };
+  }
+  const deliver = (job, items) => message('VERSO_PARTIAL', { requestId: job.requestId, items });
+
+  async function partial() {
+    log.hidden = true;
+    fixture.innerHTML = '<h1>Evening sky</h1><p>See the <a href="#trip">journey</a> here.</p>';
+    const { jobs } = watchPageJobs();
+    const [heading, paragraph] = fixture.children, link = paragraph.querySelector('a');
+    hold = 'zh-CN';
+    start(hold);
+    await until(() => release.length);
+    check('标题和含链接的正文仍为同一批', jobs.length === 1 && jobs[0].texts.length === 2);
+    deliver(jobs[0], [[0, '暮色'], [1, '  '], [-1, '越界'], [200, '越界'], null]);
+    await until(() => heading.textContent === '暮色');
+    check('标题先显示，正文仍可读', statusOfPage().completed === 1 &&
+      paragraph.textContent === 'See the journey here.' && statusOfPage().mode === 'translating');
+    deliver(jobs[0], [[0, '重复消息']]);
+    release[0]();
+    await until(() => statusOfPage().mode === 'translated');
+    deliver(jobs[0], [[0, '晚到']]);
+    check('最终响应和重复回包不重绘已完成标题', heading.textContent === '暮色' &&
+      statusOfPage().completed === 2 && !statusOfPage().failed);
+    check('链接仍可用，正文只译一次', link.isConnected && link.getAttribute('href') === '#trip' &&
+      link.textContent.includes('译') && jobs.length === 1);
+    mode('original');
+    check('原文及链接完整还原', heading.textContent === 'Evening sky' && link.textContent === 'journey');
+  }
+
+  async function partialLong() {
+    log.hidden = true;
+    fixture.innerHTML = '<p></p>';
+    const p = fixture.firstChild, original = 'A'.repeat(3900) + '. ' + 'B'.repeat(600);
+    p.textContent = original;
+    const { jobs } = watchPageJobs();
+    hold = 'zh-CN';
+    start(hold);
+    await until(() => release.length);
+    check('长段按片段请求', jobs[0].texts.length === 2);
+    deliver(jobs[0], [[0, '上半段。']]);
+    await new Promise(requestAnimationFrame);
+    check('缺任一片段时保持整段原文', p.textContent === original && statusOfPage().completed === 0);
+    release[0]();
+    await until(() => statusOfPage().mode === 'translated');
+    check('集齐后一次写入完整段落', p.textContent.includes('上半段。') && p.textContent.includes('译') &&
+      statusOfPage().completed === 1 && jobs.length === 1);
+    mode('original');
+    check('长段可恢复', p.textContent === original);
+  }
+
+  async function partialStale() {
+    log.hidden = true;
+    fixture.innerHTML = '<p>First paragraph</p><p>Second paragraph</p>';
+    const { jobs } = watchPageJobs();
+    const [a, b] = fixture.children;
+    hold = 'zh-CN';
+    start(hold);
+    await until(() => release.length);
+    a.firstChild.data = 'Edited paragraph';
+    deliver(jobs[0], [[0, '旧内容']]);
+    check('网页同步改字后不应用旧批次', a.textContent === 'Edited paragraph');
+    mode('original');
+    deliver(jobs[0], [[1, '迟到']]);
+    check('原文模式忽略余下片段', b.textContent === 'Second paragraph');
+    start('ja');
+    deliver(jobs[0], [[0, '旧语言'], [1, '迟到']]);
+    release.forEach(resolve => resolve());
+    await until(() => statusOfPage().mode === 'translated');
+    check('切换目标语言后旧译文不能覆盖新批次', [a, b].every(p => p.textContent.includes('訳')) &&
+      statusOfPage().completed === 2 && !statusOfPage().failed);
+    mode('original');
+    check('保留网页自己更新的原文', a.textContent === 'Edited paragraph');
+  }
+
+  async function promote() {
+    log.hidden = true;
+    fixture.innerHTML = '<p>Current screen</p><p style="margin-top:calc(100vh + 80px)">Upcoming paragraph</p>' +
+      '<div style="height:120vh"></div>';
+    const { jobs, promotions } = watchPageJobs(), near = fixture.querySelectorAll('p')[1];
+    hold = 'zh-CN';
+    start(hold, 'replace', 'lazy');
+    await until(() => release.length >= 2);
+    const job = jobs.find(q => q.prefetch);
+    check('屏外段落先进入预取', job?.texts[0] === 'Upcoming paragraph' && !promotions.length);
+    release[0]();
+    near.scrollIntoView({ block: 'center' });
+    await until(() => promotions.length);
+    check('滚进视口时只通知当前批次', promotions.length === 1 && promotions[0] === job.requestId);
+    scrollTo(0, 0);
+    await until(() => near.getBoundingClientRect().top > innerHeight);
+    await new Promise(requestAnimationFrame);
+    near.scrollIntoView({ block: 'center' });
+    await new Promise(requestAnimationFrame);
+    release[1]();
+    await until(() => statusOfPage().mode === 'translated');
+    check('来回滚动只提级一次，不撤销重发', promotions.length === 1 && jobs.length === 2 &&
+      !cancellations.length && near.textContent.includes('译'));
+  }
+
   async function crowded() {
     log.hidden = true;
     const lead = 'Morning departures have moved to the upper platform while crews repair the station entrance.';
@@ -1111,7 +1218,7 @@
     return { count, scanMs: +scan.toFixed(1), switchProbeMs: +switchMs.toFixed(1), requests: calls.length, statusMs: +statusMs.toFixed(2) };
   }
   (async () => {
-    const scenarios = { regression, latency, bench: benchmark, lazy, sidebar, fling, late, recycle, empty, fields, dynamic, repeated, areas, topics, interrupt, churn, retry, opening, crowded, addresses, summary, slowScroll, diskCache, childErrors, removedErrors, mirroredHeadings, reading, viewport, services, toast, speed, position, memory };
+    const scenarios = { regression, latency, bench: benchmark, lazy, sidebar, fling, late, recycle, empty, fields, dynamic, repeated, areas, topics, interrupt, churn, retry, opening, partial, partialLong, partialStale, promote, crowded, addresses, summary, slowScroll, diskCache, childErrors, removedErrors, mirroredHeadings, reading, viewport, services, toast, speed, position, memory };
     // 导航到新文档，使每个场景独占顶层视口，避免滚动位置、脚本单例和计时器串扰。
     const suite = new URLSearchParams(location.search).get('suite');
     const key = 'verso-test-results';

@@ -95,6 +95,7 @@
   let scanTimer = 0;
   let pruneTimer = 0;
   const pruneCandidates = new Set();
+  const translatedAnchors = new WeakSet();
   let traditionalPage = false;
   const pendingRoots = new Set();
   const repaintQueue = new Set();
@@ -516,17 +517,23 @@
   // 两个观察器：near = 视口上下 800px 内（预取），view = 真正在屏幕上（最优先）
   function visibilityObserver(key, margin) {
     return new IntersectionObserver((entries) => {
-      let moved = false;
+      let moved = false, entered = false;
       for (const entry of entries) {
         const box = entry.boundingClientRect;
         if (!entry.isIntersecting && !box.width && !box.height) watchProxy(entry.target);
         for (const unit of watchers.get(entry.target) || []) {
           unit[key] = entry.isIntersecting;
+          if (unit.state === INFLIGHT && key === 'view' && unit.view) entered = true;
           if (unit.state === QUEUED) {
             place(unit);
             moved = true;
           }
         }
+      }
+      if (entered) for (const batch of inflight) {
+        if (!batch.prefetch || batch.promoted || !batch.items.some(({ unit }) => unit.view)) continue;
+        batch.promoted = true;
+        send({ type: 'VERSO_PROMOTE', requestId: batch.requestId }).catch(() => {});
       }
       // 两个观察器回调顺序不固定。首轮位置都就绪后，先发可见段落，再并行预取。
       if (warmup?.delete(key) && !warmup.size) {
@@ -845,17 +852,51 @@
     }
   }
 
+  function applyReady(batch) {
+    const ready = [], pending = [];
+    for (const item of batch.items) {
+      (item.segments.every(s => batch.results.has(s.key)) ? ready : pending).push(item);
+    }
+    if (!ready.length) return;
+    batch.items = pending;
+    applyResults(ready, batch.results);
+  }
+
+  function remember(batch, index, value) {
+    const key = batch.unique[index].key;
+    if (batch.results.has(key)) return;
+    batch.results.set(key, value);
+    memoChars += key.length + value.length;
+    if (memo.has(key)) memoChars -= key.length + memo.get(key).length;
+    memo.set(key, value);
+    while (memo.size > 8000 || memoChars > 2000000) {
+      const oldest = memo.keys().next().value;
+      memoChars -= oldest.length + memo.get(oldest).length;
+      memo.delete(oldest);
+    }
+  }
+
+  function partialResults({ requestId, items }) {
+    if (!active() || stale || !Array.isArray(items)) return;
+    const batch = [...inflight].find(b => b.requestId === requestId);
+    if (!batch) return;
+    flushPageMutations();
+    if (!inflight.has(batch)) return;
+    for (const pair of items) {
+      if (!Array.isArray(pair)) continue;
+      const [index, value] = pair;
+      if (Number.isInteger(index) && batch.unique[index] && typeof value === 'string' && value.trim()) {
+        remember(batch, index, value);
+      }
+    }
+    applyReady(batch);
+  }
+
   async function translateBatch(batch) {
     const { unique, results, requestId } = batch;
     try {
       if (unique.length) {
-        if (results.size) {
-          const ready = batch.items.filter(item => item.segments.every(s => results.has(s.key)));
-          if (ready.length) {
-            batch.items = batch.items.filter(item => item.segments.some(s => !results.has(s.key)));
-            applyResults(ready, results);
-          }
-        }
+        if (results.size) applyReady(batch);
         const topic = unique.some(s => s.area) ? { ...context, labels: unique.map(s => s.area) } : context;
         const started = performance.now();
         const response = await send({ type: 'VERSO_TRANSLATE_TEXTS', requestId, target, context: topic,
@@ -875,22 +916,10 @@
           notice = response.notice;
           if (mode === 'translated') toast.show(notice, 'warn', true);
         }
-        unique.forEach(({ key }, index) => {
-          const value = response.translations[index];
-          if (typeof value !== 'string' || !value.trim()) {
-            lastError = '翻译服务未返回完整译文，请重试';
-            return;
-          }
-          results.set(key, value);
-          memoChars += key.length + value.length;
-          if (memo.has(key)) memoChars -= key.length + memo.get(key).length;
-          memo.set(key, value);
+        response.translations.forEach((value, index) => {
+          if (typeof value === 'string' && value.trim()) remember(batch, index, value);
+          else lastError = '翻译服务未返回完整译文，请重试';
         });
-        while (memo.size > 8000 || memoChars > 2000000) {
-          const key = memo.keys().next().value;
-          memoChars -= key.length + memo.get(key).length;
-          memo.delete(key);
-        }
       }
     } catch (error) {
       flushPageMutations();
@@ -1874,7 +1903,12 @@
     }
     if (changedRegions || touched.size || contextDirty) commitTouched(changedRegions);
     if (repaintQueue.size) scheduleRepaint();
-    if (pendingRoots.size && !scanTimer) scanTimer = setTimeout(scanPending, 250);
+    if (pendingRoots.size && !scanTimer) {
+      // A remounted row can use the page memo immediately. Run the normal
+      // scan so a recycled row with different content is still rechecked.
+      const remount = pendingRoots.size === 1 && translatedAnchors.delete(pendingRoots.values().next().value);
+      scanTimer = setTimeout(scanPending, remount ? 0 : 250);
+    }
     if (removed && pruneCandidates.size) {
       // 小批搬移保留复用窗口，大批卸载不让旧列表积压数秒。
       if (pruneCandidates.size >= 256) {
@@ -1948,6 +1982,7 @@
     pruneTimer = 0;
     for (const unit of pruneCandidates) {
       const changed = unit.anchor.isConnected && dropDisconnected(unit);
+      if (!unit.anchor.isConnected && unit.state === DONE) translatedAnchors.add(unit.anchor);
       if (!unit.anchor.isConnected || !unit.records.length) discardUnit(unit);
       else if (changed) invalidate(unit);
     }
@@ -2078,6 +2113,10 @@
   // ---------- 指令 ----------
   function onMessage(request, _sender, reply) {
     switch (request?.type) {
+      case 'VERSO_PARTIAL':
+        partialResults(request);
+        reply({ ok: true });
+        break;
       case 'VERSO_SUBTITLES':
         if (mode === 'idle') target = request.target;
         if (youtubeSwitch) youtubeSwitch.set(request.enabled);

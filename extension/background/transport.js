@@ -66,7 +66,7 @@
       }
     }
 
-    return async (task, { kind, signal, prefetch } = {}) => {
+    return async (task, { kind, signal, prefetch, priority } = {}) => {
       signal?.throwIfAborted();
       const realtime = kind === 'subtitle';
       const available = realtime ? active < size : pageRoom() && !waiting.size && Date.now() >= resumeAt;
@@ -76,19 +76,31 @@
       };
       if (available) claim();
       else await new Promise((resolve, reject) => {
-        const queue = realtime ? captions : prefetch ? preloads : waiting;
-        const resume = () => {
+        let queue = realtime ? captions : prefetch && !priority?.visible ? preloads : waiting;
+        const promote = () => {
+          preloads.delete(resume);
+          priority.listeners.delete(promote);
+          queue = waiting;
+          queue.add(resume);
+          drain();
+        };
+        const remove = () => {
           queue.delete(resume);
-          claim();
+          priority?.listeners.delete(promote);
           signal?.removeEventListener('abort', cancel);
+        };
+        const resume = () => {
+          remove();
+          claim();
           resolve();
         };
         const cancel = () => {
-          queue.delete(resume);
+          remove();
           drain();
           reject(signal.reason);
         };
         queue.add(resume);
+        if (queue === preloads) priority?.listeners.add(promote);
         signal?.addEventListener('abort', cancel, { once: true });
         drain();
       });
@@ -188,7 +200,7 @@
       redirect: 'error',
       headers: { Authorization: `Bearer ${config.aiKey}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...params, temperature: 0.2, messages })
-    }, 'AI 翻译', { kind, signal: config.signal, prefetch: config.prefetch });
+    }, 'AI 翻译', { kind, signal: config.signal, prefetch: config.prefetch, priority: config.priority });
     // 服务端错误详情可能回显凭据，不能把原始消息带到网页状态栏。
     if (data?.error) throw new Error('AI 服务返回错误，请在设置中检查连接和模型');
     const purpose = kind === 'subtitle' || kind === 'test' ? kind : config.repair ? 'repair' : config.prefetch ? 'prefetch' : 'page';

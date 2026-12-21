@@ -1164,3 +1164,132 @@ test('只在同一字幕批次有重复短句时区分不同提问下的回答�
   assert.match(prompts[0], /重复的回答/);
   assert.ok(prompts.slice(1).every(prompt => !prompt.includes('重复的回答')));
 });
+
+test('混合命中先返回正确位置，跳过的中文和同一段落的重复项不会错位', async () => {
+  const { promise: hold, resolve: release } = Promise.withResolvers();
+  const delivered = Promise.withResolvers();
+  const p = setup(async texts => {
+    if (texts.includes('Paragraph')) await hold;
+    return texts.map(t => t === 'Title' ? '标题' : '段落');
+  });
+  await p.run(['Title'], 'page');
+  const results = [];
+  const work = p.context.VersoProviders.translate(['打开 GitHub', 'Title', 'Paragraph', 'Title'], 'zh-CN', {}, {
+    onPartial: items => { results.push(JSON.parse(JSON.stringify(items))); delivered.resolve(); }
+  });
+  await delivered.promise;
+  assert.deepEqual(results, [[[1, '标题'], [3, '标题']]]);
+  assert.deepEqual(p.ai, [['Title'], ['Paragraph']]);
+  release();
+  assert.deepEqual([...(await work).translations], ['打开 GitHub', '标题', '段落', '标题']);
+  await new Promise(r => setTimeout(r, 20));
+  assert.equal(results.length, 1);
+});
+
+test('补译只等待被判定缺失的片段，不提前发出回显或损坏的标记', async () => {
+  const hold = Promise.withResolvers(), delivered = Promise.withResolvers();
+  const p = setup(async words => {
+    if (words.length === 3) return ['完整标题', 'Read more', '损坏的链接'];
+    await hold.promise;
+    return ['阅读更多', '<a i=0>更多</a><a i=1>信息</a>'];
+  });
+  const input = ['Complete heading', 'Read more', '<a i=0>More</a><a i=1>information</a>'];
+  const work = p.context.VersoProviders.translate(input, 'zh-CN', {}, { onPartial: delivered.resolve });
+  const items = await delivered.promise;
+  assert.deepEqual(JSON.parse(JSON.stringify(items)), [[0, '完整标题']]);
+  assert.deepEqual(p.ai, [input, input.slice(1)]);
+  hold.resolve();
+  assert.deepEqual([...(await work).translations], ['完整标题', '阅读更多', '<a i=0>更多</a><a i=1>信息</a>']);
+});
+
+test('共享缺项时调用者独立收取缓存，取消后不回送，纯冷和纯热没有多余消息', async () => {
+  const p = setup(texts => texts.map(() => '已经缓存'));
+  const events = [];
+  const abort = new AbortController();
+  const start = (texts, tag, signal) => p.context.VersoProviders.translate(texts, 'zh-CN', {}, {
+    signal, onPartial: items => events.push([tag, JSON.parse(JSON.stringify(items))])
+  });
+  await start(['Heading', 'Second'], 'cold');
+  await start(['Heading', 'Second'], 'hot');
+  const hold = Promise.withResolvers(), fetch = p.context.fetch;
+  p.context.fetch = async (...args) => { await hold.promise; return fetch(...args); };
+  const abandoned = start(['Heading', 'Body'], 'old', abort.signal);
+  const reading = start(['Body', 'Second'], 'new');
+  await settle();
+  abort.abort();
+  await assert.rejects(abandoned, { name: 'AbortError' });
+  await new Promise(r => setTimeout(r, 24));
+  assert.deepEqual(events, [['new', [[1, '已经缓存']]]]);
+  hold.resolve();
+  assert.deepEqual([...(await reading).translations], ['已经缓存', '已经缓存']);
+  assert.deepEqual(p.ai, [['Heading', 'Second'], ['Body']]);
+});
+
+test('可见请求复用预取，获取首个空闲网页名额，字幕保留名额不受影响', async () => {
+  for (const action of ['join', 'promote', 'early', 'cancel']) {
+    const p = setup(texts => texts.map(text => '翻译完成' + (text.match(/\d+$/)?.[0] || '')));
+    const started = [], release = [];
+    const fetch = p.context.fetch;
+    p.context.fetch = async (url, init) => {
+      started.push(JSON.parse(JSON.parse(init.body).messages[1].content)[0]);
+      await new Promise(resolve => release.push(resolve));
+      return fetch(url, init);
+    };
+    const run = (text, opts) => p.context.VersoProviders.translate([text], 'zh-CN', {}, opts);
+    const jobs = Array.from({ length: 15 }, (_, i) => run('Busy ' + i));
+    await settle();
+    assert.equal(started.length, 15);
+    for (let i = 1; i <= 6; i++) jobs.push(run('Far ' + i, { prefetch: true }));
+    const priority = { visible: action === 'early' }, controller = new AbortController();
+    const near = run('Near', { prefetch: true, priority, signal: controller.signal });
+    await settle();
+    if (action === 'join') jobs.push(run('Near'));
+    else if (action !== 'early') {
+      priority.visible = true;
+      priority.promote();
+    }
+    if (action === 'cancel') {
+      controller.abort();
+      await assert.rejects(near, { name: 'AbortError' });
+    } else jobs.push(near);
+    jobs.push(run('Caption', { kind: 'subtitle' }));
+    await settle();
+    assert.equal(started.length, 16);
+    assert.equal(started[15], 'Caption');
+    for (let i = 0; i < 30 && release.length; i++) {
+      release.shift()();
+      await settle();
+    }
+    await Promise.all(jobs);
+    assert.equal(started[16], action === 'cancel' ? 'Far 1' : 'Near', action);
+    assert.equal(started.filter(t => t === 'Near').length, action === 'cancel' ? 0 : 1);
+    assert.equal(priority.promote, null);
+  }
+});
+
+test('慢速持久缓存不阻塞会话命中，磁盘命中也不等待网络', async () => {
+  const disk = Promise.withResolvers(), network = Promise.withResolvers();
+  const p = setup(async texts => {
+    if (texts.includes('Online')) await network.promise;
+    return texts.map(t => t === 'Session' ? '会话命中' : '网络结果');
+  });
+  const options = { cacheSite: 'docs.example.com' };
+  p.context.VersoCache = { reader: () => ({ write() {}, read: async () => ({}) }) };
+  const translate = p.context.VersoProviders.translate;
+  await translate(['Session'], 'zh-CN', {}, options);
+  p.context.VersoCache.reader = () => ({ write() {}, read: async keys => {
+    await disk.promise;
+    return { [keys[0]]: '磁盘命中' };
+  } });
+  const first = Promise.withResolvers(), second = Promise.withResolvers();
+  const pending = [first, second];
+  const result = translate(['Session', 'Disk', 'Online'], 'zh-CN', {}, {
+    ...options, onPartial: items => pending.shift().resolve(JSON.parse(JSON.stringify(items)))
+  });
+  assert.deepEqual(await first.promise, [[0, '会话命中']]);
+  disk.resolve();
+  assert.deepEqual(await second.promise, [[1, '磁盘命中']]);
+  network.resolve();
+  assert.deepEqual([...(await result).translations], ['会话命中', '磁盘命中', '网络结果']);
+  assert.deepEqual(p.ai, [['Session'], ['Online']]);
+});

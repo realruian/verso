@@ -397,3 +397,62 @@ test('字幕错误仅向播放器传递受控错误、状态码和重试等待�
   assert.deepEqual({...await send({...query, kind:'subtitle'})},{error,status:429,retryAfterMs:30000});
   assert.deepEqual({...await send(query)},{error});
 });
+
+test('部分结果仅回到原文档，缺少文档标识时不广播，取消后不再回传', async () => {
+  const { providers, calls, receive } = extension();
+  const sender = { tab: { id: 8 }, documentId: 'frame-a', frameId: 3 };
+  const message = { type: 'VERSO_TRANSLATE_TEXTS', requestId: 9, texts: ['Title', 'Body'] };
+  let report, finish;
+  providers.translate = (_, __, ___, options) => {
+    report = options.onPartial;
+    return new Promise(resolve => { finish = resolve; });
+  };
+  const run = (args, from) => new Promise(resolve => receive(args, from, resolve));
+  const work = run(message, sender);
+  report([[0, '标题']]);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [{
+    id: 8, message: { type: 'VERSO_PARTIAL', requestId: 9, items: [[0, '标题']] },
+    options: { documentId: 'frame-a' }
+  }]);
+  receive({ type: 'VERSO_CANCEL', kind: 'page', requestId: 9 }, sender);
+  report([[1, '迟到']]);
+  finish({});
+  await work;
+  report([[0, '已结束']]);
+  assert.equal(calls.length, 1);
+  for (const [args, from] of [[message, { tab: sender.tab, frameId: 3 }],
+    [{ ...message, kind: 'subtitle' }, sender], [{ ...message, requestId: undefined }, sender]]) {
+    const pending = run(args, from);
+    assert.equal(report, null);
+    finish({});
+    await pending;
+  }
+});
+
+test('预取提级按标签、文档和批次隔离，重复通知不会撤销或重发', async () => {
+  const { providers, receive } = extension();
+  const sender = { tab: { id: 7 }, documentId: 'doc', frameId: 0 };
+  const job = { type: 'VERSO_TRANSLATE_TEXTS', requestId: 6, texts: ['Heading'], prefetch: true };
+  const promote = { type: 'VERSO_PROMOTE', requestId: 6 };
+  let starts = 0, raised = 0, state, finish;
+  providers.translate = (_, __, ___, options) => {
+    starts++;
+    state = options;
+    state.priority.promote = () => raised++;
+    return new Promise(resolve => { finish = resolve; });
+  };
+  const work = new Promise(resolve => receive(job, sender, resolve));
+  receive(promote, { ...sender, documentId: 'new' });
+  receive(promote, { ...sender, tab: { id: 9 } });
+  receive({ ...promote, requestId: 10 }, sender);
+  receive({ type: 'VERSO_PROMOTE' }, sender);
+  assert.equal(state.priority.visible, false);
+  receive(promote, sender);
+  receive(promote, sender);
+  assert.equal(raised, 1);
+  assert.equal(state.priority.visible, true);
+  assert.equal(state.signal.aborted, false);
+  assert.equal(starts, 1);
+  finish({});
+  await work;
+});

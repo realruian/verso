@@ -20,13 +20,22 @@ async function translate(message, sender) {
   const source = sender.documentId ?? sender.frameId;
   const kind = message.kind === 'subtitle' ? 'subtitle' : 'page';
   const controller = new AbortController();
-  const job = { source, kind, id: message.requestId, controller };
+  const priority = kind === 'page' && message.prefetch === true ? { visible: false } : null;
+  const job = { source, kind, id: message.requestId, controller, priority };
   if (!requests.has(tabId)) requests.set(tabId, new Set());
   const jobs = requests.get(tabId);
   jobs.add(job);
   try {
+    // A partial translation belongs to one document. Never fall back to a
+    // broadcast or to a frame ID that may already hold a different document.
+    const onPartial = kind === 'page' && sender.documentId && Number.isInteger(tabId) &&
+      Number.isSafeInteger(job.id) && message.texts?.length > 1 ? items => {
+        if (controller.signal.aborted || !jobs.has(job)) return;
+        chrome.tabs.sendMessage(tabId, { type: 'VERSO_PARTIAL', requestId: job.id, items },
+          { documentId: source }).catch(() => {});
+      } : null;
     return await VersoProviders.translate(message.texts, message.target, message.context,
-      { engine: message.engine, kind, signal: controller.signal, prefetch: message.prefetch === true,
+      { engine: message.engine, kind, signal: controller.signal, prefetch: !!priority, priority, onPartial,
         privateTab: !!sender.tab?.incognito, cacheSite: kind === 'page' ? cacheSite(sender) : '' });
   } finally {
     jobs.delete(job);
@@ -284,6 +293,15 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
         reply(result);
       });
       return true;
+    case 'VERSO_PROMOTE':
+      if (!Number.isSafeInteger(message.requestId)) return false;
+      for (const job of requests.get(sender.tab?.id) || []) {
+        if (!job.priority || job.priority.visible || job.id !== message.requestId ||
+            job.source !== (sender.documentId ?? sender.frameId) || job.controller.signal.aborted) continue;
+        job.priority.visible = true;
+        job.priority.promote?.();
+      }
+      return false;
     case 'VERSO_CANCEL':
       for (const job of requests.get(sender.tab?.id) || []) {
         if (job.source !== (sender.documentId ?? sender.frameId) || job.kind !== message.kind) continue;

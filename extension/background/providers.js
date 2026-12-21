@@ -338,8 +338,18 @@
     const keys = [...items.keys()];
     const values = await chrome.storage.session.get(keys).catch(() => ({}));
     signal.throwIfAborted();
-    let misses = keys.filter(key => !validText(values[key]));
-    if (disk && misses.length) {
+    const misses = keys.filter(key => !validText(values[key]));
+    // Release session hits before waiting for an optional disk read.
+    if (misses.length) {
+      const rest = resolveMisses(misses, items, run, signal, disk);
+      for (const key of misses) values[key] = rest.then(results => results[key]);
+    }
+    return values;
+  }
+
+  async function resolveMisses(misses, items, run, signal, disk) {
+    const values = {};
+    if (disk) {
       const hits = await disk.read(misses);
       signal.throwIfAborted();
       Object.assign(values, hits);
@@ -363,7 +373,8 @@
   }
 
   // 读取缓存前就登记在途片段，让并发消息共享查询和翻译，按原顺序返回。
-  async function cached(texts, signature, pending, run, previous, partial, signal, disk) {
+  async function cached(texts, signature, pending, run, previous, partial, options, disk, report) {
+    const { signal } = options;
     signal?.throwIfAborted();
     const items = new Map();
     const keys = texts.map((text, i) => {
@@ -374,9 +385,12 @@
       return key;
     });
     if (items.size) {
-      const job = { controller: new AbortController(), users: 0 };
+      const priority = options.prefetch ? { visible: false, listeners: new Set() } : null;
+      const job = { controller: new AbortController(), users: 0, priority };
       const shared = job.controller.signal;
-      const lookupResult = lookup(items, indexes => run(indexes.map(i => texts[i]), previous && indexes.map(i => previous[i]), shared), shared, disk);
+      const lookupResult = lookup(items, indexes => run(indexes.map(i => texts[i]),
+        previous && indexes.map(i => previous[i]), shared, priority,
+        report && (values => indexes.forEach((index, i) => report(index, values[i])))), shared, disk);
       for (const key of items.keys()) {
         const result = lookupResult.then(values => values[key]).finally(() => {
           if (pending.get(key)?.job === job) pending.delete(key);
@@ -388,7 +402,21 @@
     const entries = keys.map(key => pending.get(key));
     const jobs = new Set(entries.map(entry => entry.job));
     for (const job of jobs) job.users++;
-    const response = collect(entries.map(entry => entry.result), partial, signal);
+    // A visible caller may join an existing preload from another document.
+    // Raise the shared work in place, including a retry that has yet to queue.
+    const promote = () => {
+      for (const { priority } of jobs) {
+        if (!priority || priority.visible) continue;
+        priority.visible = true;
+        for (const raise of priority.listeners) raise();
+      }
+    };
+    if (!options.prefetch || options.priority?.visible) promote();
+    else if (options.priority) options.priority.promote = promote;
+    const response = collect(entries.map(({ result }, index) => !report ? result : result.then(value => {
+      report(index, value);
+      return value;
+    })), partial, signal);
     let cancel;
     try {
       if (!signal) return await response;
@@ -404,6 +432,7 @@
       return await Promise.race([response, aborted]);
     } finally {
       signal?.removeEventListener('abort', cancel);
+      if (options.priority) options.priority.promote = null;
       for (const job of jobs) job.users--;
     }
   }
@@ -458,7 +487,7 @@
     return words.length >= (mixed ? 2 : 4) && words.some((word, i) => i && /^[a-z]{2}/.test(word));
   }
 
-  async function translateChecked(texts, target, service, about, kind, hints) {
+  async function translateChecked(texts, target, service, about, kind, hints, publish) {
     const values = await ai(texts, target, service, about, kind, hints);
     service.signal.throwIfAborted();
     const valid = (i, value) => preserved(texts[i], value, target) &&
@@ -472,6 +501,7 @@
     });
     // Only retry failed validations once. Never delay live captions or resend valid siblings.
     if (!missing.length || kind !== 'page') return values;
+    publish?.(values);
     try {
       const fixes = await ai(missing.map(i => texts[i]), target, { ...service, repair: true },
         about, kind, hints && missing.map(i => hints[i]));
@@ -499,14 +529,15 @@
       if (keep.some(Boolean)) {
         const selected = texts.filter((_, i) => !keep[i]);
         if (!selected.length) return { translations: texts };
-        const result = await request(selected, labels?.filter((_, i) => !keep[i]));
+        const positions = texts.map((_, i) => i).filter(i => !keep[i]);
+        const result = await request(selected, labels?.filter((_, i) => !keep[i]), positions);
         let next = 0;
         return { ...result, translations: texts.map((text, i) => keep[i] ? text : result.translations[next++]) };
       }
     }
     return request(texts, labels);
 
-    async function request(texts, labels) {
+    async function request(texts, labels, positions) {
       const service = aiConfig(config);
       service.useRecommendedGlossary = target === 'zh-CN' && config.useRecommendedGlossary === true;
       service.traditional = !!context?.traditional;
@@ -526,9 +557,29 @@
         ? self.VersoCache?.reader(options.cacheSite, config.cacheSites) : null;
       const partition = options.privateTab ? 'private' : disk ? options.cacheSite : '';
       const signature = `a|${kind}|${hash(JSON.stringify([partition, service.aiBase, service.aiModel, target, service.glossary || '', service.useRecommendedGlossary, service.traditional, about]))}|`;
-      const run = (pending, preceding, shared) => translateChecked(
-        pending, target, { ...service, signal: shared, prefetch: options.prefetch }, about, kind, preceding);
-      const translations = await cached(texts, signature, current.pending, run, previous, kind === 'page', signal, disk);
+      const run = (pending, preceding, shared, priority, publish) => translateChecked(
+        pending, target, { ...service, signal: shared, prefetch: options.prefetch, priority },
+        about, kind, preceding, publish);
+      // Coalesce settled hits. Fully hot or cold batches finish before the
+      // timer fires and need only the normal response.
+      let timer, closed = false;
+      const ready = kind === 'page' && options.onPartial && texts.length > 1 ? new Map() : null;
+      const report = ready && ((index, value) => {
+        if (closed || signal?.aborted || !validText(value)) return;
+        ready.set(positions?.[index] ?? index, value);
+        timer ??= setTimeout(() => {
+          timer = null;
+          if (!closed && !signal?.aborted) options.onPartial([...ready]);
+          ready.clear();
+        }, 8);
+      });
+      let translations;
+      try {
+        translations = await cached(texts, signature, current.pending, run, previous, kind === 'page', options, disk, report);
+      } finally {
+        closed = true;
+        clearTimeout(timer);
+      }
       // 保留部分成功时的占位和顺序，由网页按段落重试空项。字幕空项则显示原文。
       if (kind === 'page' && !translations.some(validText)) throw new Error('网页内容未能翻译，请重试');
       return { translations };
