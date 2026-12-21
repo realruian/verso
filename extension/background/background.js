@@ -16,7 +16,7 @@ async function translate(message, sender) {
   const jobs = requests.get(tabId);
   jobs.add(job);
   try {
-    return await OpenTranslateProviders.translate(message.texts, message.target, message.context,
+    return await VersoProviders.translate(message.texts, message.target, message.context,
       { engine: message.engine, kind, signal: controller.signal, prefetch: message.prefetch === true });
   } finally {
     jobs.delete(job);
@@ -51,7 +51,7 @@ function updateToolbar(tabId) {
 }
 
 function mainFrameStatus(tabId) {
-  return chrome.tabs.sendMessage(tabId, { type: 'OT_STATUS' }, { frameId: 0 }).catch(() => null);
+  return chrome.tabs.sendMessage(tabId, { type: 'VERSO_STATUS' }, { frameId: 0 }).catch(() => null);
 }
 
 const contentFiles = chrome.runtime.getManifest().content_scripts[0].js;
@@ -73,7 +73,7 @@ async function injectWithin(target, files, milliseconds) {
 async function inject(tabId) {
   const tab = await chrome.tabs.get(tabId);
   const url = tab.url || '';
-  const restricted = OpenTranslate.restriction(url);
+  const restricted = Verso.restriction(url);
   if (restricted) throw new Error(restricted);
   const files = !url || /(^|\.)youtube\.com$/.test(new URL(url).hostname) ? contentFiles : pageFiles;
   try {
@@ -92,7 +92,7 @@ async function inject(tabId) {
 }
 
 async function startTranslation(tabId, target) {
-  const settings = await OpenTranslate.settings();
+  const settings = await Verso.settings();
   await inject(tabId);
   return translateFrames(tabId, target, settings);
 }
@@ -100,7 +100,7 @@ async function startTranslation(tabId, target) {
 async function translateFrames(tabId, target, settings) {
   // 不带 frameId：同时发给所有已注入的框架
   await chrome.tabs.sendMessage(tabId, {
-    type: 'OT_TRANSLATE',
+    type: 'VERSO_TRANSLATE',
     target: target || settings.target,
     display: settings.display,
     scope: settings.scope,
@@ -110,7 +110,7 @@ async function translateFrames(tabId, target, settings) {
 }
 
 async function setMode(tabId, mode) {
-  await chrome.tabs.sendMessage(tabId, { type: 'OT_SET_MODE', mode });
+  await chrome.tabs.sendMessage(tabId, { type: 'VERSO_SET_MODE', mode });
 }
 
 async function toggle(tabId) {
@@ -153,8 +153,8 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 });
 
 function menuTitle(language) {
-  OpenTranslate.setLocale(language);
-  return OpenTranslate.locale() === 'en' ? 'Translate this page with Verso' : '用 Verso 翻译此页';
+  Verso.setLocale(language);
+  return Verso.locale() === 'en' ? 'Translate this page with Verso' : '用 Verso 翻译此页';
 }
 
 function updateMenu(language) {
@@ -181,17 +181,17 @@ chrome.runtime.onInstalled.addListener(async ({ reason }) => {
 
 // 页内状态栏切换语言时只通知已注入的框架，沿用弹窗的目标语言设置。
 async function changeTarget(sender, target) {
-  if (sender.frameId !== 0 || sender.tab?.id == null || !OpenTranslate.languages.some(item => item.code === target)) {
+  if (sender.frameId !== 0 || sender.tab?.id == null || !Verso.languages.some(item => item.code === target)) {
     throw new Error('无法切换目标语言');
   }
   await chrome.storage.local.set({ target });
-  await translateFrames(sender.tab.id, target, await OpenTranslate.settings());
+  await translateFrames(sender.tab.id, target, await Verso.settings());
 }
 
 async function setSubtitles(tabId, enabled) {
-  const settings = await OpenTranslate.settings();
+  const settings = await Verso.settings();
   await inject(tabId);
-  await chrome.tabs.sendMessage(tabId, { type: 'OT_SUBTITLES', enabled, subtitleEngine: settings.subtitleEngine, target: settings.target });
+  await chrome.tabs.sendMessage(tabId, { type: 'VERSO_SUBTITLES', enabled, subtitleEngine: settings.subtitleEngine, target: settings.target });
 }
 
 async function openServices() {
@@ -210,39 +210,39 @@ async function openServices() {
 }
 
 const actions = {
-  OT_SET_SUBTITLES: (message) => setSubtitles(message.tabId, message.enabled),
-  OT_START: (message) => startTranslation(message.tabId, message.target),
-  OT_SET_MODE: (message) => setMode(message.tabId, message.mode)
+  VERSO_SET_SUBTITLES: (message) => setSubtitles(message.tabId, message.enabled),
+  VERSO_START: (message) => startTranslation(message.tabId, message.target),
+  VERSO_SET_MODE: (message) => setMode(message.tabId, message.mode)
 };
 
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   switch (message?.type) {
-    case 'OT_GET_STATE':
+    case 'VERSO_GET_STATE':
       tabState(message.tabId).then(reply);
       return true;
-    case 'OT_TRANSLATE_TEXTS':
+    case 'VERSO_TRANSLATE_TEXTS':
       translate(message, sender)
         .then(reply, (error) => reply({ error: error.message }));
       return true;
-    case 'OT_CANCEL':
+    case 'VERSO_CANCEL':
       for (const job of requests.get(sender.tab?.id) || []) {
         if (job.source !== (sender.documentId ?? sender.frameId) || job.kind !== message.kind) continue;
         if (message.requestId == null || job.id === message.requestId) job.controller.abort();
       }
       return false;
-    case 'OT_TEST_AI':
-      OpenTranslateProviders.testAI(message.config)
+    case 'VERSO_TEST_AI':
+      VersoProviders.testAI(message.config)
         .then(reply, (error) => reply({ error: error.message }));
       return true;
-    case 'OT_TEST_GOOGLE':
-      OpenTranslateProviders.testGoogle()
+    case 'VERSO_TEST_GOOGLE':
+      VersoProviders.testGoogle()
         .then(reply, (error) => reply({ error: error.message }));
       return true;
-    case 'OT_OPEN_SETTINGS':
+    case 'VERSO_OPEN_SETTINGS':
       openServices()
         .then(() => reply({ ok: true }), () => reply({ ok: false }));
       return true;
-    case 'OT_PROGRESS': {
+    case 'VERSO_PROGRESS': {
       const tabId = sender.tab?.id;
       if (tabId == null) return false;
       if (message.state.mode === 'idle') {
@@ -257,12 +257,12 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       updateToolbar(tabId);
       return false;
     }
-    case 'OT_CHANGE_TARGET':
+    case 'VERSO_CHANGE_TARGET':
       changeTarget(sender, message.target).then(() => reply({ ok: true }), (error) => reply({ error: error.message }));
       return true;
-    case 'OT_SET_SUBTITLES':
-    case 'OT_START':
-    case 'OT_SET_MODE':
+    case 'VERSO_SET_SUBTITLES':
+    case 'VERSO_START':
+    case 'VERSO_SET_MODE':
       actions[message.type](message).then(
         () => reply({ ok: true }),
         (error) => {

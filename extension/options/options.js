@@ -9,7 +9,7 @@ const testButton = $('#test');
 const saveButton = $('#save-connection');
 const toggles = { googleFallback: $('#google-fallback'), useRecommendedGlossary: $('#recommended') };
 const uiLanguage = $('#ui-language');
-const tr = (key, params) => OpenTranslate.t(key, params);
+const tr = (key, params) => Verso.t(key, params);
 const drafts = new Set();
 let reloading = false;
 let languagePending = false;
@@ -22,7 +22,7 @@ function applyPendingLanguage() {
   if (languagePending && !drafts.size && !dialog.open && !$('#confirm-config').open) reloadOptions();
 }
 
-for (const { id, label } of OpenTranslate.models) model.append(new Option(label, id));
+for (const { id, label } of Verso.models) model.append(new Option(label, id));
 
 let savedTimer;
 const saved = $('#saved');
@@ -96,7 +96,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   let servicesChanged = false;
   for (const key of preferenceKeys) {
     if (!(key in changes)) continue;
-    const value = changes[key].newValue ?? OpenTranslate.defaults[key];
+    const value = changes[key].newValue ?? Verso.defaults[key];
     if (key in preferences || key === 'scope') committed[key] = value;
     changedDuringLoad?.set(key, value);
     if (key === 'aiBase' || key === 'aiKey' || drafts.has(key)) continue;
@@ -163,7 +163,7 @@ custom.addEventListener('change', saveModel);
 $('#recommended-terms').addEventListener('toggle', ({ target }) => {
   const list = $('#term-list');
   if (!target.open || list.children.length) return;
-  for (const [name, pairs] of Object.entries(OpenTranslate.recommendedTerms)) {
+  for (const [name, pairs] of Object.entries(Verso.recommendedTerms)) {
     const group = document.createElement('div');
     const heading = document.createElement('h3');
     heading.textContent = tr(name);
@@ -236,9 +236,9 @@ async function ensureAccess(url) {
 }
 
 async function measureConnection(config) {
-  const message = config ? { type: 'OT_TEST_AI', config } : { type: 'OT_TEST_GOOGLE' };
+  const message = config ? { type: 'VERSO_TEST_AI', config } : { type: 'VERSO_TEST_GOOGLE' };
   const response = await chrome.runtime.sendMessage(message).catch(() => null);
-  if (response?.error) throw new Error(OpenTranslate.problem(response.error).message);
+  if (response?.error) throw new Error(Verso.problem(response.error).message);
   if (!Number.isFinite(response?.ms) || response.ms < 0) throw new Error(tr('未收到测试结果，请重试。'));
   return Math.round(response.ms);
 }
@@ -252,7 +252,7 @@ function syncConnection(changes) {
   connectionRevision++;
   const values = {};
   for (const key of ['aiBase', 'aiKey']) {
-    if (changes[key]) values[key] = changes[key].newValue ?? OpenTranslate.defaults[key];
+    if (changes[key]) values[key] = changes[key].newValue ?? Verso.defaults[key];
   }
   renderConnection(values);
   if (!dialog.open || !original || (savingConnection &&
@@ -297,10 +297,10 @@ $('#manage').addEventListener('click', async () => {
   manage.disabled = true;
   try {
     const before = connectionRevision;
-    const { aiBase, aiKey } = await OpenTranslate.settings();
+    const { aiBase, aiKey } = await Verso.settings();
     if (connectionRevision !== before) throw new Error();
     clearDialog();
-    original = { origin: OpenTranslate.serviceURL(aiBase)?.origin, key: aiKey.trim() };
+    original = { origin: Verso.serviceURL(aiBase)?.origin, key: aiKey.trim() };
     baseField.value = aiBase;
     keyField.value = aiKey;
     manage.disabled = false;
@@ -326,7 +326,7 @@ $('#reveal').addEventListener('click', () => reveal(keyField.type === 'password'
 keyField.addEventListener('input', resetResult);
 baseField.addEventListener('input', () => {
   resetResult();
-  clearOldKey(OpenTranslate.serviceURL(baseField.value));
+  clearOldKey(Verso.serviceURL(baseField.value));
 });
 
 function invalidConnection(field, message) {
@@ -337,7 +337,7 @@ function invalidConnection(field, message) {
 
 async function applyConnection(testOnly) {
   if (!dialog.open || !original || original.stale || saveButton.disabled) return;
-  const url = OpenTranslate.serviceURL(baseField.value);
+  const url = Verso.serviceURL(baseField.value);
   if (!url) return invalidConnection(baseField, tr('请填写不含账号、密码、查询参数或片段的 HTTPS 地址。本机服务可用 HTTP。'));
   if (clearOldKey(url)) return;
   const config = { aiBase: url.href.replace(/\/+$/, ''), aiKey: keyField.value.trim() };
@@ -409,15 +409,15 @@ document.addEventListener('visibilitychange', () => {
 });
 
 function renderModel(id) {
-  const known = OpenTranslate.models.some(item => item.id === id);
+  const known = Verso.models.some(item => item.id === id);
   model.value = known ? id : CUSTOM;
   $('#custom-row').hidden = known;
   custom.value = known ? '' : id;
 }
 
 async function load() {
-  const [settings] = await Promise.all([OpenTranslate.settings(), OpenTranslate.ready]);
-  OpenTranslate.fillSelect($('#target'));
+  const [settings] = await Promise.all([Verso.settings(), Verso.ready]);
+  Verso.fillSelect($('#target'));
   model.append(new Option(tr('自定义模型'), CUSTOM));
   Object.assign(settings, Object.fromEntries(changedDuringLoad));
   uiLanguage.value = uiLanguage.dataset.saved = settings.uiLanguage;
@@ -430,7 +430,7 @@ async function load() {
   for (const [key, toggle] of Object.entries(toggles)) {
     toggle.checked = committed[key] = settings[key] === true;
   }
-  $('#term-count').textContent = tr('全部词条（{count}）', { count: Object.values(OpenTranslate.recommendedTerms).flat().length });
+  $('#term-count').textContent = tr('全部词条（{count}）', { count: Object.values(Verso.recommendedTerms).flat().length });
   changedDuringLoad = null;
   if (!drafts.has('glossary')) $('#glossary').value = settings.glossary;
   if (!drafts.has('aiModel')) renderModel(settings.aiModel);

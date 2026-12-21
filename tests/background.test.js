@@ -35,7 +35,7 @@ function extension(browserLanguage = 'zh-CN') {
       query: async () => [{ id: 99 }], // 模拟焦点已转到别的标签页。
       async sendMessage(id, message, options) {
         calls.push({ id, message, options });
-        if (message.type === 'OT_STATUS') return statuses.get(id);
+        if (message.type === 'VERSO_STATUS') return statuses.get(id);
       }
     },
     contextMenus: {
@@ -53,7 +53,7 @@ function extension(browserLanguage = 'zh-CN') {
     }
   };
   const context = {
-    chrome, URL, setTimeout, clearTimeout, AbortController, importScripts() {}, OpenTranslateProviders: providers,
+    chrome, URL, setTimeout, clearTimeout, AbortController, importScripts() {}, VersoProviders: providers,
     VersoToolbar: {
       busy(id, active, state) { toolbar.set(id, { active, ...state }); },
       forget(id) { toolbar.delete(id); }
@@ -70,9 +70,9 @@ function extension(browserLanguage = 'zh-CN') {
 
 test('普通网页不注入 YouTube 专用模块，单开字幕不触发网页翻译', async () => {
   const { send, calls } = extension();
-  assert.equal((await send({ type: 'OT_SET_SUBTITLES', tabId: 17, enabled: true })).ok, true);
+  assert.equal((await send({ type: 'VERSO_SET_SUBTITLES', tabId: 17, enabled: true })).ok, true);
   assert.deepEqual(calls[0], ['shared/languages.js', 'shared/ui-icons.js', 'shared/appearance.js', 'content/video-tracks.js', 'content/content.js']);
-  assert.equal(calls[1].message.type, 'OT_SUBTITLES');
+  assert.equal(calls[1].message.type, 'VERSO_SUBTITLES');
   assert.equal(calls[1].message.enabled, true);
   assert.equal(calls[1].message.subtitleEngine, 'google');
   assert.equal(calls.length, 2);
@@ -81,13 +81,13 @@ test('普通网页不注入 YouTube 专用模块，单开字幕不触发网页�
 
 test('状态栏换语言只重译发起的标签页，并拒绝子框架和无效语言', async () => {
   const { send, calls, settings } = extension();
-  assert.ok((await send({ type: 'OT_CHANGE_TARGET', target: 'ja' }, 42)).error);
-  assert.ok((await send({ type: 'OT_CHANGE_TARGET', target: 'xx' })).error);
+  assert.ok((await send({ type: 'VERSO_CHANGE_TARGET', target: 'ja' }, 42)).error);
+  assert.ok((await send({ type: 'VERSO_CHANGE_TARGET', target: 'xx' })).error);
   assert.equal(calls.length, 0);
-  assert.equal((await send({ type: 'OT_CHANGE_TARGET', target: 'ja' })).ok, true);
+  assert.equal((await send({ type: 'VERSO_CHANGE_TARGET', target: 'ja' })).ok, true);
   assert.equal(calls[0].id, 17);
   assert.equal(settings.target, 'ja');
-  assert.equal(calls[0].message.type, 'OT_TRANSLATE');
+  assert.equal(calls[0].message.type, 'VERSO_TRANSLATE');
   assert.equal(calls[0].message.target, 'ja');
   assert.equal(calls[0].message.display, 'bilingual');
   assert.equal(calls[0].message.scope, 'lazy');
@@ -102,7 +102,7 @@ test('翻译配置失效后用快捷键或右键重译当前页，只传服务�
   statuses.set(tab.id, { mode: 'stale', target: 'fr' });
   await command.fire(toggle, tab);
   await clicked.fire({ menuItemId: toggle }, tab);
-  const starts = calls.filter(call => call.message?.type === 'OT_TRANSLATE');
+  const starts = calls.filter(call => call.message?.type === 'VERSO_TRANSLATE');
   assert.equal(starts.length, 2);
   for (const { id, message } of starts) {
     assert.equal(id, tab.id);
@@ -158,14 +158,14 @@ test('右键菜单与快捷键都只操作发起的标签页，翻译后可在�
     await trigger();
     assert.deepEqual(injected, [42], entry);
     const messages = calls.filter(call => call.message);
-    assert.ok(messages.every(({ message, options }) => message.type === 'OT_STATUS' || options?.frameId == null),
+    assert.ok(messages.every(({ message, options }) => message.type === 'VERSO_STATUS' || options?.frameId == null),
       '即使右键命中子框架也应向整页发送翻译和切换指令');
     assert.deepEqual(messages.map(({ id, message, options }) => [
-      id, message.type, message.type === 'OT_STATUS' ? options?.frameId : message.mode || message.target
+      id, message.type, message.type === 'VERSO_STATUS' ? options?.frameId : message.mode || message.target
     ]), [
-      [42, 'OT_STATUS', 0], [42, 'OT_TRANSLATE', 'zh-CN'],
-      [42, 'OT_STATUS', 0], [42, 'OT_SET_MODE', 'original'],
-      [42, 'OT_STATUS', 0], [42, 'OT_SET_MODE', 'translated']
+      [42, 'VERSO_STATUS', 0], [42, 'VERSO_TRANSLATE', 'zh-CN'],
+      [42, 'VERSO_STATUS', 0], [42, 'VERSO_SET_MODE', 'original'],
+      [42, 'VERSO_STATUS', 0], [42, 'VERSO_SET_MODE', 'translated']
     ], entry);
   }
 });
@@ -180,12 +180,12 @@ test('其它菜单或缺少有效标签页的右键事件不会误翻译当前�
 
 test('子框架退出后清理旧进度，不把已移除的段落计入弹窗', async () => {
   const { send, toolbar } = extension();
-  send({ type: 'OT_PROGRESS', state: { mode: 'translated', total: 2, completed: 2 } });
-  send({ type: 'OT_PROGRESS', state: { mode: 'translating', total: 3 } }, 7);
-  const query = () => send({ type: 'OT_GET_STATE', tabId: 17 });
+  send({ type: 'VERSO_PROGRESS', state: { mode: 'translated', total: 2, completed: 2 } });
+  send({ type: 'VERSO_PROGRESS', state: { mode: 'translating', total: 3 } }, 7);
+  const query = () => send({ type: 'VERSO_GET_STATE', tabId: 17 });
   assert.equal((await query()).total, 5);
   assert.equal(toolbar.get(17).active, true);
-  send({ type: 'OT_PROGRESS', state: { mode: 'idle', total: 3 } }, 7);
+  send({ type: 'VERSO_PROGRESS', state: { mode: 'idle', total: 3 } }, 7);
   const main = await query();
   assert.equal(main.total, 2);
   assert.equal(main.mode, 'translated');
@@ -194,7 +194,7 @@ test('子框架退出后清理旧进度，不把已移除的段落计入弹窗',
 
 test('工具栏合并同一页各框架的实际进度，不同标签分别恢复，导航和关闭时清理', async () => {
   const { send, toolbar, updated, removed } = extension();
-  const report = (id, frame, state) => send({ type: 'OT_PROGRESS', state }, frame, id);
+  const report = (id, frame, state) => send({ type: 'VERSO_PROGRESS', state }, frame, id);
   await report(17, 0, { mode: 'translating', total: 4, completed: 1, reducedMotion: true });
   await report(17, 8, { mode: 'translating', total: 3, completed: 2 });
   await report(42, 0, { mode: 'translating', total: 8, completed: 3 });
@@ -217,14 +217,14 @@ test('工具栏合并同一页各框架的实际进度，不同标签分别恢�
   assert.equal(toolbar.get(42).active, true);
   await updated.fire(42, { status: 'loading' });
   assert.equal(toolbar.has(42), false);
-  assert.equal((await send({ type: 'OT_GET_STATE', tabId: 42 })).mode, 'idle');
+  assert.equal((await send({ type: 'VERSO_GET_STATE', tabId: 42 })).mode, 'idle');
   await removed.fire(17);
   assert.equal(toolbar.size, 0);
 });
 
 test('翻译失败入口只打开扩展自身的翻译服务设置，创建失败也有回执', async () => {
   const { send, calls, tabs } = extension();
-  const request = { type: 'OT_OPEN_SETTINGS', url: 'https://example.org/' };
+  const request = { type: 'VERSO_OPEN_SETTINGS', url: 'https://example.org/' };
   assert.equal((await send(request)).ok, true);
   assert.deepEqual(calls, ['chrome-extension://verso/options/options.html#services']);
   tabs.create = async () => { throw new Error('unavailable'); };
@@ -238,20 +238,20 @@ test('测速分别调用所选 AI 模型和 Google，Google 不接收 AI 配置�
   const tests = [];
   providers.testAI = async (...args) => { tests.push(['ai', ...args]); return { ms: 253 }; };
   providers.testGoogle = async (...args) => { tests.push(['google', ...args]); return { ms: 106 }; };
-  assert.equal((await send({ type: 'OT_TEST_AI', config })).ms, 253);
-  assert.equal((await send({ type: 'OT_TEST_GOOGLE', config })).ms, 106);
+  assert.equal((await send({ type: 'VERSO_TEST_AI', config })).ms, 253);
+  assert.equal((await send({ type: 'VERSO_TEST_GOOGLE', config })).ms, 106);
   assert.deepEqual(tests, [['ai', config], ['google']]);
   assert.equal(settings.aiModel, 'current');
   providers.testGoogle = providers.testAI = async () => { throw new Error('网络超时'); };
-  for (const type of ['OT_TEST_GOOGLE', 'OT_TEST_AI']) assert.equal((await send({ type, config })).error, '网络超时');
+  for (const type of ['VERSO_TEST_GOOGLE', 'VERSO_TEST_AI']) assert.equal((await send({ type, config })).error, '网络超时');
 });
 
 test('浏览器未提供 openPopup 时，失败提示仍可从工具栏读取', async () => {
   const { clicked, send, settings, toolbar } = extension();
-  await send({ type: 'OT_PROGRESS', state: { mode: 'translating', total: 3 } });
+  await send({ type: 'VERSO_PROGRESS', state: { mode: 'translating', total: 3 } });
   Object.defineProperty(settings, 'target', { get() { throw new Error('unavailable'); } });
   await clicked.fire({ menuItemId: toggle }, { id: 17 });
-  assert.equal((await send({ type: 'OT_GET_STATE', tabId: 17 })).message, 'unavailable');
+  assert.equal((await send({ type: 'VERSO_GET_STATE', tabId: 17 })).message, 'unavailable');
   assert.equal(toolbar.get(17).active, false);
 });
 
@@ -262,7 +262,7 @@ test('翻译失败复用已经打开的设置，不导航到其他扩展或普�
     { documentUrl: runtime.getURL('options/options.html#general'), tabId: 24 }
   ];
   tabs.update = async (id, values) => { calls.push([id, values.active, values.url]); };
-  assert.equal((await send({ type: 'OT_OPEN_SETTINGS' })).ok, true);
+  assert.equal((await send({ type: 'VERSO_OPEN_SETTINGS' })).ok, true);
   assert.deepEqual(calls, [[24, true, 'chrome-extension://verso/options/options.html#services']]);
 });
 
@@ -274,13 +274,13 @@ test('滚动撤销只影响指定的网页批次，预取优先级传递给后�
     await new Promise(resolve => options.signal.addEventListener('abort', resolve, {once:true}));
     return {translations:[]};
   };
-  const page = {type:'OT_TRANSLATE_TEXTS', requestId:1, texts:['sample']};
+  const page = {type:'VERSO_TRANSLATE_TEXTS', requestId:1, texts:['sample']};
   const pending = [send({...page, prefetch:true}), send({...page, requestId:2}), send({...page, kind:'subtitle'})];
-  await send({type:'OT_CANCEL', kind:'page', requestId:1});
+  await send({type:'VERSO_CANCEL', kind:'page', requestId:1});
   assert.deepEqual(jobs.map(j => j.prefetch), [true,false,false]);
   assert.deepEqual(jobs.map(j => j.signal.aborted), [true,false,false]);
-  await send({type:'OT_CANCEL', kind:'page'});
-  await send({type:'OT_CANCEL', kind:'subtitle'});
+  await send({type:'VERSO_CANCEL', kind:'page'});
+  await send({type:'VERSO_CANCEL', kind:'subtitle'});
   await Promise.all(pending);
 });
 
@@ -292,13 +292,13 @@ test('撤销请求只影响来源标签页、框架和对应任务，关闭标�
     await new Promise(resolve => signal.addEventListener('abort', resolve, {once:true}));
     return {translations:[]};
   };
-  const page = {type:'OT_TRANSLATE_TEXTS', texts:['a']};
+  const page = {type:'VERSO_TRANSLATE_TEXTS', texts:['a']};
   const subtitle = {...page, kind:'subtitle', requestId:1};
   const jobs = [send(page), send(subtitle), send({...subtitle,requestId:2}), send(page,1), send(page,0,18)];
   const cancelled = () => signals.map(s => s.aborted);
-  await send({type:'OT_CANCEL', kind:'page'});
+  await send({type:'VERSO_CANCEL', kind:'page'});
   assert.deepEqual(cancelled(), [true,false,false,false,false]);
-  await send({type:'OT_CANCEL', kind:'subtitle', requestId:2});
+  await send({type:'VERSO_CANCEL', kind:'subtitle', requestId:2});
   assert.deepEqual(cancelled(), [true,false,true,false,false]);
   await removed.fire(17);
   assert.deepEqual(cancelled(), [true,true,true,true,false]);
@@ -309,7 +309,7 @@ test('撤销请求只影响来源标签页、框架和对应任务，关闭标�
 test('在已打开的 YouTube 页面按清单顺序加载专用字幕模块', async () => {
   const { send, calls, tabs } = extension();
   tabs.get = async () => ({url:'https://www.youtube.com/watch?v=test'});
-  await send({ type: 'OT_SET_SUBTITLES', tabId: 17, enabled: true });
+  await send({ type: 'VERSO_SET_SUBTITLES', tabId: 17, enabled: true });
   const scripts = manifest.content_scripts[0].js;
   assert.deepEqual(calls[0], scripts);
   assert.equal(scripts.at(-2), 'content/youtube.js');
@@ -323,9 +323,9 @@ test('嵌入页面一直未就绪时从主页面启动，迟到的注入不重�
     targets.push([target.tabId, !!target.allFrames, injectImmediately]);
     if (target.allFrames) await new Promise(resolve => { finish = resolve; });
   };
-  assert.equal((await send({ type: 'OT_START', tabId: 17 })).ok, true);
+  assert.equal((await send({ type: 'VERSO_START', tabId: 17 })).ok, true);
   assert.deepEqual(targets, [[17, true, true], [17, false, true]]);
   finish();
   await settle();
-  assert.equal(calls.filter(call => call.message?.type === 'OT_TRANSLATE').length, 1);
+  assert.equal(calls.filter(call => call.message?.type === 'VERSO_TRANSLATE').length, 1);
 });

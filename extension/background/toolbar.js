@@ -106,7 +106,7 @@
         justification: '跟随系统深浅外观切换无底色工具栏图标'
       });
     }
-    return chrome.runtime.sendMessage({ type: 'OT_READ_SCHEME' });
+    return chrome.runtime.sendMessage({ type: 'VERSO_READ_SCHEME' });
   }
 
   // Serialize document creation/closure and discard superseded color changes.
@@ -135,9 +135,9 @@
     if (area === 'local' && keys.some(key => key in changes)) refresh();
   });
   chrome.runtime.onMessage.addListener((message, sender) => {
-    if (sender.url === documentUrl && message?.type === 'OT_SCHEME_CHANGED') refresh();
+    if (sender.url === documentUrl && message?.type === 'VERSO_SCHEME_CHANGED') refresh();
     // Aside can tint the toolbar independently for a YouTube theater tab.
-    if (message?.type !== 'OT_TOOLBAR_SURFACE' || typeof message.dark !== 'boolean' ||
+    if (message?.type !== 'VERSO_TOOLBAR_SURFACE' || typeof message.dark !== 'boolean' ||
         sender.frameId !== 0 || sender.tab?.id == null ||
         !/^https:\/\/(www|m)\.youtube\.com\//.test(sender.url)) return;
     update(sender.tab.id, { dark: message.dark });

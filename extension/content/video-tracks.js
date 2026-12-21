@@ -1,5 +1,5 @@
 // 读取播放器提供的 TextTrack 和字幕容器，不下载视频或访问站点私有接口。
-globalThis.OTVideoTracks = function ({ translate, warn, recovered }) {
+globalThis.VersoVideoTracks = function ({ translate, warn, recovered }) {
   const sessions = new Map();
   const failures = new Set();
   const videos = document.getElementsByTagName('video');
@@ -38,10 +38,10 @@ globalThis.OTVideoTracks = function ({ translate, warn, recovered }) {
     if (!!session.covered === cover) return;
     if (cover && !cueStyle) {
       cueStyle = new CSSStyleSheet();
-      cueStyle.replaceSync('video[data-ot-cover-cc]::cue { color: transparent !important; background: transparent !important; text-shadow: none !important; }');
+      cueStyle.replaceSync('video[data-verso-cover-cc]::cue { color: transparent !important; background: transparent !important; text-shadow: none !important; }');
       document.adoptedStyleSheets = [...document.adoptedStyleSheets, cueStyle];
     }
-    session.video.toggleAttribute('data-ot-cover-cc', cover);
+    session.video.toggleAttribute('data-verso-cover-cc', cover);
     session.covered = cover;
   }
 
@@ -118,8 +118,8 @@ globalThis.OTVideoTracks = function ({ translate, warn, recovered }) {
       return;
     }
     if (!session.host) {
-      session.host = document.createElement('ot-subtitles');
-      session.host.setAttribute('data-opentranslate-ignore', '');
+      session.host = document.createElement('verso-subtitles');
+      session.host.setAttribute('data-verso-ignore', '');
       session.host.style.cssText = 'all:initial;display:block;position:absolute;transform:translate(-50%,-100%);pointer-events:none;z-index:2147483646;text-align:center';
       session.line = document.createElement('span');
       session.line.style.cssText = 'color:white;background:rgba(8,8,8,.75);font-family:system-ui,sans-serif;line-height:1.45;white-space:pre-line;text-wrap:balance;overflow-wrap:anywhere;padding:0 .25em;-webkit-box-decoration-break:clone;box-decoration-break:clone';

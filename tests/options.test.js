@@ -95,8 +95,8 @@ async function setup(request = async () => true, duringRead) {
     $('#config-file').files = [new Blob([JSON.stringify(data)])];
     await fire('#config-file', 'change');
   }
-  return { $, fire, storage, tests, change, writes, icons: () => iconUpdates, settings: context.OpenTranslate.settings,
-    local: chrome.storage.local, runtime: chrome.runtime, languages: context.OpenTranslate,
+  return { $, fire, storage, tests, change, writes, icons: () => iconUpdates, settings: context.Verso.settings,
+    local: chrome.storage.local, runtime: chrome.runtime, languages: context.Verso,
     exportSettings, importSettings, reloads: () => reloads };
 }
 
@@ -259,7 +259,7 @@ test('测试连接只使用草稿，保存后才写入新服务和密钥，也�
   await fire('#ai-base', 'input', 'https://example.invalid/v1');
   await fire('#ai-key', 'input', 'fake-new');
   await fire('#test');
-  assert.equal(tests[0].type, 'OT_TEST_AI');
+  assert.equal(tests[0].type, 'VERSO_TEST_AI');
   assert.equal(tests[0].config.aiBase, 'https://example.invalid/v1');
   assert.equal(tests[0].config.aiKey, 'fake-new');
   assert.equal($('#test-result').textContent, '连接成功 · 100 ms');
@@ -430,9 +430,9 @@ test('手动测速支持 Google、所有预设和自定义模型，不切换模�
     await settle();
     assert.equal(row.children[1].textContent, '100 ms');
   }
-  assert.deepEqual({ ...tests[0] }, { type: 'OT_TEST_GOOGLE' });
+  assert.deepEqual({ ...tests[0] }, { type: 'VERSO_TEST_GOOGLE' });
   assert.deepEqual(tests.slice(1).map(item => item.config.aiModel), Array.from(languages.models, m => m.id));
-  assert.ok(tests.slice(1).every(item => item.type === 'OT_TEST_AI' && !('glossary' in item.config)));
+  assert.ok(tests.slice(1).every(item => item.type === 'VERSO_TEST_AI' && !('glossary' in item.config)));
   await fire('#model-options', 'change', '__custom__');
   await fire('#ai-custom', 'input', 'another/model');
   rows.at(-1).children[2].click();

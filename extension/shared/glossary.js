@@ -1,6 +1,6 @@
 // Worker and settings only. Each row is [source, translation (empty = KEEP), ...other spellings].
 // List inflections explicitly. Spaces and hyphens are interchangeable in the matcher.
-OpenTranslate.recommendedTerms = {
+Verso.recommendedTerms = {
   '人工智能': [
     ['Large Language Model', '大语言模型', 'Large Language Models'],
     ['AI Agent', 'AI 智能体', 'AI Agents'],

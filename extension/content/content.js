@@ -1,15 +1,15 @@
 (() => {
   // 扩展更新或重载后，旧脚本可能还留在页面里：版本不同或已失联就让旧实例退场
   const VERSION = chrome.runtime.getManifest().version;
-  const previous = globalThis.__openTranslate;
+  const previous = globalThis.__verso;
   if (previous?.alive?.(VERSION)) return;
   const youtubePage = /(^|\.)youtube\.com$/.test(location.hostname);
   // 获取标签信息后可能已跳到 YouTube。让新页面的完整脚本负责初始化。
-  if (youtubePage && window === top && !globalThis.OTYouTubeCaptions) return;
+  if (youtubePage && window === top && !globalThis.VersoYouTubeCaptions) return;
   try { previous?.shutdown?.(); } catch {}
 
   // 多次注入共享脚本时保留当前页的语言和词典。
-  const ui = OpenTranslate;
+  const ui = Verso;
   const reducedMotion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
   ui.addMessages({
     '翻译中': 'Translating',
@@ -39,12 +39,12 @@
 
   // ---------- 规则 ----------
   const BLOCK = new Set(['body', 'title', 'address', 'article', 'aside', 'blockquote', 'button', 'caption', 'dd', 'details', 'dialog', 'div', 'dl', 'dt', 'fieldset', 'figcaption', 'figure', 'footer', 'form', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'hgroup', 'label', 'legend', 'li', 'main', 'menu', 'nav', 'ol', 'p', 'section', 'summary', 'table', 'td', 'th', 'tr', 'ul']);
-  const SKIP = new Set(['script', 'style', 'noscript', 'template', 'pre', 'textarea', 'input', 'select', 'option', 'svg', 'math', 'canvas', 'video', 'audio', 'iframe', 'object', 'embed', 'head', 'ot-tr', 'ot-toast', 'ot-subtitles']);
+  const SKIP = new Set(['script', 'style', 'noscript', 'template', 'pre', 'textarea', 'input', 'select', 'option', 'svg', 'math', 'canvas', 'video', 'audio', 'iframe', 'object', 'embed', 'head', 'verso-tr', 'verso-toast', 'verso-subtitles']);
   const KEEP = new Set(['code', 'kbd', 'samp', 'var', 'tt']); // 行内代码：随句发送作上下文，但不改写
   const NO_DUAL = new Set(['title', 'button', 'label', 'legend', 'summary', 'option', 'caption']);
   const UI_AREA = 'nav,[role="navigation"],[role="menu"],[role="menubar"],[role="tablist"],[role="toolbar"],[role="button"],button,select';
   const ATTRS = ['placeholder', 'title', 'alt', 'value'];
-  const TRANSLATION_FLAGS = ['contenteditable', 'translate', 'data-opentranslate-ignore'];
+  const TRANSLATION_FLAGS = ['contenteditable', 'translate', 'data-verso-ignore'];
   const LETTER = /\p{L}/u;
   const SEGMENT_CHARS = 4000;
   const MAX_INFLIGHT = 8; // 每页同时在途的批次；服务端另有全局并发闸门
@@ -105,7 +105,7 @@
     try {
       return chrome.runtime.sendMessage(payload);
     } catch {
-      if (payload.type !== 'OT_CANCEL') shutdown(false); // 扩展已重新加载，旧脚本退场
+      if (payload.type !== 'VERSO_CANCEL') shutdown(false); // 扩展已重新加载，旧脚本退场
       return Promise.reject(new Error('扩展已更新，请刷新页面'));
     }
   }
@@ -120,12 +120,12 @@
   }
 
   function cancelBatch(batch) {
-    send({ type: 'OT_CANCEL', kind: 'page', requestId: batch.requestId }).catch(() => {});
+    send({ type: 'VERSO_CANCEL', kind: 'page', requestId: batch.requestId }).catch(() => {});
     releaseBatch(batch, true);
   }
 
   function stopPageRequests(resume = false) {
-    if (inflight.size) send({ type: 'OT_CANCEL', kind: 'page' }).catch(() => {});
+    if (inflight.size) send({ type: 'VERSO_CANCEL', kind: 'page' }).catch(() => {});
     if (resume && inflight.size && active()) schedulePump();
     for (const batch of inflight) releaseBatch(batch, resume);
     scrollUntil = deferredAt = 0;
@@ -164,7 +164,7 @@
     else if (reportTimer) return;
     reportTimer = setTimeout(() => {
       reportTimer = 0;
-      send({ type: 'OT_PROGRESS', state: state() })?.catch(() => {});
+      send({ type: 'VERSO_PROGRESS', state: state() })?.catch(() => {});
       toast.update();
     }, !immediate && (mode === 'translating' || backgroundBusy()) ? 200 : 0);
   }
@@ -173,7 +173,7 @@
   const field = (el) => el.localName === 'input' || el.localName === 'textarea';
   function ignored(el, allowField = false) {
     if (SKIP.has(el.localName) && !(allowField && field(el))) return true;
-    if (el.hasAttribute('data-opentranslate-ignore')) return true;
+    if (el.hasAttribute('data-verso-ignore')) return true;
     if (el.matches('.ytp-caption-window-container, .vjs-text-track-display, .plyr__captions, .shaka-text-container')) return true; // 视频字幕由字幕模块单独处理
     // 不少站点为防 Google 翻译破坏页面而给 <html>/<body> 加 translate="no"，这里只尊重局部标记
     if (el !== document.documentElement && el !== document.body && (el.getAttribute('translate') === 'no' || el.classList?.contains('notranslate'))) return true;
@@ -353,7 +353,7 @@
         continue;
       }
       if (node.nodeType === 1) {
-        if (node.localName === 'ot-tr' && !unitOfTranslation.has(node)) {
+        if (node.localName === 'verso-tr' && !unitOfTranslation.has(node)) {
           node.remove();
           continue;
         }
@@ -785,7 +785,7 @@
           }
         }
         const topic = unique.some(s => s.area) ? { ...context, labels: unique.map(s => s.area) } : context;
-        const response = await send({ type: 'OT_TRANSLATE_TEXTS', requestId, target, context: topic,
+        const response = await send({ type: 'VERSO_TRANSLATE_TEXTS', requestId, target, context: topic,
           texts: unique.map(s => s.html), prefetch: batch.prefetch });
         if (!inflight.has(batch)) return;
         flushPageMutations();
@@ -1010,8 +1010,8 @@
 
   const EMPHASIS = new Set(['b', 'strong', 'i', 'em', 'mark', 's']);
   function translationElement(unit) {
-    const box = document.createElement('ot-tr');
-    box.setAttribute('data-opentranslate-ignore', '');
+    const box = document.createElement('verso-tr');
+    box.setAttribute('data-verso-ignore', '');
     box.setAttribute('translate', 'no');
     box.lang = target;
     box.dir = target === 'ar' ? 'rtl' : 'ltr';
@@ -1303,8 +1303,8 @@
 
     function build() {
       if (host?.isConnected) return;
-      host = document.createElement('ot-toast');
-      host.setAttribute('data-opentranslate-ignore', '');
+      host = document.createElement('verso-toast');
+      host.setAttribute('data-verso-ignore', '');
       const root = host.attachShadow({ mode: 'closed' });
       const make = (tag, className, parent, text) => {
         const el = document.createElement(tag);
@@ -1347,7 +1347,7 @@
         });
         if (code === target) return;
         current.textContent = select.title = ui.languageLabel(code);
-        const result = await send({ type: 'OT_CHANGE_TARGET', target: code }).catch(() => null);
+        const result = await send({ type: 'VERSO_CHANGE_TARGET', target: code }).catch(() => null);
         if (!result?.ok && select === picker && select.value === code) {
           select.value = target;
           current.textContent = select.title = ui.languageLabel(target);
@@ -1434,7 +1434,7 @@
         location.reload();
       } else if (view?.action === 'services') {
         const clicked = view;
-        const result = await send({ type: 'OT_OPEN_SETTINGS' }).catch(() => null);
+        const result = await send({ type: 'VERSO_OPEN_SETTINGS' }).catch(() => null);
         if (clicked === view && !result?.ok) {
           announce.textContent = label.textContent = ui.t('无法打开设置，请从 Verso 弹窗进入翻译服务。');
         }
@@ -1538,7 +1538,7 @@
 
   // 普通网页不加载 YouTube 字幕模块。字幕层的 DOM 更新不触发网页翻译。
   const subtitles = window === top && youtubePage
-    ? OTYouTubeCaptions({
+    ? VersoYouTubeCaptions({
       send, toast, subtitleTarget, escapeHTML, decodeHTML, reducedMotion,
       mountHost(player, host) {
         flushPageMutations();
@@ -1554,11 +1554,11 @@
   let videoLanguage = '';
   let videoWarned = false;
   let videoGeneration = 0;
-  const videoTracks = youtubePage ? null : OTVideoTracks({
+  const videoTracks = youtubePage ? null : VersoVideoTracks({
     async translate(texts) {
       const generation = videoGeneration;
       const result = await send({
-        type: 'OT_TRANSLATE_TEXTS', kind: 'subtitle', engine: videoEngine, target: videoLanguage,
+        type: 'VERSO_TRANSLATE_TEXTS', kind: 'subtitle', engine: videoEngine, target: videoLanguage,
         context: { host: location.hostname }, texts: texts.map(escapeHTML)
       });
       if (result?.error || result?.translations?.length !== texts.length) throw new Error(result?.error || '翻译服务连接中断');
@@ -1579,7 +1579,7 @@
     videoLanguage = subtitleTarget();
     if (!active && !videoActive) return;
     if (!active || reset) {
-      if (videoActive) send({ type: 'OT_CANCEL', kind: 'subtitle' }).catch(() => {});
+      if (videoActive) send({ type: 'VERSO_CANCEL', kind: 'subtitle' }).catch(() => {});
       videoGeneration += 1;
       videoTracks.hide();
       toast.clearCaption(true);
@@ -1815,7 +1815,7 @@
           if (early) for (const node of early) if (!node.isConnected) early.delete(node);
         }
         for (const node of mutation.removedNodes) {
-          const unit = node.localName === 'ot-tr' && unitOfTranslation.get(node);
+          const unit = node.localName === 'verso-tr' && unitOfTranslation.get(node);
           if (unit && unit.tr === node) repaintQueue.add(unit); // 页面重渲染删掉了译文，补回
           else if (!node.isConnected) {
             removed = true;
@@ -1994,7 +1994,7 @@
     try { youtubeSwitch?.destroy(); } catch {}
     mode = 'idle';
     try { chrome.runtime.onMessage.removeListener(onMessage); } catch {}
-    if (globalThis.__openTranslate?.shutdown === shutdown) delete globalThis.__openTranslate;
+    if (globalThis.__verso?.shutdown === shutdown) delete globalThis.__verso;
   }
 
   // 显示方式 / 翻译范围变化：本页立即生效（工具栏弹窗、设置页改的都会走到这里）
@@ -2041,7 +2041,7 @@
   // ---------- 指令 ----------
   function onMessage(request, _sender, reply) {
     switch (request?.type) {
-      case 'OT_SUBTITLES':
+      case 'VERSO_SUBTITLES':
         if (mode === 'idle') target = request.target;
         if (youtubeSwitch) youtubeSwitch.set(request.enabled, request.subtitleEngine);
         else {
@@ -2051,17 +2051,17 @@
         }
         reply({ ok: true });
         break;
-      case 'OT_TRANSLATE':
+      case 'VERSO_TRANSLATE':
         if (!stale && mode === 'error' && request.target === target && (!request.engine || request.engine === pageEngine)) retry();
         else start(request);
         reply({ ok: true });
         break;
-      case 'OT_SET_MODE':
+      case 'VERSO_SET_MODE':
         if (request.mode === 'original') showOriginal();
         else showTranslation();
         reply({ ok: true });
         break;
-      case 'OT_STATUS':
+      case 'VERSO_STATUS':
         reply(state());
         break;
       default:
@@ -2073,9 +2073,9 @@
   function pageHidden(event) {
     if (!event.persisted) {
       stopPageRequests();
-      if (videoActive || subtitles?.isVisible()) send({ type: 'OT_CANCEL', kind: 'subtitle' }).catch(() => {});
+      if (videoActive || subtitles?.isVisible()) send({ type: 'VERSO_CANCEL', kind: 'subtitle' }).catch(() => {});
     }
-    if (mode !== 'idle' && window !== top) send({ type: 'OT_PROGRESS', state: { ...state(), mode: 'idle' } })?.catch(() => {});
+    if (mode !== 'idle' && window !== top) send({ type: 'VERSO_PROGRESS', state: { ...state(), mode: 'idle' } })?.catch(() => {});
   }
   addEventListener('pagehide', pageHidden);
 
@@ -2104,7 +2104,7 @@
       if (force || lastSurface !== dark) {
         // 设置切回彩色或指定颜色时，也必须重新绘制已有的标签页专属图标。
         lastSurface = dark;
-        send({ type: 'OT_TOOLBAR_SURFACE', dark }).catch(() => {});
+        send({ type: 'VERSO_TOOLBAR_SURFACE', dark }).catch(() => {});
       }
     }
 
@@ -2127,7 +2127,7 @@
       button = document.createElement('button');
       button.type = 'button';
       button.className = 'ytp-button';
-      button.setAttribute('data-opentranslate-ignore', '');
+      button.setAttribute('data-verso-ignore', '');
       button.setAttribute('translate', 'no');
       button.setAttribute('data-verso-captions', '');
       icon = VersoIcon.mark(26, VersoIcon.markPNG);
@@ -2159,7 +2159,6 @@
       if (button.isConnected && button.nextElementSibling === cc) return;
       // 更早的版本可能反复把旧按钮放回 CC 前。让它保持隐藏，避免两个脚本争抢位置。
       const previous = [...cc.parentElement.children].filter(node => node !== button &&
-        node.getAttribute('data-opentranslate-ignore') != null &&
         (node.getAttribute('data-verso-captions') != null || node.getAttribute('aria-label') === 'Verso 中文字幕'));
       for (const node of previous) node.style.display = 'none';
       const before = previous[0] || cc;
@@ -2252,7 +2251,7 @@
     };
   })();
 
-  globalThis.__openTranslate = {
+  globalThis.__verso = {
     alive(version) {
       try {
         return version === VERSION && Boolean(chrome.runtime?.id);

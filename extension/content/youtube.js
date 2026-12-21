@@ -1,5 +1,5 @@
 // YouTube 顶层播放器。优先读取已有字幕轨，直播或轨道迟到时回退到读屏。
-globalThis.OTYouTubeCaptions = function ({
+globalThis.VersoYouTubeCaptions = function ({
   send, toast, subtitleTarget, escapeHTML, decodeHTML, reducedMotion, mountHost
 }) {
   const isYouTube = () => /(^|\.)youtube\.com$/.test(location.hostname);
@@ -258,7 +258,7 @@ globalThis.OTYouTubeCaptions = function ({
     if (engine === 'ai' && (previous?.pending || previous?.tr) && part[0].start - previous.end < 1500) {
       context.previous = previous.text.slice(-120);
     }
-    Promise.resolve(send({ type: 'OT_TRANSLATE_TEXTS', requestId, target: language, engine, kind: 'subtitle', context, texts: part.map((cue) => escapeHTML(cue.text)) }))
+    Promise.resolve(send({ type: 'VERSO_TRANSLATE_TEXTS', requestId, target: language, engine, kind: 'subtitle', context, texts: part.map((cue) => escapeHTML(cue.text)) }))
       .then((response) => {
         if (run !== generation || !current.jobs.has(requestId)) return;
         if (response?.error) throw new Error(response.error);
@@ -312,7 +312,7 @@ globalThis.OTYouTubeCaptions = function ({
     try {
       const context = videoContext();
       if (state.previous) context.previous = state.previous;
-      const response = await send({ type: 'OT_TRANSLATE_TEXTS', requestId, target: language, engine, kind: 'subtitle', context, texts: [escapeHTML(text)] });
+      const response = await send({ type: 'VERSO_TRANSLATE_TEXTS', requestId, target: language, engine, kind: 'subtitle', context, texts: [escapeHTML(text)] });
       if (live !== state) return;
       if (response?.error) throw new Error(response.error);
       const tr = polish(decodeHTML(response?.translations?.[0] || ''));
@@ -375,7 +375,7 @@ globalThis.OTYouTubeCaptions = function ({
       if (!on && !hideSheet) return;
       if (!hideSheet) {
         hideSheet = new CSSStyleSheet();
-        hideSheet.replaceSync(':is(#movie_player, .html5-video-player):has(> ot-subtitles) .ytp-caption-window-container { opacity: 0 !important; }');
+        hideSheet.replaceSync(':is(#movie_player, .html5-video-player):has(> verso-subtitles) .ytp-caption-window-container { opacity: 0 !important; }');
       }
       if (on === document.adoptedStyleSheets.includes(hideSheet)) return;
       document.adoptedStyleSheets = on ? [...document.adoptedStyleSheets, hideSheet] : document.adoptedStyleSheets.filter((item) => item !== hideSheet);
@@ -385,8 +385,8 @@ globalThis.OTYouTubeCaptions = function ({
   function mount(playerEl) {
     if (host?.isConnected && host.parentElement === playerEl) return true;
     host?.remove();
-    host = document.createElement('ot-subtitles');
-    host.setAttribute('data-opentranslate-ignore', '');
+    host = document.createElement('verso-subtitles');
+    host.setAttribute('data-verso-ignore', '');
     const root = host.attachShadow({ mode: 'closed' });
     try {
       const sheet = new CSSStyleSheet();
@@ -458,7 +458,7 @@ globalThis.OTYouTubeCaptions = function ({
   }
 
   function seeked() {
-    for (const requestId of live.pending.values()) send({ type: 'OT_CANCEL', kind: 'subtitle', requestId }).catch(() => {});
+    for (const requestId of live.pending.values()) send({ type: 'VERSO_CANCEL', kind: 'subtitle', requestId }).catch(() => {});
     startLive(live.cache);
     tick(true, true);
   }
@@ -512,7 +512,7 @@ globalThis.OTYouTubeCaptions = function ({
           if (part.includes(cue) || (!video.paused && part[0].start > time && part[0].start - time <= REFILL_MS)) continue;
           track.jobs.delete(requestId);
           for (const item of part) item.pending = false;
-          send({ type: 'OT_CANCEL', kind: 'subtitle', requestId }).catch(() => {});
+          send({ type: 'VERSO_CANCEL', kind: 'subtitle', requestId }).catch(() => {});
         }
       }
       track.lastTime = time;
@@ -539,7 +539,7 @@ globalThis.OTYouTubeCaptions = function ({
 
   function reset(sourceChanged = false) {
     generation += 1;
-    if (track?.jobs.size || live?.pending.size) send({ type: 'OT_CANCEL', kind: 'subtitle' }).catch(() => {});
+    if (track?.jobs.size || live?.pending.size) send({ type: 'VERSO_CANCEL', kind: 'subtitle' }).catch(() => {});
     language = subtitleTarget();
     aiStale = false;
     if (warned || captionError) toast.clearCaption(true);

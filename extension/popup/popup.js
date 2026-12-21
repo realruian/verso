@@ -1,7 +1,7 @@
 // 弹窗只显示当前标签页的操作。原文 / 译文切换和翻译共用一个主按钮。
 const $ = selector => document.querySelector(selector);
-const { t, problem } = OpenTranslate;
-OpenTranslate.addMessages({
+const { t, problem } = Verso;
+Verso.addMessages({
   '页面响应超时，请重试或刷新网页。': 'Page timed out. Try again or reload the page.',
   '设置': 'Settings', '网页': 'Page', '视频': 'Video', '翻译为': 'Translate to',
   '自动检测': 'Auto-detect', '显示方式': 'Display', '双语对照': 'Bilingual', '仅译文': 'Translation only',
@@ -78,7 +78,7 @@ function feedback() {
   }
   if (page.mode === 'error') {
     const { message, action } = problem(page.error || page.message);
-    return { action, message: OpenTranslate.failureText(page.failed, message) };
+    return { action, message: Verso.failureText(page.failed, message) };
   }
   if (page.mode === 'stale') return { message: t('设置已更新，重新翻译后生效。') };
   if (page.mode !== 'translated') return {};
@@ -123,7 +123,7 @@ function renderFeedback(starting) {
 }
 
 function renderPageService() {
-  const model = OpenTranslate.models.find(item => item.id === settings.aiModel);
+  const model = Verso.models.find(item => item.id === settings.aiModel);
   const name = model?.label || t('自定义模型');
   const select = ui.engine;
   const option = select.querySelector('[value="ai"]');
@@ -137,7 +137,7 @@ function renderPageService() {
 }
 
 function render() {
-  const starting = pending?.type === 'OT_START';
+  const starting = pending?.type === 'VERSO_START';
   const active = page.mode === 'translating' || page.mode === 'translated';
   const label = starting ? '翻译中…' : active ? '显示原文' : page.mode === 'original' ? '显示译文'
     : page.mode === 'error' || page.mode === 'stale' ? '重新翻译' : '翻译此页';
@@ -157,7 +157,7 @@ function render() {
 async function refreshPage() {
   // 主框架的进度推送会替换 page。查询期间若收到新进度，丢弃旧快照。
   const before = page;
-  const state = await send({ type: 'OT_GET_STATE', tabId: tab.id });
+  const state = await send({ type: 'VERSO_GET_STATE', tabId: tab.id });
   if (page === before && state?.mode) {
     page = state;
     // Reopening a completed page should not replay its success notification.
@@ -197,15 +197,15 @@ function detectPage(url) {
 
 async function load() {
   const [[current], stored, commands] = await Promise.all([
-    chrome.tabs.query({ active: true, currentWindow: true }), OpenTranslate.settings(), chrome.commands.getAll()
+    chrome.tabs.query({ active: true, currentWindow: true }), Verso.settings(), chrome.commands.getAll()
   ]);
   tab = current;
   settings = stored;
-  OpenTranslate.setLocale(settings.uiLanguage);
-  OpenTranslate.fillSelect(ui.target);
-  OpenTranslate.localize(document);
+  Verso.setLocale(settings.uiLanguage);
+  Verso.fillSelect(ui.target);
+  Verso.localize(document);
   const url = tab?.url || '';
-  blocked = tab ? OpenTranslate.restriction(url) : '没有可翻译的页面';
+  blocked = tab ? Verso.restriction(url) : '没有可翻译的页面';
   if (!blocked && /^file:/i.test(url) && !(await new Promise(resolve => chrome.extension.isAllowedFileSchemeAccess(resolve)))) {
     blocked = '请在扩展详情页开启“允许访问文件网址”';
   }
@@ -231,7 +231,7 @@ async function load() {
 }
 
 chrome.runtime.onMessage.addListener((message, sender) => {
-  if (!settings || message?.type !== 'OT_PROGRESS' || !tab || sender.tab?.id !== tab.id || sender.frameId) return;
+  if (!settings || message?.type !== 'VERSO_PROGRESS' || !tab || sender.tab?.id !== tab.id || sender.frameId) return;
   if (message.state.mode !== 'translated' || page.mode !== 'translated') successHidden = false;
   // An unrelated progress report must not erase a failed user command.
   page = message.state;
@@ -249,11 +249,11 @@ async function action(type, extra = {}) {
   const result = await send(pending);
   if (!result?.ok) {
     failure = result?.error || '操作失败，请刷新网页后重试';
-    if (type !== 'OT_START') retryRequest = { type, extra };
+    if (type !== 'VERSO_START') retryRequest = { type, extra };
   }
-  else if (type === 'OT_SET_SUBTITLES') page.captions = extra.enabled;
-  else if (type === 'OT_START') page.target = extra.target;
-  else if (type === 'OT_SET_MODE') await refreshPage();
+  else if (type === 'VERSO_SET_SUBTITLES') page.captions = extra.enabled;
+  else if (type === 'VERSO_START') page.target = extra.target;
+  else if (type === 'VERSO_SET_MODE') await refreshPage();
   pending = null;
   ui.captions.disabled = false;
   render();
@@ -268,7 +268,7 @@ ui.resolve.addEventListener('click', async () => {
   try {
     if (resolution === 'retry' && retryRequest) return action(retryRequest.type, retryRequest.extra);
     if (resolution === 'services') {
-      const result = await send({ type: 'OT_OPEN_SETTINGS' });
+      const result = await send({ type: 'VERSO_OPEN_SETTINGS' });
       if (!result?.ok) throw new Error();
     } else if (resolution === 'access') await chrome.tabs.create({ url: 'chrome://extensions/?id=' + chrome.runtime.id });
     else if (resolution === 'reload') await chrome.tabs.reload(tab.id);
@@ -282,11 +282,11 @@ ui.resolve.addEventListener('click', async () => {
 
 ui.primary.addEventListener('click', async () => {
   if (page.mode === 'idle' || page.mode === 'error' || page.mode === 'stale') {
-    if (await action('OT_START', { target: ui.target.value })) window.close();
+    if (await action('VERSO_START', { target: ui.target.value })) window.close();
     return;
   }
   const mode = page.mode === 'original' ? 'translated' : 'original';
-  await action('OT_SET_MODE', { mode });
+  await action('VERSO_SET_MODE', { mode });
 });
 
 async function change(key, value) {
@@ -298,7 +298,7 @@ async function change(key, value) {
       page = { ...page, mode: 'stale' };
     }
     settings[key] = value;
-    if (key === 'target' && page.mode !== 'idle') return action('OT_START', { target: value });
+    if (key === 'target' && page.mode !== 'idle') return action('VERSO_START', { target: value });
   } catch {
     failure = '保存失败，请重试';
   }
@@ -311,13 +311,13 @@ ui.target.addEventListener('change', () => change('target', ui.target.value));
 ui.display.addEventListener('change', () => change('display', ui.display.value));
 ui.engine.addEventListener('change', () => change('engine', ui.engine.value));
 ui.lazy.addEventListener('change', () => change('scope', ui.lazy.checked ? 'lazy' : 'full'));
-ui.captions.addEventListener('change', () => action('OT_SET_SUBTITLES', { enabled: ui.captions.checked }));
+ui.captions.addEventListener('change', () => action('VERSO_SET_SUBTITLES', { enabled: ui.captions.checked }));
 $('#settings').addEventListener('click', () => {
   chrome.runtime.openOptionsPage();
   window.close();
 });
 load().catch(() => {
-  settings ||= OpenTranslate.defaults;
+  settings ||= Verso.defaults;
   blocked = '无法读取当前页面，请重新打开 Verso。';
 }).finally(() => {
   renderPageService();

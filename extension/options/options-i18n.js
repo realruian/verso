@@ -1,4 +1,4 @@
-OpenTranslate.addMessages({
+Verso.addMessages({
   'Verso 设置': 'Verso settings',
   '设置': 'Settings',
   '通用': 'General',

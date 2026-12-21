@@ -25,7 +25,7 @@ test('默认翻译服务为 Google，AI 与补译只沿用用户保存的选项'
   const chrome = { storage: { local: { get: async keys => Object.fromEntries(
     keys.filter(key => key in stored).map(key => [key, stored[key]])
   ) } } };
-  const api = vm.runInNewContext(fs.readFileSync(require.resolve('../extension/shared/languages.js'), 'utf8') + '\nOpenTranslate', { chrome, URL });
+  const api = vm.runInNewContext(fs.readFileSync(require.resolve('../extension/shared/languages.js'), 'utf8') + '\nVerso', { chrome, URL });
   const defaults = await api.settings();
   assert.equal(defaults.engine, 'google');
   assert.equal(defaults.subtitleEngine, 'google');
@@ -38,7 +38,7 @@ test('默认翻译服务为 Google，AI 与补译只沿用用户保存的选项'
 });
 
 test('服务地址仅允许 HTTPS 或本机 HTTP，不接受凭证、查询或片段', () => {
-  const serviceURL = vm.runInNewContext(fs.readFileSync(require.resolve('../extension/shared/languages.js'), 'utf8') + '\nOpenTranslate.serviceURL', { chrome: {}, URL });
+  const serviceURL = vm.runInNewContext(fs.readFileSync(require.resolve('../extension/shared/languages.js'), 'utf8') + '\nVerso.serviceURL', { chrome: {}, URL });
   for (const address of ['https://example.org/v1', 'http://localhost:8080/', 'http://127.0.0.1/v1', 'http://[::1]/']) {
     assert.equal(serviceURL(' ' + address + ' ').href, address);
   }
@@ -68,7 +68,7 @@ async function popup({
       }
     },
     progress(state, id = 7, frameId = 0) {
-      receive({ type: 'OT_PROGRESS', state }, { tab: { id }, frameId });
+      receive({ type: 'VERSO_PROGRESS', state }, { tab: { id }, frameId });
     }
   };
   const chrome = {
@@ -86,7 +86,7 @@ async function popup({
       getManifest: () => manifest,
       onMessage: { addListener(fn) { receive = fn; } },
       async sendMessage(message) {
-        if (message.type === 'OT_GET_STATE') return status();
+        if (message.type === 'VERSO_GET_STATE') return status();
         p.commands.push(message);
         return p.reply || { ok: true };
       }
@@ -99,7 +99,7 @@ async function popup({
     document: { querySelector: $, documentElement: { classList: { remove() { p.visible = true; } } } }
   });
   for (const file of ['shared/languages.js', 'popup/popup.js']) {
-    if (file === 'popup/popup.js') context.OpenTranslate.localize = () => {};
+    if (file === 'popup/popup.js') context.Verso.localize = () => {};
     vm.runInContext(fs.readFileSync(require.resolve('../extension/' + file), 'utf8'), context, { filename: file });
   }
   await settle();
@@ -173,7 +173,7 @@ test('切换网页服务不自动重译，主按钮明确重译本页而非切�
   p.$('#primary').dispatchEvent(new Event('click'));
   await settle();
   assert.equal(p.commands.length, 1);
-  assert.equal(p.commands[0].type, 'OT_START');
+  assert.equal(p.commands[0].type, 'VERSO_START');
   assert.equal(p.commands[0].target, 'fr');
   assert.equal(p.closed, true);
 });
@@ -192,7 +192,7 @@ test('YouTube 老标签页异步恢复脚本，不阻塞弹窗，已有字幕状
   optedIn.$('#captions').checked = false;
   optedIn.$('#captions').dispatchEvent(new Event('change'));
   await settle();
-  assert.equal(optedIn.commands.at(-1).type, 'OT_SET_SUBTITLES');
+  assert.equal(optedIn.commands.at(-1).type, 'VERSO_SET_SUBTITLES');
   assert.equal(optedIn.commands.at(-1).enabled, false);
   const live = await popup({ url, status: () => ({ mode: 'idle', captions: false }) });
   assert.equal(live.$('#captions').checked, false);
@@ -272,7 +272,7 @@ test('英文模式下失败可打开服务或刷新对应页面，不展示未�
   assert.equal(p.$('#resolve').textContent, 'Check services');
   p.$('#resolve').dispatchEvent(new Event('click'));
   await settle();
-  assert.equal(p.commands[0].type, 'OT_OPEN_SETTINGS');
+  assert.equal(p.commands[0].type, 'VERSO_OPEN_SETTINGS');
   p.progress({ mode: 'error', error: 'Extension context invalidated' });
   p.$('#resolve').dispatchEvent(new Event('click'));
   await settle();

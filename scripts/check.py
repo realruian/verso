@@ -38,7 +38,7 @@ def check():
                 raise SystemExit(f"Expected a regular file: {relative!r}")
             data = entry.read_bytes()
             if EXTENSION in entry.parents and entry.suffix in (".js", ".html"):
-                if b"config.local.js" in data or b"OpenTranslateLocal" in data:
+                if b"config.local.js" in data or re.search(rb"(?:Verso|\w+Translate)Local", data):
                     raise SystemExit(f"Local configuration reference: {relative!r}")
             for label, pattern in SECRETS.items():
                 if re.search(pattern, data):

@@ -1,6 +1,6 @@
 (function (root) {
   // Reinjecting a content script into the same document must preserve its translations.
-  if (root.OpenTranslate?.addMessages && root.__openTranslate?.alive?.(chrome.runtime.getManifest().version)) return;
+  if (root.Verso?.addMessages && root.__verso?.alive?.(chrome.runtime.getManifest().version)) return;
 
   const messages = new Map();
   const addMessages = entries => {
@@ -100,7 +100,7 @@
     glossary: ''            // AI 术语表：每行 “原文 = 译文”
   };
 
-  root.OpenTranslate = {
+  root.Verso = {
     t, addMessages, setLocale, locale: () => locale, problem,
     failureText(count, reason) {
       if (!count) return reason;

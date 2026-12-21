@@ -36,7 +36,7 @@ async function installation(context, page) {
   await popup.waitForFunction(() => document.querySelector('#host').textContent === 'aihubmix.com');
   const id = await worker.evaluate(async url => (await chrome.tabs.query({ url }))[0].id, fixture);
   const send = (type, extra = {}) => worker.evaluate(async ({ id, type, extra }) => {
-    if (type === 'OT_STATUS') return chrome.tabs.sendMessage(id, { type }, { frameId: 0 });
+    if (type === 'VERSO_STATUS') return chrome.tabs.sendMessage(id, { type }, { frameId: 0 });
     return chrome.tabs.sendMessage(id, { type, ...extra });
   }, { id, type, extra });
   const intro = page.locator('#intro');
@@ -48,16 +48,16 @@ async function installation(context, page) {
   assert.match(await last.innerText(), /^Chapter 30/);
   await last.scrollIntoViewIfNeeded();
   await page.waitForFunction(() => document.querySelector('section:last-child').innerText.startsWith('译文'));
-  await send('OT_SET_MODE', { mode: 'original' });
+  await send('VERSO_SET_MODE', { mode: 'original' });
   assert.equal(await intro.innerText(), original);
   assert.match(await last.innerText(), /^Chapter 30/);
-  await send('OT_SET_MODE', { mode: 'translated' });
+  await send('VERSO_SET_MODE', { mode: 'translated' });
   await page.evaluate(() => scrollTo(0, 0));
-  await send('OT_SUBTITLES', { enabled: true, subtitleEngine: 'google', target: 'zh-CN' });
+  await send('VERSO_SUBTITLES', { enabled: true, subtitleEngine: 'google', target: 'zh-CN' });
   await page.waitForFunction(() => document.querySelector('video').textTracks[0].activeCues[0]?.text.startsWith('译文'));
-  await send('OT_SUBTITLES', { enabled: false });
+  await send('VERSO_SUBTITLES', { enabled: false });
   assert.match(await page.evaluate(() => document.querySelector('video').textTracks[0].activeCues[0].text), /^(Welcome|The next)/);
-  assert.equal((await send('OT_STATUS')).failed, 0);
+  assert.equal((await send('VERSO_STATUS')).failed, 0);
   await page.evaluate(() => {
     const paragraph = document.createElement('p');
     paragraph.id = 'delayed';
@@ -66,7 +66,7 @@ async function installation(context, page) {
   });
   const waitForState = async mode => {
     for (let i = 0; i < 100; i++) {
-      const state = await send('OT_STATUS');
+      const state = await send('VERSO_STATUS');
       if (state.mode === mode) return state;
       await new Promise(resolve => setTimeout(resolve, 100));
     }

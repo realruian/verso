@@ -107,7 +107,7 @@ function provider(config, fetch) {
     const file = path.join(__dirname, '../../extension', name);
     vm.runInContext(fs.readFileSync(file, 'utf8'), context, { filename: name });
   }
-  return context.OpenTranslateProviders;
+  return context.VersoProviders;
 }
 
 async function evaluate(settings, request, { profile = false, maxRequests = Infinity } = {}) {

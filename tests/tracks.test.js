@@ -38,7 +38,7 @@ function setup(videos, options) {
     setInterval(fn) { scan = fn; return 1; }, clearInterval() { scan = null; }
   };
   vm.runInNewContext(script, context);
-  const module = context.OTVideoTracks({
+  const module = context.VersoVideoTracks({
     async translate(texts) { calls.push([...texts]); return texts.map((text) => '译' + text); },
     warn: (text) => warnings.push(text), ...options
   });
@@ -237,7 +237,7 @@ test('切换字幕服务清除旧降级提示，忽略迟到的旧请求，切�
   let io, send;
   const setVideo = vm.runInNewContext(binding + '\nsetVideo', {
     youtubePage: false, location: { hostname: 'video.example' }, subtitleTarget: () => 'zh-CN',
-    OTVideoTracks(hooks) { io = hooks; return { hide() {}, start() {} }; },
+    VersoVideoTracks(hooks) { io = hooks; return { hide() {}, start() {} }; },
     escapeHTML: value => value, decodeHTML: value => value, send: request => send(request),
     toast: { show: text => messages.push(text), clearCaption: reset => { if (reset) messages.push('清除'); } }
   });

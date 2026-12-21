@@ -9,7 +9,7 @@ const source = fs.readFileSync(require.resolve('../extension/content/content.js'
 const switchCode = source.match(/const youtubeSwitch = \(\(\) => \{[\s\S]*?\n  \}\)\(\);/)[0];
 const icons = fs.readFileSync(require.resolve('../extension/shared/ui-icons.js'), 'utf8');
 const languages = fs.readFileSync(require.resolve('../extension/shared/languages.js'), 'utf8');
-const pageStrings = source.match(/const ui = OpenTranslate;[\s\S]*?ui\.addMessages\(\{[\s\S]*?\n  \}\);/)[0];
+const pageStrings = source.match(/const ui = Verso;[\s\S]*?ui\.addMessages\(\{[\s\S]*?\n  \}\);/)[0];
 
 class Element extends EventTarget {
   children = [];
@@ -60,7 +60,7 @@ function setup(settings = {}) {
       querySelector: selector => selector.includes('[theater]') && state.theater
     },
     async send(message) {
-      if (message.type === 'OT_TOOLBAR_SURFACE') state.surfaces.push(message.dark);
+      if (message.type === 'VERSO_TOOLBAR_SURFACE') state.surfaces.push(message.dark);
     },
     setInterval(fn) { timers.add(fn); return fn; }, clearInterval(fn) { timers.delete(fn); },
     chrome: { runtime: { id: 'verso' }, storage: {
@@ -82,7 +82,7 @@ function setup(settings = {}) {
   });
   vm.runInContext(icons, context);
   vm.runInContext(languages + '\n' + pageStrings, context);
-  state.localize = value => { context.OpenTranslate.setLocale(value); state.api.render(); };
+  state.localize = value => { context.Verso.setLocale(value); state.api.render(); };
   const mark = context.VersoIcon.mark;
   context.VersoIcon.mark = (...args) => (state.logo = mark(...args));
   state.api = vm.runInContext(switchCode + '\nyoutubeSwitch', context);
@@ -137,7 +137,6 @@ test('扩展重载后隐藏旧版残留的播放器按钮，失联的脚本不�
   const p = setup({ subtitleOn: false });
   p.rebuild();
   const old = new Element('button');
-  old.setAttribute('data-opentranslate-ignore', '');
   old.setAttribute('aria-label', 'Verso 中文字幕');
   p.controls.insertBefore(old, p.cc);
   await settle();
@@ -297,7 +296,7 @@ test('普通视频站翻译网页不启动字幕，仅在本页主动开启后�
     MutationObserver: class { observe() {} takeRecords() { return []; } },
     IntersectionObserver: class {}, addEventListener() {}, setTimeout() {}, clearTimeout() {},
     VersoAppearance: { normalize: () => ({}) },
-    OTVideoTracks: ({ translate }) => ({ start: () => translate(['Hello']), hide() {} }),
+    VersoVideoTracks: ({ translate }) => ({ start: () => translate(['Hello']), hide() {} }),
     chrome: {
       runtime: {
         getManifest: () => ({ version: 'test' }),
@@ -308,18 +307,18 @@ test('普通视频站翻译网页不启动字幕，仅在本页主动开启后�
     }
   });
   const send = (type, fields) => receive({ type, target: 'zh-CN', ...fields }, {}, () => {});
-  send('OT_TRANSLATE');
-  send('OT_SET_MODE', { mode: 'original' });
-  send('OT_SET_MODE', { mode: 'translated' });
+  send('VERSO_TRANSLATE');
+  send('VERSO_SET_MODE', { mode: 'original' });
+  send('VERSO_SET_MODE', { mode: 'translated' });
   assert.equal(requests.length, 0);
-  send('OT_SUBTITLES', { enabled: true });
-  send('OT_SET_MODE', { mode: 'original' });
-  send('OT_SET_MODE', { mode: 'translated' });
-  send('OT_SUBTITLES', { enabled: false });
-  send('OT_TRANSLATE', { subtitleEngine: 'ai' });
-  assert.deepEqual(requests.map(request => request.type), ['OT_TRANSLATE_TEXTS', 'OT_CANCEL', 'OT_TRANSLATE_TEXTS', 'OT_CANCEL']);
+  send('VERSO_SUBTITLES', { enabled: true });
+  send('VERSO_SET_MODE', { mode: 'original' });
+  send('VERSO_SET_MODE', { mode: 'translated' });
+  send('VERSO_SUBTITLES', { enabled: false });
+  send('VERSO_TRANSLATE', { subtitleEngine: 'ai' });
+  assert.deepEqual(requests.map(request => request.type), ['VERSO_TRANSLATE_TEXTS', 'VERSO_CANCEL', 'VERSO_TRANSLATE_TEXTS', 'VERSO_CANCEL']);
   assert.ok(requests.every(request => request.kind === 'subtitle'));
-  assert.deepEqual(requests.filter(request => request.type === 'OT_TRANSLATE_TEXTS').map(request => request.engine), ['google', 'google']);
-  send('OT_SUBTITLES', { enabled: true, subtitleEngine: 'ai' });
+  assert.deepEqual(requests.filter(request => request.type === 'VERSO_TRANSLATE_TEXTS').map(request => request.engine), ['google', 'google']);
+  send('VERSO_SUBTITLES', { enabled: true, subtitleEngine: 'ai' });
   assert.equal(requests.at(-1).engine, 'ai');
 });

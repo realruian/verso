@@ -5,7 +5,7 @@
   const flag = value => typeof value === 'boolean';
   const fields = {
     uiLanguage: oneOf('auto', 'zh-CN', 'en'),
-    target: oneOf(...OpenTranslate.languages.map(item => item.code)),
+    target: oneOf(...Verso.languages.map(item => item.code)),
     scope: oneOf('lazy', 'full'),
     display: oneOf('replace', 'bilingual'),
     engine: oneOf('google', 'ai'),
@@ -23,13 +23,13 @@
   const defaults = { ...VersoAppearance.normalize({}), subtitleOn: false };
   function snapshot(values = {}) {
     return Object.fromEntries(keys.map(key => [
-      key, values[key] ?? defaults[key] ?? OpenTranslate.defaults[key]
+      key, values[key] ?? defaults[key] ?? Verso.defaults[key]
     ]));
   }
   function validate(data) {
     // Settings exported before 2.4.6 omit this flag. Validate all other fields as before.
     if (!data?.preferences || typeof data.preferences !== 'object') throw new Error('Invalid Verso settings');
-    const prefs = { useRecommendedGlossary: OpenTranslate.defaults.useRecommendedGlossary, ...data.preferences };
+    const prefs = { useRecommendedGlossary: Verso.defaults.useRecommendedGlossary, ...data.preferences };
     if (data?.type !== 'verso-settings' || data.version !== 1 || Object.keys(data).length !== 3 ||
         Object.keys(prefs).length !== keys.length ||
         !keys.every(key => Object.hasOwn(prefs, key) && fields[key](prefs[key]))) {

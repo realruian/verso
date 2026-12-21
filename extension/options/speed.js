@@ -50,11 +50,11 @@ optionsReady.then(() => {
     let config;
     try {
       if (id !== null) {
-        const { aiBase = OpenTranslate.defaults.aiBase, aiKey } =
+        const { aiBase = Verso.defaults.aiBase, aiKey } =
           await chrome.storage.local.get(['aiBase', 'aiKey']);
         if (item.revision !== revision) return;
         if (!aiKey?.trim()) throw new Error(tr('请在「管理连接」中填写 API Key'));
-        const url = OpenTranslate.serviceURL(aiBase);
+        const url = Verso.serviceURL(aiBase);
         if (!url) throw new Error(tr('请在「管理连接」中检查 API 地址。'));
         await ensureAccess(url);
         if (item.revision !== revision) return;
@@ -79,7 +79,7 @@ optionsReady.then(() => {
   }
 
   addRow(null, tr('Google 翻译'));
-  for (const { id, label } of OpenTranslate.models) addRow(id, label);
+  for (const { id, label } of Verso.models) addRow(id, label);
   let customRow;
   function syncCustom() {
     const id = model.value === CUSTOM && custom.value.trim();
@@ -91,7 +91,7 @@ optionsReady.then(() => {
       rows.pop();
       customRow = null;
     }
-    if (!validModelId(id) || OpenTranslate.models.some(item => item.id === id)) return;
+    if (!validModelId(id) || Verso.models.some(item => item.id === id)) return;
     customRow = addRow(id, id);
     customRow.button.disabled = running;
   }

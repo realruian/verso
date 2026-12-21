@@ -50,7 +50,7 @@ function setup(path = '/watch?v=one') {
     }
   };
   const window = {};
-  state.api = vm.runInNewContext(moduleCode + '\nOTYouTubeCaptions(globalThis)', {
+  state.api = vm.runInNewContext(moduleCode + '\nVersoYouTubeCaptions(globalThis)', {
     location, window, top: window, document, URL, URLSearchParams, AbortController, reducedMotion: state.motion,
     setTimeout, clearTimeout, setInterval: (fn) => { tick = fn; }, clearInterval() {},
     Date: { now: () => now },
@@ -62,7 +62,7 @@ function setup(path = '/watch?v=one') {
     subtitleTarget: () => state.lang,
     fetch(url, init) { downloads.push(url); return state.fetch(url, init); },
     send(msg) {
-      if (msg.type === 'OT_CANCEL') { state.cancelled.push(msg.requestId); return Promise.resolve(); }
+      if (msg.type === 'VERSO_CANCEL') { state.cancelled.push(msg.requestId); return Promise.resolve(); }
       calls.push(msg);
       return state.send(msg);
     }

@@ -377,7 +377,7 @@
   // 固定规则在前。只为含标记的请求附加 HTML 说明，变化的条数、上下文和术语放在末尾。
   function aiPrompt(target, texts, about, terms, kind) {
     const subtitles = kind === 'subtitle';
-    const language = OpenTranslate.language(target).name;
+    const language = Verso.language(target).name;
     const rules = [
       subtitles ? `Write concise, spoken ${language} subtitles. Interpret replies in context. Keep speaker turns separate. Fix obvious ASR errors and omit fillers. Localize bracketed sound descriptions.`
         : `Translate fully into natural ${language}, including mixed text. Render idioms by meaning. Keep terminology consistent, code exact and brand names official.`,
@@ -437,7 +437,7 @@
   // Google 会将部分应用名当作普通动词或数量。只保护完整、区分大小写的专名。
   const googleNames = new RegExp(bounded([
     'Ask9to5Mac', '9to5Mac', '9to5Google', 'Disbar', 'iPhone Mirroring',
-    ...Object.values(OpenTranslate.recommendedTerms ?? {}).flat()
+    ...Object.values(Verso.recommendedTerms ?? {}).flat()
       .filter(([, translation]) => !translation).map(([name]) => name)
   ].sort((a, b) => b.length - a.length).map(escapeTerm).join('|')), 'gu');
   function protectNames(text) {
@@ -473,7 +473,7 @@
   function recommendations() {
     if (termIndex) return termIndex;
     const byForm = new Map();
-    for (const [source, result, ...aliases] of Object.values(OpenTranslate.recommendedTerms).flat()) {
+    for (const [source, result, ...aliases] of Object.values(Verso.recommendedTerms).flat()) {
       const forms = [source, ...aliases].map(normalizeTerm);
       const entry = { source, result, forms };
       for (const form of forms) byForm.set(form, entry);
@@ -548,7 +548,7 @@
 
   function aiConfig(config) {
     if (!validText(config?.aiKey)) throw new Error('请先在「设置 → 翻译服务 → 管理连接」填写 API Key');
-    const url = OpenTranslate.serviceURL(config.aiBase);
+    const url = Verso.serviceURL(config.aiBase);
     if (!url) throw new Error('请在「管理连接」检查 AI 服务地址，远程服务须使用 HTTPS');
     return { ...config, aiBase: url.href.replace(/\/+$/, ''), aiKey: config.aiKey.trim() };
   }
@@ -558,7 +558,7 @@
       method: 'POST',
       redirect: 'error',
       headers: { Authorization: `Bearer ${config.aiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: config.aiModel, temperature: 0.2, messages, ...OpenTranslate.modelOptions(config.aiModel) })
+      body: JSON.stringify({ model: config.aiModel, temperature: 0.2, messages, ...Verso.modelOptions(config.aiModel) })
     }, 'AI 翻译', { kind, signal: config.signal, prefetch: config.prefetch });
     // 服务端错误详情可能回显凭据，不能把原始消息带到网页状态栏。
     if (data?.error) throw new Error('AI 服务返回错误，请在设置中检查连接和模型');
@@ -628,7 +628,7 @@
     // 整页后台批量（一次传来很多字）时用大包减少请求数；眼前内容用小包保证首屏快
     // 字幕一批（十几句）放进同一个请求，保证前后文连贯
     const total = texts.reduce((sum, text) => sum + text.length, 0);
-    const [maxChars, maxItems] = kind === 'subtitle' ? [4000, 40] : total > 6000 ? [2000, 50] : OpenTranslate.visibleBatch;
+    const [maxChars, maxItems] = kind === 'subtitle' ? [4000, 40] : total > 6000 ? [2000, 50] : Verso.visibleBatch;
     return runBatches(texts, maxChars, maxItems, (batch, offset) =>
       aiBatch(batch, target, config, about, kind, previous?.slice(offset, offset + batch.length)));
   }
@@ -777,7 +777,7 @@
     const { signal } = options;
     const current = session;
     const revision = fallbackRevision;
-    const config = await (current.settings ??= OpenTranslate.settings().catch(error => {
+    const config = await (current.settings ??= Verso.settings().catch(error => {
       current.settings = null;
       throw error;
     }));
@@ -851,5 +851,5 @@
     }
   }
 
-  self.OpenTranslateProviders = { translate, testAI, testGoogle };
+  self.VersoProviders = { translate, testAI, testGoogle };
 })();

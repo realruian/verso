@@ -56,7 +56,7 @@ async function toolbar(settings = {}, session = {}) {
       onStartup: { addListener(fn) { startup = fn; } },
       onMessage: { addListener(fn) { receive = fn; } },
       getContexts: async () => watching ? [{ documentUrl: getURL('offscreen/scheme.html') }] : [],
-      sendMessage: async message => message.type === 'OT_READ_SCHEME' && watching && dark
+      sendMessage: async message => message.type === 'VERSO_READ_SCHEME' && watching && dark
     },
     offscreen: {
       async createDocument(options) { opened.push(options); watching = true; },
@@ -76,7 +76,7 @@ async function toolbar(settings = {}, session = {}) {
     ...worker.VersoToolbar, icons, tabIcons, opened, loads, startup, samples, writes, watching: () => watching,
     async surface(dark, overrides = {}) {
       const sender = { tab: { id: 17 }, frameId: 0, url: 'https://www.youtube.com/watch?v=example', ...overrides };
-      receive({ type: 'OT_TOOLBAR_SURFACE', dark }, sender, () => {});
+      receive({ type: 'VERSO_TOOLBAR_SURFACE', dark }, sender, () => {});
       await settle();
     },
     async set(key, newValue, area = 'local') {
@@ -86,7 +86,7 @@ async function toolbar(settings = {}, session = {}) {
     },
     async scheme(value) {
       dark = value;
-      receive({ type: 'OT_SCHEME_CHANGED' }, { id: 'verso', url: getURL('offscreen/scheme.html') }, () => {});
+      receive({ type: 'VERSO_SCHEME_CHANGED' }, { id: 'verso', url: getURL('offscreen/scheme.html') }, () => {});
       await settle();
     }
   };

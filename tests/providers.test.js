@@ -37,7 +37,7 @@ function setup(reply, { failGoogle = false, googleFallback = false } = {}) {
     ai, google, context, session,
     update(values) { Object.assign(config, values); changed(values, 'local'); },
     async run(texts, kind = 'subtitle', page = {}, engine = 'ai') {
-      const result = await context.OpenTranslateProviders.translate(texts, 'zh-CN', page, { engine, kind });
+      const result = await context.VersoProviders.translate(texts, 'zh-CN', page, { engine, kind });
       return [...result.translations];
     }
   };
@@ -49,7 +49,7 @@ test('推荐译法默认仅附上本批次命中的完整词组，忽略大小�
     prompts.push(prompt);
     return texts.map(() => '译文');
   });
-  const entries = Object.values(context.OpenTranslate.recommendedTerms).flat();
+  const entries = Object.values(context.Verso.recommendedTerms).flat();
   assert.equal(new Set(entries.map(([source]) => source.toLowerCase())).size, entries.length);
   await run(['Check the <a i=0>release notes</a> for GitHub Actions and Image-to-Video.'], 'page');
   assert.match(prompts[0], /Release Notes => 更新说明/);
@@ -69,7 +69,7 @@ test('六类 200 条推荐词及所有收录的写法逐条匹配，变体不单
     matches = prompt.split('\n').filter(line => line.includes(' => '));
     return ['译文'];
   });
-  const groups = Object.values(context.OpenTranslate.recommendedTerms);
+  const groups = Object.values(context.Verso.recommendedTerms);
   assert.deepEqual(groups.map(group => group.length), [50, 40, 25, 30, 25, 30]);
   const seen = new Set();
   for (const [name, result, ...aliases] of groups.flat()) {
@@ -167,7 +167,7 @@ test('开关隔离简中 AI 缓存，关闭仍使用自定义译法，其他语�
   });
   update({ glossary: 'Verso = 保留' });
   const input = ['Verso Keyframe'];
-  const other = target => context.OpenTranslateProviders.translate(input, target, '', { engine: 'ai' });
+  const other = target => context.VersoProviders.translate(input, target, '', { engine: 'ai' });
   assert.deepEqual(await run(input, 'page'), ['推荐']);
   for (const target of ['zh-TW', 'en', 'ja']) assert.equal((await other(target)).translations[0], '自定义');
   update({ useRecommendedGlossary: false });
@@ -211,7 +211,7 @@ test('未配置密钥或地址不合规时不发送请求，AI 测试与实际�
   for (const [values, warning] of [[{ aiKey: ' ' }, /管理连接.*API Key/], [{ aiKey: 'test', aiBase: 'http://example.invalid' }, /HTTPS/]]) {
     update(values);
     await assert.rejects(run(['A'], 'page'), warning);
-    await assert.rejects(context.OpenTranslateProviders.testAI(await context.OpenTranslate.settings()), warning);
+    await assert.rejects(context.VersoProviders.testAI(await context.Verso.settings()), warning);
   }
   assert.deepEqual(ai, []);
   assert.deepEqual(google, []);
@@ -297,7 +297,7 @@ test('服务商错误中的私密请求内容不会显示在网页提示中', as
   context.fetch = (url, init) => url.startsWith('https://example.invalid/')
     ? { ok: true, json: async () => ({ error: { message: 'private sample echoed' } }) }
     : fetch(url, init);
-  const result = await context.OpenTranslateProviders.translate(['Something'], 'zh-CN', {}, { engine: 'ai' });
+  const result = await context.VersoProviders.translate(['Something'], 'zh-CN', {}, { engine: 'ai' });
   assert.match(result.notice, /检查连接和模型/);
   assert.doesNotMatch(result.notice, /private sample/);
   assert.deepEqual([...result.translations], ['补译Something']);
@@ -310,7 +310,7 @@ test('返回格式异常时只请求一次 AI，绝不把原始错误当作译�
   assert.equal(ai.length, 1);
   assert.equal(google.length, 1);
   assert.ok(Object.values(session).every(value => value.startsWith('补译')));
-  await assert.rejects(context.OpenTranslateProviders.testAI(await context.OpenTranslate.settings()), /格式/);
+  await assert.rejects(context.VersoProviders.testAI(await context.Verso.settings()), /格式/);
 });
 
 test('网页数组条数异常最多二分一次，所有分支共享全局并发上限', async () => {
@@ -422,7 +422,7 @@ test('长网页占满并发时，实时字幕和当前视口先于排队的预�
     };
     const pages = Array.from({ length: limit }, (_, i) => run(['page' + i], 'page', {}, engine));
     await settle();
-    pages.push(context.OpenTranslateProviders.translate(['prefetch'], 'zh-CN', {}, {engine, kind:'page', prefetch:true}));
+    pages.push(context.VersoProviders.translate(['prefetch'], 'zh-CN', {}, {engine, kind:'page', prefetch:true}));
     await settle();
     pages.push(run(['viewport'], 'page', {}, engine));
     await settle();
@@ -440,10 +440,10 @@ test('长网页占满并发时，实时字幕和当前视口先于排队的预�
 
 test('临时读取失败不会让以后所有翻译卡在同一个失败结果', async () => {
   const { context, run } = setup(() => ['译文']);
-  const read = context.OpenTranslate.settings;
-  context.OpenTranslate.settings = async () => { throw new Error('unavailable'); };
+  const read = context.Verso.settings;
+  context.Verso.settings = async () => { throw new Error('unavailable'); };
   await assert.rejects(run(['Hello']), /unavailable/);
-  context.OpenTranslate.settings = read;
+  context.Verso.settings = read;
   assert.deepEqual(await run(['Hello']), ['译文']);
 });
 
@@ -495,8 +495,8 @@ test('连接测速实际请求固定短句，不使用正文、术语、缓存�
     assert.doesNotMatch(prompt, /PRIVATE|Glossary/);
     return ['测试'];
   }, { googleFallback: true });
-  const { testAI, testGoogle } = context.OpenTranslateProviders;
-  const config = { ...await context.OpenTranslate.settings(), glossary: 'quick = PRIVATE' };
+  const { testAI, testGoogle } = context.VersoProviders;
+  const config = { ...await context.Verso.settings(), glossary: 'quick = PRIVATE' };
   for (const id of ['first', 'second']) {
     assert.ok((await testAI({ ...config, aiModel: id })).ms >= 0);
     assert.ok((await testGoogle()).ms >= 0);
@@ -514,8 +514,8 @@ test('连接测速实际请求固定短句，不使用正文、术语、缓存�
 test('测速不计入队列等待时间，网络超时与网页一致', async () => {
   for (const [kind, size] of [['google', 4], ['ai', 16]]) {
     const { context } = setup(() => ['译文']);
-    const provider = context.OpenTranslateProviders;
-    const config = await context.OpenTranslate.settings();
+    const provider = context.VersoProviders;
+    const config = await context.Verso.settings();
     let unblock;
     const waiting = new Promise(resolve => { unblock = resolve; });
     const fetch = context.fetch;
@@ -713,7 +713,7 @@ test('释放单个标签页不影响其他页面共享的请求，最后一个�
       init.signal.addEventListener('abort', () => reject(init.signal.reason), {once:true});
     });
     const [a, b, c] = [new AbortController(), new AbortController(), new AbortController()];
-    const start = (text, {signal}) => p.context.OpenTranslateProviders.translate([text], 'zh-CN', {}, {engine,signal});
+    const start = (text, {signal}) => p.context.VersoProviders.translate([text], 'zh-CN', {}, {engine,signal});
     const left = assert.rejects(start('shared', a), {name:'AbortError'});
     const right = start('shared', b);
     const orphan = assert.rejects(start('obsolete', c), {name:'AbortError'});
@@ -743,7 +743,7 @@ test('拥塞时撤销排队中的翻译，不占用后续名额或触发补译',
     p.context.fetch = (...args) => new Promise(resolve => release.push(() => resolve(fetch(...args))));
     const work = Array.from({length:limit}, (_, i) => p.run(['p'+i], 'page', {}, engine));
     const controller = new AbortController();
-    const pending = p.context.OpenTranslateProviders.translate(['skip'], 'zh-CN', {}, {engine,signal:controller.signal});
+    const pending = p.context.VersoProviders.translate(['skip'], 'zh-CN', {}, {engine,signal:controller.signal});
     await settle();
     assert.equal(release.length, limit);
     controller.abort();
@@ -849,7 +849,7 @@ test('等待限流重试时取消，立即停止定时器，不触发暂停或 G
   p.context.setTimeout = () => timer = 1;
   p.context.clearTimeout = handle => { if (timer === handle) timer = null; };
   const controller = new AbortController();
-  const job = p.context.OpenTranslateProviders.translate(['old'], 'zh-CN', {}, {engine:'ai',signal:controller.signal});
+  const job = p.context.VersoProviders.translate(['old'], 'zh-CN', {}, {engine:'ai',signal:controller.signal});
   await settle();
   assert.equal(timer, 1);
   controller.abort();
@@ -945,7 +945,7 @@ test('字幕提示词保留说话人、上文、声音标签和目标语言标�
   const prompts = [];
   const p = setup((texts, prompt) => { prompts.push(prompt); return texts.map(() => '译文'); });
   for (const target of ['zh-CN','zh-TW','en']) {
-    await p.context.OpenTranslateProviders.translate(['No, thanks.', '[Door closes]'], target,
+    await p.context.VersoProviders.translate(['No, thanks.', '[Door closes]'], target,
       {previous:'More tea?'}, {kind:'subtitle', engine:'ai'});
   }
   for (const prompt of prompts) {
