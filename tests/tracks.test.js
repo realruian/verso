@@ -315,3 +315,45 @@ test('只有字幕容器时保留未译原文，新句出现后清掉旧译文�
   module.hide();
   assert.equal(caption.style.opacity, '.9');
 });
+
+test('原生字幕暂停和跳转只翻当前句，停在空白处不发送后续字幕，恢复播放后再预取', async () => {
+  const cues = Array.from({ length: 30 }, (_, i) => cue('Line ' + i, i * 3));
+  const captions = track(cues);
+  const player = video(captions);
+  player.played = { length: 1 };
+  player.paused = true;
+  const { calls, module, scan } = setup([player]);
+  await flush();
+  assert.deepEqual(calls, [['Line 0']]);
+  player.currentTime = 17.5;
+  captions.activeCues = [];
+  player.dispatchEvent(new Event('seeked'));
+  await flush();
+  assert.equal(calls.length, 1);
+  player.currentTime = 30;
+  captions.activeCues = [cues[10]];
+  player.dispatchEvent(new Event('seeked'));
+  await flush();
+  assert.deepEqual(calls[1], ['Line 10']);
+  assert.equal(cues[10].text, '译Line 10');
+  player.paused = false;
+  scan();
+  await flush();
+  assert.equal(calls.length, 3);
+  assert.equal(calls[2][0], 'Line 11');
+  assert.ok(calls[2].length > 1);
+  module.hide();
+  assert.equal(cues[10].text, 'Line 10');
+});
+
+test('原生轨按可观看时间预取，倍速扩展窗口但不提前发送几分钟后的台词', async () => {
+  for (const rate of [1, 2]) {
+    const captions = track([cue('Now'), cue('Soon', 5), cue('Later', 20), cue('Ending', 240)]);
+    const player = video(captions);
+    player.playbackRate = rate;
+    const { calls, module } = setup([player]);
+    await flush();
+    assert.deepEqual(calls, [rate === 1 ? ['Now', 'Soon'] : ['Now', 'Soon', 'Later']]);
+    module.hide();
+  }
+});

@@ -18,15 +18,16 @@ async function installation(context, page) {
   assert.equal(await worker.evaluate(() => chrome.runtime.getManifest().version), manifest.version);
   // Only stub the transport. Keep Chrome messages, injection, queueing, parsing and rendering.
   await worker.evaluate(async () => {
-    await chrome.storage.local.set({ uiLanguage: 'zh-CN', engine: 'google', subtitleEngine: 'google', display: 'replace', scope: 'lazy', target: 'zh-CN' });
+    await chrome.storage.local.set({ uiLanguage: 'zh-CN', engine: 'ai', subtitleEngine: 'ai', aiBase: 'https://api.deepseek.com', aiKey: 'test', display: 'replace', scope: 'lazy', target: 'zh-CN' });
     globalThis.fetch = async (url, init) => {
-      if (new URL(url).hostname !== 'translate.googleapis.com') throw new Error('Unexpected endpoint');
-      if (init.body.getAll('q').includes('A temporarily unavailable paragraph.')) {
+      if (url !== 'https://api.deepseek.com/chat/completions') throw new Error('Unexpected endpoint');
+      const texts = JSON.parse(JSON.parse(init.body).messages[1].content);
+      if (texts.includes('A temporarily unavailable paragraph.')) {
         globalThis.attempts = (globalThis.attempts || 0) + 1;
         if (globalThis.attempts <= 3) throw new DOMException('Timed out', 'TimeoutError');
       }
-      const values = init.body.getAll('q').map(text => ['译文 ' + text]);
-      return Response.json(values);
+      const values = texts.map(text => '译文 ' + text);
+      return Response.json({ choices: [{ message: { content: JSON.stringify(values) } }] });
     };
   });
   await page.goto(fixture);
@@ -53,7 +54,7 @@ async function installation(context, page) {
   assert.match(await last.innerText(), /^Chapter 30/);
   await send('VERSO_SET_MODE', { mode: 'translated' });
   await page.evaluate(() => scrollTo(0, 0));
-  await send('VERSO_SUBTITLES', { enabled: true, subtitleEngine: 'google', target: 'zh-CN' });
+  await send('VERSO_SUBTITLES', { enabled: true, subtitleEngine: 'ai', target: 'zh-CN' });
   await page.waitForFunction(() => document.querySelector('video').textTracks[0].activeCues[0]?.text.startsWith('译文'));
   await send('VERSO_SUBTITLES', { enabled: false });
   assert.match(await page.evaluate(() => document.querySelector('video').textTracks[0].activeCues[0].text), /^(Welcome|The next)/);

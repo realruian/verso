@@ -36,6 +36,7 @@
 <script src="../extension/shared/languages.js"></script>
 <script src="../extension/shared/ui-icons.js"></script>
 <script src="../extension/shared/appearance.js"></script>
+<script src="../extension/content/segments.js"></script>
 <script src="../extension/content/video-tracks.js"></script>
 <script src="../extension/content/content.js"></script>
 <script>
@@ -391,7 +392,8 @@
     chrome.runtime.sendMessage = async req => {
       if (req.type !== 'VERSO_TRANSLATE_TEXTS') return;
       calls.push(req);
-      return { translations:req.texts.map((t,i) => ({downloads:'继续下载',playback:'继续播放'})[req.context.labels?.[i]] || '译文') };
+      const labels = { downloads:'继续下载', playback:'继续播放', 'job application form':'简历', 'job application action':'继续填写' };
+      return { translations:req.texts.map((t,i) => labels[req.context.labels?.[i]] || '译文') };
     };
     message('VERSO_TRANSLATE', {target:'zh-CN', display:'replace', scope:'full', engine:'ai'});
     await until(() => buttons.every(b => b.textContent !== 'Resume'));
@@ -420,11 +422,16 @@
     heading.removeAttribute('contenteditable');
     await until(() => buttons[1].textContent === '继续下载');
     check('恢复标题后使用缓存，无需请求', calls.length === 1);
+    const job = document.createElement('section');
+    job.innerHTML = '<h2>Job application</h2><label>Resume<input value="private-name.pdf"></label><button>Resume</button>';
+    fixture.append(job);
+    await until(() => job.querySelector('button').textContent !== 'Resume');
+    check('求职表单的简历字段和续填按钮分别翻译，不带入输入值',
+      job.querySelector('label').textContent === '简历' && job.querySelector('button').textContent === '继续填写' &&
+      !JSON.stringify(calls).includes('private-name.pdf'));
+    job.remove();
     mode('original');
     check('移动节点仍能还原', fixture.textContent === original);
-    message('VERSO_TRANSLATE', {target:'zh-CN', display:'replace', scope:'full', engine:'google'});
-    await until(() => calls.length > 1);
-    check('Google 不传区域提示', !calls[1].context.labels && calls[1].texts.filter(t => t === 'Resume').length === 1);
   }
   async function topics() {
     const meta = document.createElement('meta');
@@ -491,12 +498,6 @@
     fixture.insertAdjacentHTML('beforeend', '<p>Bank</p>');
     await until(loaded);
     check('通知数字变化不清除本页译文缓存', !calls.slice(initial).some(c => c.texts.includes('Bank')));
-    begin('google');
-    await until(loaded);
-    const before = calls.length;
-    visit('Rivers', 'Water');
-    await until(loaded);
-    check('Google 不受 AI 上下文变化影响', calls.slice(before).every(c => !c.texts.includes('Bank')));
   }
 
   async function interrupt() {
@@ -685,7 +686,7 @@
     const [top, , bottom] = fixture.children;
     const change = (key, newValue, oldValue) => listeners.forEach(fn => fn({ [key]: { newValue, oldValue } }, 'local'));
     const translate = engine => message('VERSO_TRANSLATE', { target: 'zh-CN', scope: 'lazy', display: 'replace', engine });
-    let answer = '谷歌译文';
+    let answer = '原模型译文';
     chrome.runtime.sendMessage = async request => {
       if (request.type !== 'VERSO_TRANSLATE_TEXTS') return;
       const result = answer;
@@ -693,13 +694,9 @@
       if (hold) await new Promise(resolve => release.push(resolve));
       return { translations: request.texts.map(() => result) };
     };
-    translate('google');
+    translate('ai');
     await until(() => top.textContent === answer && statusOfPage().mode === 'translated');
     change('aiModel', 'other');
-    change('subtitleEngine', 'ai');
-    change('useRecommendedGlossary', false);
-    check('改模型和字幕服务不影响 Google 网页', statusOfPage().mode === 'translated' && calls.length === 1);
-    change('engine', 'ai');
     bottom.scrollIntoView();
     await new Promise(resolve => setTimeout(resolve, 175));
     check('切换服务保留旧视图，滚动不再发起新请求', statusOfPage().mode === 'stale' && calls.length === 1 && top.textContent === answer);
@@ -768,7 +765,7 @@
       language('zh-CN');
       check('切换界面语言立即更新现有提示，不重译网页', bar.lang === 'zh-CN' && /密钥/.test(label.textContent)
         && fix.textContent === '检查翻译服务' && statusOfPage().mode === 'error');
-      error = 'Google 翻译连接失败，请检查网络或代理';
+      error = 'AI 翻译连接失败，请检查网络或代理';
       start();
       await until(() => bar.classList.contains('error') && fix.textContent === '重试');
       check('网络错误保留重试操作', /网络/.test(label.textContent) && !fix.hidden);
@@ -812,7 +809,7 @@
     hold = 'zh-CN';
     message('VERSO_TRANSLATE', { target: hold, display: 'replace', scope: 'full', engine: 'ai' });
     await until(() => release.length > 0);
-    check('首屏 31 项按 AI 请求边界拆批', release.length === 2 && calls[0].texts.length === 30);
+    check('首屏优先发出小批次，后续合批', release.length === 2 && calls[0].texts.length === 8 && calls[1].texts.length === 23);
     release[0]();
     const first = fixture.firstElementChild, last = fixture.lastElementChild;
     await until(() => first.textContent.includes('译'));

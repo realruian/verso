@@ -94,7 +94,7 @@
             <span class="arc-switch"><input type="checkbox" id="lazy" role="switch" aria-label="随滚动翻译" aria-describedby="lazy-help"><span class="arc-switch-track"><span class="arc-switch-thumb"></span></span></span>
           </label>
         </div>
-        <p class="hint">网页文字会发送给所选翻译服务，默认为 Google。<a href="#services">管理翻译服务</a></p>
+        <p class="hint">网页和字幕共用所选 AI 模型，翻译可能收费。<a href="#services">管理翻译服务</a></p>
       </section>
       <section>
         <h2>快捷键</h2>
@@ -127,30 +127,9 @@
 
     <div id="services" class="pane" hidden>
       <section>
-        <h2>默认服务</h2>
-        <div class="rows">
-          <div class="row">
-            <label class="feature-label" for="engine"><span data-icon="web"></span>网页翻译</label>
-            <div class="choice">
-              <span class="service-icon"></span>
-              <select id="engine"><option value="google">Google 翻译</option><option value="ai">AI 翻译</option></select>
-              <span data-icon="down"></span>
-            </div>
-          </div>
-          <div class="row">
-            <label class="feature-label" for="subtitle-engine"><span data-icon="captions"></span>字幕翻译</label>
-            <div class="choice">
-              <span class="service-icon"></span>
-              <select id="subtitle-engine"><option value="google">Google 翻译</option><option value="ai">AI 翻译</option></select>
-              <span data-icon="down"></span>
-            </div>
-          </div>
-        </div>
-        <p class="hint">网页文字和启用的字幕会发送给各自的翻译服务。Verso 会记住 YouTube 字幕开关的状态。</p>
-        <p class="hint">使用 AI 翻译时，服务商还会收到页面标题、域名、简介和匹配的术语。</p>
-      </section>
-      <section>
         <h2>AI 服务</h2>
+        <p class="hint">网页和字幕共用所选 AI 模型，翻译可能收费。</p>
+        <p class="hint">使用 AI 翻译时，服务商还会收到页面标题、域名、简介和匹配的术语。</p>
         <div class="rows">
           <div class="row">
             <label for="model-options">翻译模型</label>
@@ -170,11 +149,21 @@
             <div class="row-text"><span id="provider-name"></span><small id="connection-state"></small></div>
             <button id="manage" type="button" class="arc-btn arc-btn--sm arc-btn--secondary" aria-haspopup="dialog">管理连接</button>
           </div>
-          <label class="row switch-row">
-            <span class="row-text">允许 Google 补译<small id="google-fallback-help">AI 翻译失败时临时使用 Google。AI 漏译的网页文字和字幕也会发送给 Google。</small></span>
-            <span class="arc-switch"><input type="checkbox" id="google-fallback" role="switch" aria-label="允许 Google 补译" aria-describedby="google-fallback-help"><span class="arc-switch-track"><span class="arc-switch-thumb"></span></span></span>
-          </label>
         </div>
+      </section>
+      <section>
+        <h2>本次浏览器会话用量</h2>
+        <div class="rows">
+          <div class="row">
+            <span class="row-text"><strong id="usage-total">—</strong><small id="usage-detail"></small></span>
+            <a class="arc-btn arc-btn--sm arc-btn--secondary" href="https://platform.deepseek.com/usage" target="_blank" rel="noopener noreferrer">DeepSeek 用量</a>
+          </div>
+          <details id="usage-groups" hidden>
+            <summary><span>按服务查看</span><span data-icon="down"></span></summary>
+            <div id="usage-list"></div>
+          </details>
+        </div>
+        <p class="hint">仅统计返回用量的 AI 请求，含测速和重试。实际扣费以对应服务商账单为准。</p>
       </section>
       <section>
         <h2>连接测速</h2>
@@ -205,8 +194,9 @@
 
   <dialog id="connection" aria-labelledby="connection-title">
     <h2 id="connection-title">管理连接</h2>
+    <button type="button" class="arc-btn arc-btn--sm arc-btn--secondary" id="official">使用 DeepSeek 官方地址</button>
     <label for="ai-base">API 地址</label>
-    <input class="arc-input" id="ai-base" type="url" placeholder="https://aihubmix.com/v1" autocomplete="off" spellcheck="false" aria-errormessage="test-result" autofocus>
+    <input class="arc-input" id="ai-base" type="url" placeholder="https://api.deepseek.com" autocomplete="off" spellcheck="false" aria-errormessage="test-result" autofocus>
     <label for="ai-key">API Key</label>
     <div class="key-entry">
       <input class="arc-input" id="ai-key" type="password" autocomplete="off" spellcheck="false" placeholder="输入服务商提供的密钥" aria-errormessage="test-result">

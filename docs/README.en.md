@@ -18,7 +18,7 @@
 
 Verso translates web pages into **17 target languages**. Read each translation below the original paragraph or show the translation alone. For video, Verso translates existing captions into Chinese as you watch.
 
-Google Translate works out of the box without an API key. You can choose a different service for each task, such as **DeepSeek** for articles and **Google Translate** for captions. Verso also supports GPT, Claude and custom models through an endpoint compatible with OpenAI Chat Completions.
+Pages and captions share one AI connection. New installations default to **DeepSeek’s official API** and require your own key. Other OpenAI Chat Completions endpoints are supported. Google Translate and cross-provider fallback were removed in 2.6.0.
 
 ![Switching between bilingual, translation-only and original views of an article](assets/page.gif)
 
@@ -27,7 +27,7 @@ Google Translate works out of the box without an API key. You can choose a diffe
 - **Context-aware translation.** For short labels, the model can use the page title, description and section context. In the [evaluation samples](../tests/evaluation/2.5.0.md), it translated `Resume` as 继续播放 in a media player, 继续下载 in a download manager and 简历 on a job application.
 - **Terminology.** The [built-in AI glossary for Simplified Chinese](../extension/shared/glossary.js) includes 200 entries across six categories and recognizes common plurals and spelling variants. Your own rules take priority and can keep product names unchanged.
 - **Reading and playback priority.** Verso prioritizes captions over page text. On long pages, it translates visible paragraphs first, preloads nearby text and picks up new comments as they appear.
-- **On-demand loading.** Regular pages load the translation script when you start translating. The YouTube player module loads only on YouTube. The 2.5.12 ZIP is approximately **401 KiB**.
+- **On-demand loading.** Regular pages load the translation script when you start translating. The YouTube player module loads only on YouTube.
 
 In a [prompt evaluation on 600 public samples](#performance-and-evaluation), 2.5.0 used **23.1% fewer input tokens** than 2.4.12.
 
@@ -39,12 +39,10 @@ Requires **Chrome 116 or later**.
 2. Open `chrome://extensions` and enable **Developer mode**.
 3. Click **Load unpacked** and choose the folder containing `manifest.json`.
 
+Save your API key under **Settings → Services → Manage connection** before translating.
+
 Open a web page and press <kbd>⌥ W</kbd> on macOS or <kbd>Alt + W</kbd> on Windows or Linux. Press the shortcut again to restore the original. You can also choose **Translate page** in the toolbar popup or use the page context menu.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/interface-en-dark.png">
-  <img src="assets/interface-en-light.png" alt="Verso popup with DeepSeek for pages and Google Translate for captions. General settings show the interface language, accent color and toolbar icon options." width="960">
-</picture>
 
 <details>
 <summary>Updates, installation from source and keyboard shortcuts</summary>
@@ -59,13 +57,15 @@ Open a web page and press <kbd>⌥ W</kbd> on macOS or <kbd>Alt + W</kbd> on Win
 
 1. Open **Settings → Services → Manage connection**. Enter your provider’s API base URL and key, then save the connection.
 2. Under **Translation model**, select a preset or enter the model ID supplied by your provider.
-3. Set **Page translation** or **Caption translation** to **AI translation**. If you enable AI for both, they share the selected model.
+3. Test the connection. Both tasks can incur charges. Expand **By service** in settings to compare requests, input and output tokens for official DeepSeek Flash, V4 Pro, AIHubMix and other groups. Counts include only valid usage reports. Check your provider’s statement for charges.
 
 ### Model selection
 
-The default AI model is **DeepSeek V4.1 Flash** for its balance of Chinese fluency, response time and cost. The observations below come from a small comparison of **20 passages** translated through AIHubMix in December 2026. Latency, pricing and model availability vary by provider and network conditions.
+The official endpoint is `https://api.deepseek.com`. Choose `deepseek-flash` (default) or `deepseek-v4-pro`. To switch, use **Use DeepSeek API URL** and enter a new key. Existing connections stay on their original provider. See [DeepSeek API docs](https://api-docs.deepseek.com/) and [official usage](https://platform.deepseek.com/usage). GPT and Claude require compatible endpoints.
 
-| Model | Preset model ID | Observations from the sample |
+The observations below come from a small comparison of **20 passages** translated through AIHubMix in December 2026. Latency, pricing and model availability vary by provider and network conditions.
+
+| Model | Tested model ID | Observations from the sample |
 | --- | --- | --- |
 | DeepSeek V4.1 Flash | `deepseek-v4.1-flash` | Natural Chinese, quick responses and relatively low cost. |
 | GPT-5.6 Luna | `gpt-5.6-luna` | Fastest response in this comparison, with consistent translations. |
@@ -80,7 +80,7 @@ The default AI model is **DeepSeek V4.1 Flash** for its balance of Chinese fluen
 
 **Recommended translations.** Enabled by default for AI translation into Simplified Chinese only. Verso matches terms locally and sends only the entries relevant to each batch. For example, `AI Agent` and `AI Agents` share the suggestion “AI 智能体”.
 
-**Custom translations.** Add one rule per line under **Settings → Glossary**. Your rules apply to all AI target languages, even when recommendations are off. Google Translate does not use the glossary.
+**Custom translations.** Add one rule per line under **Settings → Glossary**. Your rules apply to all AI target languages, even when recommendations are off.
 
 ```text
 Release Notes = 版本说明
@@ -95,7 +95,7 @@ Verso = KEEP
 
 **Progress and recovery.** Progress appears at the top of the popup so the main button stays in place. On the page, confirmations allow more reading time for longer messages. Hovering over the status bar or moving keyboard focus into it pauses dismissal. Errors explain what happened and offer a retry or a link to settings when applicable.
 
-**Chinese captions.** Click the Verso icon in the YouTube player or turn on **Chinese captions** in the popup. To change the caption translation service, open **Settings → Services → Caption translation**. Verso preloads captions at your playback speed, translates only the current line while paused and prioritizes the new position after a seek. Captions move up when the player controls appear.
+**Chinese captions.** Click the Verso icon in the YouTube player or turn on **Chinese captions** in the popup. If you previously used Google captions, turn them back on manually. Verso preloads captions at your playback speed, translates only the current line while paused and prioritizes the new position after a seek. Captions move up when the player controls appear.
 
 ![Chinese captions following the playback position](assets/captions.gif)
 
@@ -109,6 +109,10 @@ Verso = KEEP
 </details>
 
 ## Performance and evaluation
+
+[2.6.1 acceptance notes (Chinese)](ACCEPTANCE-2.6.1.md) cover the three services, caption playback and open checks.
+
+[2.6.0 site audit (Chinese)](AUDIT-2.6.0.md). The benchmarks below are historical.
 
 The evaluation used DeepSeek V4.1 Flash with Simplified Chinese as the target. The [600 public samples](../tests/evaluation/README.md) cover technical documentation, news, social posts, video dialogue, interface labels and multilingual passages. Verso preserved one item locally and sent 599 to the model per full run. A separate browser test used a simulated provider to measure how quickly Verso updated the visible paragraphs.
 
@@ -126,7 +130,7 @@ The evaluation used DeepSeek V4.1 Flash with Simplified Chinese as the target. T
 <details>
 <summary>Implementation and offline tests</summary>
 
-- **System prompts.** [Separate prompts](../extension/background/providers.js) guide page and caption translation. Page requests use page metadata and can include a section category for short English controls. Caption requests use nearby dialogue for concise phrasing. All three presets use `reasoning_effort` to request no extra reasoning.
+- **System prompts.** [Separate prompts](../extension/background/providers.js) guide page and caption translation. Page requests use page metadata and can include a section category for short English controls. Caption requests use nearby dialogue for concise phrasing. Official DeepSeek requests use [non-thinking mode](https://api-docs.deepseek.com/guides/thinking_mode/).
 - **Translation checks.** Verso checks item counts, inline markup, URLs, placeholders, line breaks and common numeric formats locally. Failed items stay out of the cache. Retries preserve completed translations.
 - **Dynamic pages.** The [page script](../extension/content/content.js) updates context as you navigate between articles and rechecks text when a list reuses elements. Once scrolling stops, Verso cancels batches that have moved entirely outside the prefetch range.
 - **Request reuse.** Identical fragments share requests and a session cache when settings and context match. In an [offline test](../tests/providers.test.js), the simulated provider received only 10 distinct fragments from 32 across eight concurrent batches.
@@ -135,7 +139,7 @@ The evaluation used DeepSeek V4.1 Flash with Simplified Chinese as the target. T
 
 ## Data and privacy
 
-Your browser sends text directly to the selected provider. AI requests may include page context and matching glossary entries. Verso stores API keys locally and sends them only to the configured AI endpoint. **Allow Google fallback** is off by default. See [privacy and permissions](PRIVACY.md).
+Your browser sends text directly to the selected provider. AI requests may include page context and matching glossary entries. Verso stores API keys locally and sends them only to the configured AI endpoint. Page fragments that fail validation can be retried once with the same provider. See [privacy and permissions](PRIVACY.md).
 
 Exported settings include preferences and custom terms but exclude the API endpoint and key. Check for private terms before sharing. Importing or resetting settings preserves the local endpoint and key. Resetting clears custom terms.
 

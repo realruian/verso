@@ -20,7 +20,6 @@
 - `view` 采用 ViewIcon
 - `hide` 采用 ViewOffSlashIcon
 - `provider` 采用 ServerStack02Icon
-- `google` 采用 GoogleIcon
 - `deepseek` 采用 DeepseekIcon
 - `gpt` 采用 ChatGptIcon
 - `claude` 采用 ClaudeIcon

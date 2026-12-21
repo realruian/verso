@@ -23,7 +23,7 @@ globalThis.VersoYouTubeCaptions = function ({
   let offsets = {};              // 控制栏显示 / 隐藏时，原生字幕离播放器底部的距离
   let enabled = false;
   let visible = false;
-  let engine = 'google';
+  let engine = 'ai';
   let aiStale = false;
   let generation = 0;            // 换视频、换语言、换翻译服务后，旧请求的结果作废
   let serial = 0;
@@ -32,6 +32,8 @@ globalThis.VersoYouTubeCaptions = function ({
   let language = '';
   let activatedButton = null;
   let watchedVideo = null;
+  let pausedBox = null;
+  let captionObserver;
   let track = null;
   let attempted = null;          // 每次播放器请求最多跟进一次，即使重试时地址相同也能恢复
   let loading = null;
@@ -463,11 +465,33 @@ globalThis.VersoYouTubeCaptions = function ({
     tick(true, true);
   }
 
+  // At 2× a single polling interval can span 200 ms of dialogue. Reconcile the
+  // displayed cue at the exact pause position without discarding pending captions.
+  function paused() {
+    if (watchedVideo?.paused) tick();
+  }
+
+  // 读屏模式下，播放器可能先发 pause 再改字幕。仅在暂停时观察字幕容器，
+  // 换行就显示已有译文或让出原文。由正常轮询提交请求，避免为过渡文字计费。
+  function watchPausedBox(box) {
+    if (pausedBox === box) return;
+    captionObserver?.disconnect();
+    pausedBox = box;
+    if (!box) return;
+    captionObserver ??= new MutationObserver(() => {
+      if (watchedVideo?.paused) tick(false);
+    });
+    captionObserver.observe(box, { childList: true, characterData: true, subtree: true });
+  }
+
   function watchVideo(video) {
     if (watchedVideo === video) return;
+    watchPausedBox(null);
     watchedVideo?.removeEventListener?.('seeked', seeked);
+    watchedVideo?.removeEventListener?.('pause', paused);
     watchedVideo = video;
     watchedVideo?.addEventListener?.('seeked', seeked);
+    watchedVideo?.addEventListener?.('pause', paused);
   }
 
   function tick(prefetch = true, seek = false) {
@@ -531,6 +555,7 @@ globalThis.VersoYouTubeCaptions = function ({
         else if (key || cue.tr !== undefined) text = liveText(playerEl, false);
       }
     }
+    watchPausedBox(source === 'live' && video.paused ? playerEl.querySelector('.ytp-caption-window-container') : null);
     if (source === 'live') text = liveText(playerEl, prefetch && (!loading || !video.paused), nativeChinese);
     if (host.dataset.source !== source) host.dataset.source = source;
     if (text) follow(playerEl);

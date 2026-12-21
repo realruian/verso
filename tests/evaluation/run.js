@@ -103,7 +103,7 @@ function provider(config, fetch) {
   };
   context.self = context;
   vm.createContext(context);
-  for (const name of ['shared/languages.js', 'shared/glossary.js', 'background/providers.js']) {
+  for (const name of ['shared/languages.js', 'shared/glossary.js', 'background/validation.js', 'background/transport.js', 'background/providers.js']) {
     const file = path.join(__dirname, '../../extension', name);
     vm.runInContext(fs.readFileSync(file, 'utf8'), context, { filename: name });
   }
@@ -122,7 +122,7 @@ async function evaluate(settings, request, { profile = false, maxRequests = Infi
   }
   let group, usage, stop;
   let sent = 0;
-  const engine = provider({ ...config, googleFallback: false, useRecommendedGlossary: true, glossary: '' }, async (url, init) => {
+  const engine = provider({ ...config, useRecommendedGlossary: true, glossary: '' }, async (url, init) => {
     if (sent >= maxRequests) stop ||= 'Request limit reached.';
     if (stop) return { ok: false, status: 400 };
     sent++;

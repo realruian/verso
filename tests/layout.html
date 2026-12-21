@@ -25,6 +25,17 @@
             listeners.forEach(fn => fn(changes, 'local'));
           }
         },
+        session: {
+          async get() {
+            return { versoUsage: {
+              requests: 19, tokens: 12003, input: 9002, output: 3001,
+              byService: {
+                flash: { requests: 14, tokens: 12000, input: 9000, output: 3000 },
+                aihubmix: { requests: 5, tokens: 3, input: 2, output: 1 }
+              }
+            } };
+          }
+        },
         onChanged: { addListener: fn => listeners.push(fn) }
       },
       commands: { getAll: async () => [{ name: 'toggle-translation', shortcut: 'Ctrl+Shift+W' }] },
@@ -111,6 +122,16 @@
       doc.querySelector('#saved').textContent === (lang === 'en' ? 'Saved' : '已保存') && doc.body.scrollWidth <= width);
     doc.querySelector('#general').hidden = true;
     doc.querySelector('#services').hidden = false;
+    const breakdown = doc.querySelector('#usage-groups');
+    breakdown.open = true;
+    await next();
+    check(prefix + '会话用量分开显示官方与兼容服务，展开不溢出',
+      !breakdown.hidden && doc.querySelector('#usage-total').textContent === '12,003 Tokens' &&
+      breakdown.innerText.includes('DeepSeek Flash') && breakdown.innerText.includes('AIHubMix') &&
+      breakdown.innerText.includes('12,000') && !breakdown.innerText.includes('DeepSeek V4 Pro') &&
+      breakdown.innerText.includes(lang === 'en' ? 'By service' : '按服务查看') &&
+      breakdown.scrollWidth <= breakdown.clientWidth && doc.body.scrollWidth <= width);
+    breakdown.open = false;
     const speed = () => boxes(doc, '.speed-row button');
     const positions = speed();
     doc.querySelectorAll('.speed-row button')[1].click();

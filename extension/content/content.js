@@ -46,7 +46,7 @@
   const ATTRS = ['placeholder', 'title', 'alt', 'value'];
   const TRANSLATION_FLAGS = ['contenteditable', 'translate', 'data-verso-ignore'];
   const LETTER = /\p{L}/u;
-  const SEGMENT_CHARS = 4000;
+  const { SEGMENT_CHARS, escapeHTML, splitLong, decodeHTML, mapParts } = VersoSegments;
   const MAX_INFLIGHT = 8; // 每页同时在途的批次；服务端另有全局并发闸门
 
   // ---------- 状态 ----------
@@ -63,7 +63,7 @@
   const hot = new Set();                // 视口上下附近，其次
   const cold = new Set();               // 其余内容，整页模式下后台补齐
   let mode = 'idle';
-  let pageEngine = 'google';
+  let openingBatch = false;
   let stale = false;
   let target = '';
   let display = 'bilingual';
@@ -402,8 +402,8 @@
     };
     const previous = context;
     context = next;
-    if (!previous || pageEngine !== 'ai') return;
-    // 通知数量变化不代表切换文章。Google 不使用页面语境，继续沿用缓存。
+    if (!previous) return;
+    // 通知数量变化不代表切换文章。继续沿用缓存。
     const topic = title => title.replace(/^\(\d+\)\s*/, '');
     if (topic(previous.title) === topic(next.title) && previous.heading === next.heading &&
         previous.description === next.description && previous.traditional === next.traditional) return;
@@ -442,7 +442,7 @@
   // 新增或变化的内容：排序、重绘、入队
   function commitTouched(changedRegions) {
     // 站点可能只更新小标题而复用整组按钮。仅复核曾经使用过区域语境的控件。
-    if (pageEngine === 'ai') for (const { anchor } of touched) {
+    for (const { anchor } of touched) {
       const region = anchor.parentElement;
       if (!controlRegions.has(region) || region.firstElementChild !== anchor || !anchor.matches(headingSelector)) continue;
       (changedRegions ??= new Set()).add(region);
@@ -583,32 +583,15 @@
     return preserveLines ? core : core.replace(/\s+/g, ' ');
   }
 
-  function escapeHTML(text) {
-    return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>');
-  }
-
-  function splitLong(text) {
-    if (text.length <= SEGMENT_CHARS) return [text];
-    const pieces = [];
-    let rest = text;
-    while (rest.length > SEGMENT_CHARS) {
-      const window = rest.slice(0, SEGMENT_CHARS);
-      const cut = Math.max(window.lastIndexOf('. '), window.lastIndexOf('。'), window.lastIndexOf('! '), window.lastIndexOf('? '), window.lastIndexOf('\n'));
-      let at = cut > SEGMENT_CHARS * 0.4 ? cut + 1 : SEGMENT_CHARS;
-      if (/[\uD800-\uDBFF]/.test(rest[at - 1])) at -= 1;
-      pieces.push(rest.slice(0, at));
-      rest = rest.slice(at);
-    }
-    if (rest) pieces.push(rest);
-    return pieces;
-  }
-
   // 仅用已纳入翻译的区块标题在本地判断短按钮所属功能。不读取输入值、额外的
   // 隐藏文字或整个父节点，也不把标题原文拼进标签。未知场景沿用正常去重。
   const controlSelector = 'button,label,[role="button"],[role="menuitem"]';
   const headingSelector = 'h2,h3,h4,h5,h6,legend,summary';
   const controlRegions = new WeakSet();
   const controlAreas = [
+    [/\b(?:banking|financial|savings accounts?)\b/i, 'banking'],
+    [/\b(?:rivers?|shoreline|waterways?)\b/i, 'river geography'],
+    [/\b(?:git|branches|repositories)\b/i, 'version control'],
     [/\b(?:downloads?|file transfers?)\b/i, 'downloads'],
     [/\b(?:video|media player|playback|audio player)\b/i, 'playback'],
     [/\b(?:jobs?|careers?|job applications?)\b/i, 'job application'],
@@ -623,7 +606,7 @@
   }
 
   function controlArea(unit) {
-    if (pageEngine !== 'ai' || unit.kind !== 'text' || unit.records.length !== 1 ||
+    if (unit.kind !== 'text' || unit.records.length !== 1 ||
         !/^[a-z]{2,20}$/i.test(unit.records[0].source.trim()) ||
         !unit.anchor.matches(controlSelector)) return '';
     const region = unit.anchor.closest('section,fieldset,dialog,details,[role="group"],[role="region"]');
@@ -634,7 +617,12 @@
     const record = textUnits.get(heading)?.records.find(r => !r.keep && r.node.isConnected);
     if (!record) return '';
     const title = record.source.slice(0, 80);
-    return controlAreas.find(([pattern]) => pattern.test(title))?.[1] || '';
+    const area = controlAreas.find(([pattern]) => pattern.test(title))?.[1] || '';
+    if (area === 'job application' && /^resume$/i.test(unit.records[0].source.trim())) {
+      // Distinguish a résumé field from a button to continue the application.
+      return unit.anchor.localName === 'label' ? 'job application form' : 'job application action';
+    }
+    return area;
   }
 
   // unit -> 若干段落；多文本节点的块用 <a i=N> 标记保留行内结构
@@ -663,6 +651,39 @@
     });
   }
 
+  // Prioritize visible reading text over tooltips and menus, once per translation.
+  // No geometry reads in the normal path. Keep paragraphs intact even above the soft cap.
+  function prioritizeOpening() {
+    const main = [], prose = [], rest = [];
+    for (const unit of now) {
+      const tag = unit.anchor.localName;
+      if (unit.kind === 'text' && /^h[12]$/.test(tag)) main.push(unit);
+      else if (unit.kind === 'text' && /^(p|blockquote|h[34])$/.test(tag)) prose.push(unit);
+      else rest.push(unit);
+    }
+    now.clear();
+    for (const group of [main, prose, rest]) for (const unit of group) now.add(unit);
+  }
+
+  // Background tabs may not receive IntersectionObserver's first callback.
+  // Use a bounded pass on timeout only. Observers take over when the tab wakes.
+  function recoverViewport() {
+    warmup = null;
+    let inspected = 0;
+    for (const [anchor, list] of watchers) {
+      if (++inspected > 1500) break;
+      if (!anchor.isConnected || !list.some(unit => unit.state === QUEUED && !unit.view)) continue;
+      const box = anchor.getBoundingClientRect();
+      if (!box.height || !box.width || box.top >= innerHeight || box.bottom <= 0 ||
+          box.left >= innerWidth || box.right <= 0) continue;
+      for (const unit of list) if (unit.state === QUEUED) {
+        unit.view = true;
+        place(unit);
+      }
+    }
+    schedulePump();
+  }
+
   function takeBatch(skipRoot) {
     const batch = { items: [], unique: [], results: new Map() };
     const { items, unique, results } = batch;
@@ -670,8 +691,8 @@
     let chars = 0;
     for (const set of scope === 'full' ? [now, hot, cold] : [now, hot]) {
       if (skipRoot && set !== now) break;
-      const [limit, maxItems] = set === now && pageEngine === 'ai'
-        ? ui.visibleBatch : [set === now ? 1200 : set === hot ? 2500 : 16000, 200];
+      const [limit, maxItems] = set === now
+        ? (openingBatch && now.size > 8 ? [240, 8] : ui.visibleBatch) : [set === hot ? 2500 : 16000, 200];
       for (const unit of set) {
         if (skipRoot && (unit.kind === 'title' || skipRoot.contains(unit.anchor))) continue;
         const segments = unit.anchor.isConnected ? segmentsOf(unit) : [];
@@ -738,8 +759,10 @@
     }
     while (inflight.size < MAX_INFLIGHT && (now.size || hot.size || (scope === 'full' && cold.size))) {
       if (scope === 'lazy' && !now.size && inflight.size >= 2) break;
+      if (openingBatch && now.size) prioritizeOpening();
       const batch = takeBatch(skipRoot);
       if (!batch.items.length) break;
+      openingBatch = false;
       batch.requestId = ++pageSerial;
       inflight.add(batch);
       // 滚动补译只更新工具栏，不再弹出进度提示。
@@ -845,70 +868,6 @@
     }
     if (painted.length) schedulePaint(painted);
     report();
-  }
-
-  // ---------- 解析译文 ----------
-  const ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
-  function decodeHTML(html) {
-    return html
-      .replace(/<br\s*\/?>/gi, '\n')
-      .replace(/<\/?[a-z][^>]*>/gi, '')
-      .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+\d*);/gi, (match, code) => {
-        if (code[0] === '#') {
-          const value = code[1] === 'x' || code[1] === 'X' ? parseInt(code.slice(2), 16) : parseInt(code.slice(1), 10);
-          return Number.isFinite(value) && value <= 0x10ffff ? String.fromCodePoint(value) : match;
-        }
-        const name = code.toLowerCase();
-        return Object.hasOwn(ENTITIES, name) ? ENTITIES[name] : match;
-      });
-  }
-
-  const TAG = /<a\s+i\s*=\s*["']?(\d+)["']?[^>]*>|<\/a\s*>/gi;
-  function splitTagged(html, count) {
-    const output = new Array(count).fill(null);
-    const order = [];
-    let current = -1;
-    let previous = -1;
-    let leading = '';
-    let last = 0;
-    const append = (text) => {
-      if (!text) return;
-      const id = current >= 0 ? current : previous;
-      if (id >= 0) output[id] = (output[id] ?? '') + text;
-      else leading += text;
-    };
-    TAG.lastIndex = 0;
-    for (let match; (match = TAG.exec(html));) {
-      append(html.slice(last, match.index));
-      if (match[1] !== undefined) {
-        const id = Number(match[1]);
-        current = id < count ? id : -1;
-        if (current >= 0 && !order.includes(current)) order.push(current);
-        if (current >= 0 && leading) {
-          output[current] = leading + (output[current] ?? '');
-          leading = '';
-        }
-      } else {
-        if (current >= 0) previous = current;
-        current = -1;
-      }
-      last = TAG.lastIndex;
-    }
-    append(html.slice(last));
-    if (leading && output.every((text) => text == null)) output.fill('').splice(0, 1, leading); // 标记全丢：整句放第一处
-    return { values: output.map((text) => (text == null ? null : decodeHTML(text))), order };
-  }
-
-  // 译文语序与原文不同（如 “Posted 3 hours ago” → “3 小时前发布”）：
-  // 不含链接/代码时按译文顺序依次写回，读起来通顺；否则按标记对位，保证链接文字正确
-  function mapParts(parts, html) {
-    const { values, order } = splitTagged(html, parts.length);
-    const reordered = order.some((id, index) => index > 0 && id < order[index - 1]);
-    let inPlace = values;
-    if (reordered && order.length === parts.length && !parts.some((part) => part.record.keep || part.record.node?.parentElement?.closest('a,button,label,b,strong,em,i,mark,s'))) {
-      inPlace = order.map((id) => values[id]);
-    }
-    return { inPlace, values, order };
   }
 
   function fit(original, translated) {
@@ -1550,7 +1509,7 @@
   // 其他站点的字幕只在用户主动开启后随本页译文一起恢复。
   let videoActive = false;
   let videoAllowed = false;
-  let videoEngine = 'google';
+  let videoEngine = 'ai';
   let videoLanguage = '';
   let videoWarned = false;
   let videoGeneration = 0;
@@ -1613,7 +1572,7 @@
     flushPageMutations();
     watch(document.documentElement);
     applySettings(options);
-    if (stale || options.target !== target || (options.engine && options.engine !== pageEngine)) {
+    if (stale || options.target !== target) {
       stale = false;
       stopPageRequests();
       memo.clear();
@@ -1629,7 +1588,7 @@
         for (const record of unit.records) record.translated = null;
       }
     }
-    pageEngine = options.engine || pageEngine;
+    openingBatch = true;
     target = options.target;
     traditionalPage = /^zh-(tw|hk|mo|hant)/i.test(document.documentElement.lang);
     mode = 'translating';
@@ -1652,13 +1611,13 @@
       warmup = new Set(['near', 'view']);
       warmupScroll = null;
       clearTimeout(warmupTimer);
-      warmupTimer = setTimeout(() => { warmup = null; schedulePump(); }, 400);
+      warmupTimer = setTimeout(recoverViewport, 180);
     }
     schedulePump();
     if (!firstScan) paintAll();
     report('正在翻译可见内容', true);
     toast.show('翻译中', 'busy', true);
-    youtubeSwitch?.resume(options);
+    youtubeSwitch?.resume();
     setVideo(videoAllowed, options.subtitleEngine);
   }
 
@@ -1734,7 +1693,7 @@
     let changedRegions;
     for (const mutation of mutations) {
       // 删除或停用标题后它可能不再进入 touched。只检查曾经关联过短按钮的区块。
-      if (pageEngine === 'ai') {
+      {
         const el = mutation.target.nodeType === 3 ? mutation.target.parentElement : mutation.target;
         const parent = el?.parentElement;
         if (mutation.type === 'childList' && controlRegions.has(el) &&
@@ -2012,21 +1971,19 @@
     if (area !== 'local') return;
     if (changes.themeColor && window === top) toast.setThemeColor(changes.themeColor.newValue);
     if (changes.uiLanguage && window === top) toast.setLanguage(changes.uiLanguage.newValue);
-    const aiChanged = ['aiModel', 'aiBase', 'aiKey', 'glossary', 'googleFallback'].some(key => key in changes);
+    const aiChanged = ['aiModel', 'aiBase', 'aiKey', 'glossary'].some(key => key in changes);
     const preset = changes.useRecommendedGlossary;
     const presetChanged = preset && (preset.oldValue === false) !== (preset.newValue === false);
     const pageAIChanged = aiChanged || (presetChanged && target === 'zh-CN');
-    const engine = changes.engine ? changes.engine.newValue || 'google' : pageEngine;
     // 保留现有视图，停止旧队列。只有下次主动翻译，才把网页发给新服务。
-    if (!stale && mode !== 'idle' && (engine !== pageEngine || (engine === 'ai' && pageAIChanged))) {
+    if (!stale && mode !== 'idle' && pageAIChanged) {
       stale = true;
       stopPageRequests();
       toast.hide();
       report('翻译设置已更改', true);
     }
-    pageEngine = engine;
     if (mode === 'idle' && changes.target?.newValue) target = changes.target.newValue;
-    const subtitleEngine = changes.subtitleEngine && (changes.subtitleEngine.newValue || 'google');
+    const subtitleEngine = changes.subtitleEngine && 'ai';
     const subtitleAIChanged = aiChanged || (presetChanged && subtitleTarget() === 'zh-CN');
     if (subtitleEngine || subtitleAIChanged) subtitles?.setEngine(subtitleEngine, subtitleAIChanged);
     if (subtitleEngine || changes.target) setVideo(videoActive, subtitleEngine);
@@ -2043,7 +2000,7 @@
     switch (request?.type) {
       case 'VERSO_SUBTITLES':
         if (mode === 'idle') target = request.target;
-        if (youtubeSwitch) youtubeSwitch.set(request.enabled, request.subtitleEngine);
+        if (youtubeSwitch) youtubeSwitch.set(request.enabled);
         else {
           videoAllowed = request.enabled === true;
           setVideo(videoAllowed, request.subtitleEngine);
@@ -2052,7 +2009,7 @@
         reply({ ok: true });
         break;
       case 'VERSO_TRANSLATE':
-        if (!stale && mode === 'error' && request.target === target && (!request.engine || request.engine === pageEngine)) retry();
+        if (!stale && mode === 'error' && request.target === target) retry();
         else start(request);
         reply({ ok: true });
         break;
@@ -2082,8 +2039,8 @@
   // ---------- YouTube 播放器里的 Verso 按钮：单独开关中文字幕，记住开关状态 ----------
   const youtubeSwitch = (() => {
     if (!/(^|\.)youtube\.com$/.test(location.hostname) || window !== top) return null;
-    let on = false;
-    let engine = 'google';
+    const preference = {};
+    const enabled = () => ui.aiCaptionsEnabled(preference);
     let button = null;
     let icon = null;
     let placeTimer = 0;
@@ -2167,17 +2124,18 @@
       render();
     }
 
-    function set(value, subtitleEngine) {
-      on = value === true;
-      if (subtitleEngine) engine = subtitleEngine;
-      chrome.storage.local.set({ subtitleOn: on }).catch(() => {});
+    function set(value) {
+      const on = value === true;
+      preference.subtitleOn = on;
+      preference.subtitleEngine = 'ai';
+      chrome.storage.local.set({ ...preference }).catch(() => {});
       if (pending) {
         pending.subtitleOn = on;
-        if (subtitleEngine) pending.subtitleEngine = subtitleEngine;
+        pending.subtitleEngine = 'ai';
         pending.paused = false;
       } else if (on) {
         if (!target) target = defaultTarget();
-        subtitles.start({ subtitleEngine: engine });
+        subtitles.start({ subtitleEngine: 'ai' });
       } else {
         subtitles.hide();
       }
@@ -2193,10 +2151,10 @@
       pending = null;
       toolbarBackground = settings.toolbarBackground !== false;
       toolbarTone = settings.toolbarTone || 'auto';
-      on = settings.subtitleOn === true;
-      engine = settings.subtitleEngine || engine;
+      preference.subtitleOn = settings.subtitleOn;
+      preference.subtitleEngine = settings.subtitleEngine;
       if (!target) target = settings.target || defaultTarget();
-      if (on && !settings.paused) subtitles.start({ subtitleEngine: engine });
+      if (enabled() && !settings.paused) subtitles.start({ subtitleEngine: 'ai' });
       place();
       if (destroyed) return;
       placeTimer = setInterval(place, 1000); // YouTube 站内跳转、切换剧场模式时会重建控制栏
@@ -2213,11 +2171,12 @@
         if (changes.toolbarTone) toolbarTone = changes.toolbarTone.newValue || 'auto';
         syncToolbar(true);
       }
-      if (changes.subtitleEngine) engine = changes.subtitleEngine.newValue || 'google';
       if (changes.target?.newValue && mode === 'idle') target = changes.target.newValue;
-      if (changes.subtitleOn && on !== (changes.subtitleOn.newValue === true)) {
-        on = changes.subtitleOn.newValue === true;
-        if (on) subtitles.start({ subtitleEngine: engine, paused: mode === 'original' });
+      const wasEnabled = enabled();
+      if (changes.subtitleOn) preference.subtitleOn = changes.subtitleOn.newValue;
+      if (changes.subtitleEngine) preference.subtitleEngine = changes.subtitleEngine.newValue;
+      if (wasEnabled !== enabled()) {
+        if (enabled()) subtitles.start({ subtitleEngine: 'ai', paused: mode === 'original' });
         else subtitles.hide();
         render();
       }
@@ -2232,14 +2191,13 @@
         subtitles.pause();
         render();
       },
-      resume({ subtitleEngine } = {}) {
+      resume() {
+        // Resuming page translation is not a change to the saved caption service.
         if (pending) {
           pending.paused = false;
-          if (subtitleEngine) pending.subtitleEngine = subtitleEngine;
           return;
         }
-        if (subtitleEngine) engine = subtitleEngine;
-        if (on) subtitles.start({ subtitleEngine: engine });
+        if (enabled()) subtitles.start({ subtitleEngine: 'ai' });
         render();
       },
       destroy() {

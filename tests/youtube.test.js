@@ -57,6 +57,15 @@ function setup(path = '/watch?v=one') {
     mountHost(player, host) { player.append(host); },
     toast: { show: msg => notices.push(msg), clearCaption: () => state.recovered++ },
     PerformanceObserver: class { constructor(fn) { remember = fn; } observe() {} disconnect() {} },
+    MutationObserver: class {
+      constructor(fn) { this.update = fn; }
+      observe(el, options) {
+        assert.equal(el, captions);
+        assert.ok(options.subtree && options.characterData && options.childList);
+        state.captionChanged = this.update;
+      }
+      disconnect() { if (state.captionChanged === this.update) state.captionChanged = null; }
+    },
     CSSStyleSheet: class { replaceSync() {} },
     escapeHTML: (s) => s, decodeHTML: (s) => s,
     subtitleTarget: () => state.lang,
@@ -364,9 +373,10 @@ test('快进后从当前批次开始预译，切换翻译服务不被旧请求�
   p.video.seeking = false;
   await p.advance();
   assert.equal(p.calls[2].texts[0], 'Line 50.');
-  assert.equal(p.calls[2].engine, 'google');
+  assert.equal(p.calls[2].engine, 'ai');
   p.send = async ({ texts }) => ({ translations: texts.map((s) => s.replace('Line ', '字幕')) });
-  p.api.setEngine('ai');
+  p.api.setEngine('ai', true);
+  p.api.start({ subtitleEngine: 'ai' });
   await p.advance();
   await p.advance();
   assert.equal(p.calls[3].engine, 'ai');
@@ -749,4 +759,64 @@ test('英文全名和不带空格的中文说话人单独成句，跨条日文�
     await p.advance();
     assert.deepEqual([...p.calls[0].texts], ['Look here', 'Mary Jane: Please', '小明：わかりました、ありがとう', '太郎：はい']);
   }
+});
+
+test('倍速播放跨过字幕边界后立即暂停，当场显示落点且不追加预取', async () => {
+  const p = setup();
+  const events = new Map();
+  p.video = { ...p.video, playbackRate: 2,
+    addEventListener: (name, fn) => events.set(name, fn),
+    removeEventListener(name, fn) { if (events.get(name) === fn) events.delete(name); } };
+  p.events = [cue(0, 'First sentence.', 2100), cue(2100, 'Second sentence.', 2400)];
+  p.send = async ({ texts }) => ({ translations: texts.map(t => t.startsWith('First') ? '第一句' : '第二句') });
+  p.track('v=one&lang=en');
+  await p.advance();
+  p.video.currentTime = 2.04;
+  await p.advance();
+  assert.equal(p.visible, '第一句');
+  const before = p.calls.length;
+  p.video.currentTime = 2.16;
+  p.video.paused = true;
+  events.get('pause')?.();
+  assert.equal(p.visible, '第二句');
+  assert.equal(p.calls.length, before);
+  p.api.hide();
+  assert.equal(events.size, 0);
+});
+
+test('读屏模式在暂停后才换行，立即让出原文，有缓存直接切换且不重复发送', async () => {
+  const p = setup();
+  const events = new Map();
+  p.video = { ...p.video, playbackRate: 2,
+    addEventListener: (name, fn) => events.set(name, fn),
+    removeEventListener(name, fn) { if (events.get(name) === fn) events.delete(name); } };
+  p.send = async ({ texts }) => ({ translations: [texts[0] === 'First.' ? '上一句' : '键盘操作'] });
+  p.text = 'First.';
+  await p.advance();
+  assert.equal(p.visible, '上一句');
+  p.video.paused = true;
+  events.get('pause')();
+  p.text = 'Keyboard.';
+  p.captionChanged?.();
+  assert.equal(p.visible, null);
+  assert.equal(p.calls.length, 1);
+  await p.advance();
+  assert.equal(p.visible, '键盘操作');
+  assert.equal(p.calls.length, 2);
+  p.video.paused = false;
+  await p.advance();
+  assert.ok(!p.captionChanged);
+  p.text = 'First.';
+  events.get('seeked')();
+  await flush();
+  assert.equal(p.visible, '上一句');
+  p.video.paused = true;
+  events.get('pause')();
+  p.text = 'Keyboard.';
+  p.captionChanged?.();
+  assert.equal(p.visible, '键盘操作');
+  assert.equal(p.calls.length, 2);
+  p.api.hide();
+  assert.ok(!p.captionChanged);
+  assert.equal(events.size, 0);
 });

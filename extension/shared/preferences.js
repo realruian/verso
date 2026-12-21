@@ -19,7 +19,6 @@ Verso.localize = doc => {
 };
 const supportsPicker = CSS.supports('(appearance: base-select) and selector(select::picker(select))');
 function serviceIcon(value, currentModel) {
-  if (value === 'google') return 'google';
   const id = value === 'ai' ? currentModel || '' : value;
   if (id.startsWith('deepseek-')) return 'deepseek';
   if (id.startsWith('gpt-')) return 'gpt';

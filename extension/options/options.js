@@ -7,7 +7,7 @@ const keyField = $('#ai-key');
 const baseField = $('#ai-base');
 const testButton = $('#test');
 const saveButton = $('#save-connection');
-const toggles = { googleFallback: $('#google-fallback'), useRecommendedGlossary: $('#recommended') };
+const toggles = { useRecommendedGlossary: $('#recommended') };
 const uiLanguage = $('#ui-language');
 const tr = (key, params) => Verso.t(key, params);
 const drafts = new Set();
@@ -53,7 +53,7 @@ async function save(values) {
 }
 
 // 阅读偏好、模型和术语表独立保存。密钥与地址只由管理窗口中的「保存」一起提交。
-const preferences = { target: '#target', display: '#display', engine: '#engine', subtitleEngine: '#subtitle-engine' };
+const preferences = { target: '#target', display: '#display' };
 const committed = {};
 for (const [key, selector] of Object.entries(preferences)) {
   $(selector).addEventListener('change', async ({ target }) => {
@@ -128,7 +128,6 @@ chrome.storage.onChanged.addListener((changes, area) => {
     const select = $(preferences[key]);
     if (select.value === value) continue;
     select.value = value;
-    if (key === 'engine' || key === 'subtitleEngine') servicesChanged = true;
   }
   if (changes.aiBase || changes.aiKey) syncConnection(changes);
   if (servicesChanged) updateServiceIcons();
@@ -210,9 +209,12 @@ function renderConnection({ aiKey, aiBase }) {
   let name;
   try {
     const url = new URL(aiBase);
-    name = url.host === 'aihubmix.com' ? 'aihubmix' : url.host;
+    name = url.origin === Verso.defaults.aiBase ? 'DeepSeek' : url.host === 'aihubmix.com' ? 'aihubmix' : url.host;
   } catch {}
   $('#provider-name').textContent = name || tr('自定义服务');
+  for (const item of model.options || []) {
+    item.hidden = name === 'DeepSeek' && /^(gpt-|claude-)/.test(item.value);
+  }
 }
 
 function setResult(text, kind = '') {
@@ -229,6 +231,7 @@ function reveal(visible) {
 }
 
 async function ensureAccess(url) {
+  if (url.origin === Verso.defaults.aiBase) return;
   if (url.protocol === 'https:' && /(^|\.)aihubmix\.com$/.test(url.hostname)) return;
   const origins = [`${url.origin}/*`];
   if (await chrome.permissions.contains({ origins })) return;
@@ -236,7 +239,7 @@ async function ensureAccess(url) {
 }
 
 async function measureConnection(config) {
-  const message = config ? { type: 'VERSO_TEST_AI', config } : { type: 'VERSO_TEST_GOOGLE' };
+  const message = { type: 'VERSO_TEST_AI', config };
   const response = await chrome.runtime.sendMessage(message).catch(() => null);
   if (response?.error) throw new Error(Verso.problem(response.error).message);
   if (!Number.isFinite(response?.ms) || response.ms < 0) throw new Error(tr('未收到测试结果，请重试。'));
@@ -324,6 +327,12 @@ dialog.addEventListener('close', () => {
 });
 $('#reveal').addEventListener('click', () => reveal(keyField.type === 'password'));
 keyField.addEventListener('input', resetResult);
+$('#official').addEventListener('click', () => {
+  baseField.value = Verso.defaults.aiBase;
+  resetResult();
+  clearOldKey(Verso.serviceURL(baseField.value));
+  keyField.focus();
+});
 baseField.addEventListener('input', () => {
   resetResult();
   clearOldKey(Verso.serviceURL(baseField.value));
@@ -340,6 +349,8 @@ async function applyConnection(testOnly) {
   const url = Verso.serviceURL(baseField.value);
   if (!url) return invalidConnection(baseField, tr('请填写不含账号、密码、查询参数或片段的 HTTPS 地址。本机服务可用 HTTP。'));
   if (clearOldKey(url)) return;
+  const official = url.origin === Verso.defaults.aiBase;
+  const switchModel = official && /^(gpt-|claude-)/.test(selectedModel());
   const config = { aiBase: url.href.replace(/\/+$/, ''), aiKey: keyField.value.trim() };
   if (testOnly && !config.aiKey) return invalidConnection(keyField, tr('请先填写 API Key。'));
   if (testOnly && !validModelId(selectedModel())) return setResult(tr('请先在设置页填写模型 ID。'), 'error');
@@ -354,6 +365,7 @@ async function applyConnection(testOnly) {
     if (run !== revision || !dialog.open) return;
     if (!testOnly) {
       // 地址和密钥一起写入。留空保存时清除旧密钥。
+      if (switchModel) config.aiModel = Verso.defaults.aiModel;
       savingConnection = config;
       try { await chrome.storage.local.set(config); }
       finally { if (savingConnection === config) savingConnection = null; }
@@ -363,7 +375,7 @@ async function applyConnection(testOnly) {
       feedback(tr('已保存'));
       return;
     }
-    const ms = await measureConnection({ ...config, aiModel: selectedModel() });
+    const ms = await measureConnection({ ...config, aiModel: switchModel ? Verso.defaults.aiModel : selectedModel() });
     if (run !== revision) return;
     setResult(tr('连接成功 · {ms} ms', { ms }), 'ok');
   } catch (error) {
@@ -440,3 +452,47 @@ async function load() {
 }
 const optionsReady = load().catch(() => feedback(tr('未能读取设置，请刷新后重试'), true));
 optionsReady.then(() => document.documentElement?.classList.remove('loading'));
+
+function renderUsage(usage = {}) {
+  const format = n => (n || 0).toLocaleString(Verso.locale());
+  const detail = item => tr('{n} 次请求 · 输入 {i} · 输出 {o}', {
+    n: format(item.requests), i: format(item.input), o: format(item.output)
+  });
+  $('#usage-total').textContent = format(usage.tokens) + ' Tokens';
+  $('#usage-detail').textContent = detail(usage);
+  const groups = {
+    flash: 'DeepSeek Flash', pro: 'DeepSeek V4 Pro', deepseek: tr('DeepSeek 其他模型'),
+    aihubmix: 'AIHubMix', other: tr('其他服务'), previous: tr('未分类用量')
+  };
+  const rows = [];
+  for (const [key, name] of Object.entries(groups)) {
+    const item = usage.byService?.[key];
+    if (!item?.tokens) continue;
+    const row = document.createElement('div');
+    row.className = 'row';
+    const label = document.createElement('span');
+    label.className = 'row-text';
+    const note = document.createElement('small');
+    note.textContent = detail(item);
+    label.append(name, note);
+    const total = document.createElement('strong');
+    total.textContent = format(item.tokens) + ' Tokens';
+    row.append(label, total);
+    rows.push(row);
+  }
+  $('#usage-list').replaceChildren(...rows);
+  $('#usage-groups').hidden = !rows.length;
+}
+if (chrome.storage.session) {
+  optionsReady.then(async () => {
+    let changed = false;
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area === 'session' && changes.versoUsage) {
+        changed = true;
+        renderUsage(changes.versoUsage.newValue);
+      }
+    });
+    const { versoUsage } = await chrome.storage.session.get('versoUsage');
+    if (!changed) renderUsage(versoUsage);
+  }).catch(() => {});
+}

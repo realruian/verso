@@ -20,21 +20,22 @@ function deferred() {
   return { promise, resolve };
 }
 
-test('默认翻译服务为 Google，AI 与补译只沿用用户保存的选项', async () => {
+test('默认使用官方 DeepSeek，旧密钥和旧版服务设置不会误发', async () => {
   const stored = {};
   const chrome = { storage: { local: { get: async keys => Object.fromEntries(
     keys.filter(key => key in stored).map(key => [key, stored[key]])
   ) } } };
   const api = vm.runInNewContext(fs.readFileSync(require.resolve('../extension/shared/languages.js'), 'utf8') + '\nVerso', { chrome, URL });
   const defaults = await api.settings();
-  assert.equal(defaults.engine, 'google');
-  assert.equal(defaults.subtitleEngine, 'google');
-  assert.equal(defaults.googleFallback, false);
+  assert.equal(defaults.engine, 'ai');
+  assert.equal(defaults.aiBase, 'https://api.deepseek.com');
+  assert.equal(defaults.aiModel, 'deepseek-flash');
   assert.equal(defaults.aiKey, '');
-  Object.assign(stored, { subtitleEngine: 'ai', googleFallback: true });
+  Object.assign(stored, { aiKey: 'test', subtitleEngine: 'google', googleFallback: true });
   const updated = await api.settings();
   assert.equal(updated.subtitleEngine, 'ai');
-  assert.equal(updated.googleFallback, true);
+  assert.equal(updated.googleFallback, undefined);
+  assert.equal(updated.aiBase, 'https://aihubmix.com/v1');
 });
 
 test('服务地址仅允许 HTTPS 或本机 HTTP，不接受凭证、查询或片段', () => {
@@ -78,7 +79,7 @@ async function popup({
     commands: { getAll: async () => [] },
     scripting: { async executeScript(request) { p.scripts.push(request); return script; } },
     storage: { local: {
-      get: async key => key === 'subtitleOn' ? subtitles : p.storage,
+      get: async key => Array.isArray(key) && key.includes('subtitleOn') ? subtitles : p.storage,
       set: async values => Object.assign(p.storage, values)
     } },
     runtime: {
@@ -144,7 +145,7 @@ test('初始化和切换原文时，旧查询不能覆盖当前标签主框架�
   assert.equal(p.$('#primary').disabled, false);
 });
 
-test('翻译进度不重复装饰下拉选项，切换服务才更新图标和名称', async () => {
+test('翻译进度不重复装饰下拉选项，显示当前模型', async () => {
   const p = await popup();
   for (let completed = 1; completed <= 20; completed++) {
     p.progress({ mode: 'translating', scope: 'full', total: 40, completed });
@@ -152,30 +153,16 @@ test('翻译进度不重复装饰下拉选项，切换服务才更新图标和�
   assert.equal(p.$('#status').textContent, '翻译中 · 20 / 40 段');
   assert.equal(p.$('#host').textContent, '翻译中… 50%');
   assert.equal(p.icons, 1);
-  const engine = p.$('#engine');
-  engine.value = 'ai';
-  engine.dispatchEvent(new Event('change'));
-  await settle();
-  assert.equal(p.storage.engine, 'ai');
-  assert.equal(engine.title, engine.option.textContent);
-  assert.equal(p.icons, 2);
+  assert.equal(p.$('#engine').textContent, 'DeepSeek Flash');
 });
 
-test('切换网页服务不自动重译，主按钮明确重译本页而非切换回旧译文', async () => {
-  const p = await popup({ status: () => ({ mode: 'translated', target: 'fr' }) });
-  const engine = p.$('#engine');
-  engine.value = 'ai';
-  engine.dispatchEvent(new Event('change'));
-  await settle();
-  assert.equal(p.commands.length, 0);
+test('配置过期时主按钮明确重译本页', async () => {
+  const p = await popup({ status: () => ({ mode: 'stale', target: 'fr' }) });
   assert.equal(p.$('#action').textContent, '重新翻译');
-  assert.equal(p.$('#status').textContent, '设置已更新，重新翻译后生效。');
   p.$('#primary').dispatchEvent(new Event('click'));
   await settle();
-  assert.equal(p.commands.length, 1);
   assert.equal(p.commands[0].type, 'VERSO_START');
   assert.equal(p.commands[0].target, 'fr');
-  assert.equal(p.closed, true);
 });
 
 test('YouTube 老标签页异步恢复脚本，不阻塞弹窗，已有字幕状态则不重复注入', async () => {
@@ -187,7 +174,7 @@ test('YouTube 老标签页异步恢复脚本，不阻塞弹窗，已有字幕状
   assert.equal(p.$('#captions').checked, false);
   assert.deepEqual(p.scripts.map(s => s.files), [manifest.content_scripts[0].js]);
   injection.resolve([]);
-  const optedIn = await popup({ url, subtitles: { subtitleOn: true } });
+  const optedIn = await popup({ url, subtitles: { subtitleOn: true, subtitleEngine: 'ai' } });
   assert.equal(optedIn.$('#captions').checked, true);
   optedIn.$('#captions').checked = false;
   optedIn.$('#captions').dispatchEvent(new Event('change'));
@@ -255,9 +242,9 @@ test('成功提示自动消失，不在滚动和再次打开时重播，重试�
   p.progress({ mode: 'error', error: 'AI 翻译请求过于频繁' });
   p.expire();
   assert.match(p.$('#status').textContent, /频繁/);
-  p.progress({ ...state, notice: '请先填写 API Key，已临时改用 Google 翻译' });
+  p.progress({ ...state, notice: '请先填写 API Key' });
   p.expire();
-  assert.match(p.$('#status').textContent, /Google/);
+  assert.match(p.$('#status').textContent, /密钥/);
   assert.equal(p.$('#resolve').textContent, '检查翻译服务');
 });
 

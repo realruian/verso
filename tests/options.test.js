@@ -24,13 +24,13 @@ class Control extends EventTarget {
     children.splice(children.indexOf(this), 1);
   }
   click() { this.dispatchEvent(new Event('click')); }
-  replaceChildren() {}
+  replaceChildren(...nodes) { this.children = []; this.append(...nodes); }
   setAttribute() {}
   showModal() { this.open = true; }
   close() { this.open = false; this.dispatchEvent(new Event('close')); }
 }
 
-async function setup(request = async () => true, duringRead) {
+async function setup(request = async () => true, duringRead, session) {
   const controls = new Map();
   function $(selector) {
     if (!controls.has(selector)) controls.set(selector, new Control());
@@ -52,6 +52,7 @@ async function setup(request = async () => true, duringRead) {
     commands: { getAll: async () => [] },
     permissions: { contains: async () => false, request },
     storage: {
+      session,
       onChanged: { addListener: listener => listeners.push(listener) },
       local: {
         async get() {
@@ -128,37 +129,14 @@ test('推荐译法默认开启，词条按需展示，切换或同步设置时�
   assert.equal(writes.length, 1);
 });
 
-test('Google 补译默认关闭，只保存用户选择，外部变更同步，保存失败恢复原状态', async () => {
-  const { $, fire, settings, change, storage, writes, local } = await setup();
-  const toggle = $('#google-fallback');
-  assert.equal((await settings()).googleFallback, false);
-  assert.equal(toggle.checked, false);
-  assert.equal(writes.length, 0);
-  toggle.checked = true;
-  await fire('#google-fallback', 'change');
-  assert.deepEqual(storage, { googleFallback: true });
-  assert.equal(writes.length, 1);
-  local.set = async () => { throw new Error('unavailable'); };
-  toggle.checked = false;
-  await fire('#google-fallback', 'change');
-  assert.equal(toggle.checked, true);
-  assert.equal(toggle.disabled, false);
-  assert.match($('#saved').textContent, /保存失败/);
-  change({ googleFallback: undefined });
-  assert.equal(toggle.checked, false);
-  assert.equal(writes.length, 1);
-});
-
 test('写入失败时选择框和滚动开关恢复到其他标签页最近保存的值', async () => {
   const { $, fire, change, local } = await setup();
   change({ scope: 'full', target: 'de', engine: 'ai' });
   local.set = async () => { throw new Error('unavailable'); };
   await fire('#target', 'change', 'en');
-  await fire('#engine', 'change', 'google');
   $('#lazy').checked = true;
   await fire('#lazy', 'change');
   assert.equal($('#target').value, 'de');
-  assert.equal($('#engine').value, 'ai');
   assert.equal($('#lazy').checked, false);
 });
 
@@ -186,21 +164,19 @@ test('设置页同步弹窗和网页的阅读偏好，保留草稿，不回写�
   assert.equal($('#target').value, 'fr');
   assert.equal($('#display').value, 'replace');
   assert.equal($('#lazy').checked, false);
-  assert.equal($('#engine').value, 'ai');
-  assert.equal($('#subtitle-engine').value, 'google');
-  assert.equal(icons(), initial + 1);
+  assert.equal(icons(), initial);
   change({ target: 'de', glossary: '别处保存的术语', aiModel: 'other', aiKey: 'other', aiBase: 'https://other.invalid' });
   assert.equal($('#target').value, 'de');
   assert.equal($('#glossary').value, '未保存的术语');
   assert.equal($('#ai-custom').value, 'draft-model');
   assert.equal($('#ai-base').value, 'https://example.invalid/v1');
   assert.equal($('#ai-key').value, 'draft-key');
-  assert.equal(icons(), initial + 1);
+  assert.equal(icons(), initial);
   assert.equal(writes.length, 0);
   await fire('#cancel-connection');
-  await fire('#engine', 'change', 'google');
+  await fire('#display', 'change', 'bilingual');
   assert.equal(writes.length, 1);
-  assert.equal(icons(), initial + 1);
+  assert.equal(icons(), initial);
 });
 
 test('初次读取时收到的新值优先，忽略其他存储区，删除偏好后恢复默认值', async () => {
@@ -332,10 +308,10 @@ test('更换端口会清空原服务密钥，重新粘贴旧密钥也不会提�
   assert.equal(writes.length, 0);
 });
 
-test('配置只导出偏好，确认导入前明确字幕和补译范围，保留本机连接', async () => {
+test('配置只导出偏好，确认导入前明确字幕范围，保留本机连接', async () => {
   const { $, storage, exportSettings, importSettings, fire, writes, reloads } = await setup();
   Object.assign(storage, { aiKey: 'fake-key', aiBase: 'https://example.invalid/api', other: 'private',
-    uiLanguage: 'en', googleFallback: true, subtitleOn: true, scope: 'full', aiModel: 'acme/abc:v3',
+    uiLanguage: 'en', googleFallback: true, subtitleEngine: 'ai', subtitleOn: true, scope: 'full', aiModel: 'acme/abc:v3',
     themeColor: '#123456', toolbarBackground: false, glossary: 'a = b', useRecommendedGlossary: false });
   const data = await exportSettings();
   assert.doesNotMatch(JSON.stringify(data), /fake-key|example.invalid|private|aiKey|aiBase/);
@@ -346,14 +322,14 @@ test('配置只导出偏好，确认导入前明确字幕和补译范围，保�
   Object.assign(storage, { aiKey: 'new-key', glossary: '', uiLanguage: 'zh-CN' });
   await importSettings(data);
   assert.equal($('#confirm-config').open, true);
-  assert.match($('#confirm-description').textContent, /YouTube.*[\s\S]+Google/);
+  assert.match($('#confirm-description').textContent, /YouTube/);
   await fire('#cancel-config');
   await fire('#apply-config');
   assert.equal(writes.length, 0);
   await importSettings(data);
   await fire('#apply-config');
   assert.equal(writes.length, 1);
-  assert.deepEqual({ ...writes[0] }, data.preferences);
+  assert.deepEqual({ ...writes[0] }, { ...data.preferences, engine: 'ai', subtitleEngine: 'ai' });
   assert.equal(storage.aiKey, 'new-key');
   assert.equal(storage.glossary, 'a = b');
   assert.equal(storage.uiLanguage, 'en');
@@ -407,7 +383,7 @@ test('恢复默认先确认，失败可以重试，重置偏好和术语，保�
   assert.equal(reloads(), 0);
   local.set = set;
   await fire('#apply-config');
-  assert.equal(storage.engine, 'google');
+  assert.equal(storage.engine, 'ai');
   assert.equal(storage.toolbarTone, 'auto');
   assert.equal(storage.themeColor, '#0285FF');
   assert.equal(storage.subtitleOn, false);
@@ -419,10 +395,10 @@ test('恢复默认先确认，失败可以重试，重置偏好和术语，保�
   assert.equal(reloads(), 1);
 });
 
-test('手动测速支持 Google、所有预设和自定义模型，不切换模型或发送术语', async () => {
+test('手动测速支持所有预设和自定义模型，不切换模型或发送术语', async () => {
   const { $, storage, tests, writes, languages, fire } = await setup();
   const rows = $('#speed-list').children;
-  assert.equal(rows.length, 1 + languages.models.length);
+  assert.equal(rows.length, languages.models.length);
   assert.equal(tests.length, 0);
   Object.assign(storage, { aiKey: 'test-key', glossary: 'test = 测试' });
   for (const row of rows) {
@@ -430,9 +406,8 @@ test('手动测速支持 Google、所有预设和自定义模型，不切换模�
     await settle();
     assert.equal(row.children[1].textContent, '100 ms');
   }
-  assert.deepEqual({ ...tests[0] }, { type: 'VERSO_TEST_GOOGLE' });
-  assert.deepEqual(tests.slice(1).map(item => item.config.aiModel), Array.from(languages.models, m => m.id));
-  assert.ok(tests.slice(1).every(item => item.type === 'VERSO_TEST_AI' && !('glossary' in item.config)));
+  assert.deepEqual(tests.map(item => item.config.aiModel), Array.from(languages.models, m => m.id));
+  assert.ok(tests.every(item => item.type === 'VERSO_TEST_AI' && !('glossary' in item.config)));
   await fire('#model-options', 'change', '__custom__');
   await fire('#ai-custom', 'input', 'another/model');
   rows.at(-1).children[2].click();
@@ -506,8 +481,8 @@ test('跨标签同步语言、术语、模型、测速行与服务摘要，不�
   change({ glossary: undefined, aiModel: undefined, aiBase: undefined, aiKey: undefined });
   assert.equal($('#glossary').value, '');
   assert.equal($('#model-options').value, languages.models[0].id);
-  assert.equal(rows.length, 1 + languages.models.length);
-  assert.equal($('#provider-name').textContent, 'aihubmix');
+  assert.equal(rows.length, languages.models.length);
+  assert.equal($('#provider-name').textContent, 'DeepSeek');
   assert.match($('#connection-state').textContent, /API Key/);
   assert.equal(writes.length, 0);
 });
@@ -552,4 +527,68 @@ test('初始化时的跨标签变更覆盖旧快照，未编辑的语言变更�
   change({ uiLanguage: 'en' });
   change({ uiLanguage: 'en' });
   assert.equal(reloads(), 1);
+});
+
+test('官方地址快捷入口不携带第三方密钥，保存后可用 Flash 测速', async () => {
+  const { $, change, fire, storage, tests } = await setup();
+  change({ aiBase: 'https://aihubmix.com/v1', aiKey: 'old', aiModel: 'gpt-5.6-luna' });
+  await fire('#manage');
+  await fire('#official');
+  assert.equal($('#ai-key').value, '');
+  assert.equal($('#ai-base').value, 'https://api.deepseek.com');
+  await fire('#ai-key', 'input', 'new');
+  await fire('#test');
+  assert.equal(tests[0].config.aiModel, 'deepseek-flash');
+  await fire('#save-connection');
+  assert.equal(storage.aiBase, 'https://api.deepseek.com');
+  assert.equal(storage.aiModel, 'deepseek-flash');
+  assert.equal(storage.aiKey, 'new');
+});
+
+test('导入旧版 Google 字幕配置后需主动重新开启，保留已有本地服务', async () => {
+  const { storage, exportSettings, importSettings, fire } = await setup();
+  storage.aiBase = 'https://example.invalid';
+  const data = await exportSettings();
+  Object.assign(data.preferences, { engine: 'google', subtitleEngine: 'google', subtitleOn: true, googleFallback: true });
+  await importSettings(data);
+  await fire('#apply-config');
+  assert.equal(storage.subtitleOn, false);
+  assert.equal(storage.aiBase, 'https://example.invalid');
+  assert.equal(storage.googleFallback, undefined);
+});
+
+test('会话分项使用固定名称，更新时忽略旧快照，导出不含用量', async () => {
+  const { promise, resolve } = Promise.withResolvers();
+  const { $, change, exportSettings } = await setup(undefined, undefined, { get: () => promise });
+  const item = { requests: 2, tokens: 3456, input: 3000, output: 456 };
+  const usage = { ...item, byService: { pro: item, 'untrusted-label': item } };
+  change({ versoUsage: usage }, 'session');
+  resolve({ versoUsage: { tokens: 12 } });
+  await settle();
+  assert.equal($('#usage-total').textContent, '3,456 Tokens');
+  assert.equal($('#usage-detail').textContent, '2 次请求 · 输入 3,000 · 输出 456');
+  assert.equal($('#usage-groups').hidden, false);
+  const list = $('#usage-list');
+  assert.equal(list.children.length, 1);
+  assert.equal(list.children[0].children[0].children[0], 'DeepSeek V4 Pro');
+  assert.equal(list.children[0].children[1].textContent, '3,456 Tokens');
+  assert.doesNotMatch(JSON.stringify(await exportSettings()), /versoUsage|byService|3456/);
+  change({ versoUsage: undefined }, 'session');
+  assert.equal($('#usage-total').textContent, '0 Tokens');
+  assert.equal($('#usage-groups').hidden, true);
+  assert.equal(list.children.length, 0);
+});
+
+test('升级后导出与当前实际字幕状态一致，旧免费字幕偏好不会随导入开启 AI', async () => {
+  for (const subtitleEngine of ['google', undefined, 'ai']) {
+    const { $, storage, exportSettings, importSettings, fire } = await setup();
+    Object.assign(storage, { subtitleOn: true, subtitleEngine });
+    const data = await exportSettings();
+    assert.equal(data.preferences.subtitleOn, subtitleEngine === 'ai');
+    assert.ok(!('subtitleEngine' in data.preferences));
+    await importSettings(data);
+    assert.equal($('#confirm-description').textContent.includes('YouTube'), subtitleEngine === 'ai');
+    await fire('#apply-config');
+    assert.equal(storage.subtitleOn, subtitleEngine === 'ai');
+  }
 });

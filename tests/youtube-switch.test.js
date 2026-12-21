@@ -102,23 +102,23 @@ test('全新安装不启动字幕，主动开启后沿用偏好，清除偏好�
   assert.deepEqual(p.actions, []);
   assert.deepEqual(p.writes, []);
   button.dispatchEvent(new Event('click'));
-  assert.deepEqual(p.actions, ['google']);
+  assert.deepEqual(p.actions, ['ai']);
   assert.deepEqual(p.writes, [true]);
   p.api.destroy();
 
-  const next = setup({ subtitleOn: p.writes[0] });
+  const next = setup({ subtitleOn: p.writes[0], subtitleEngine: 'ai' });
   next.rebuild();
   await settle();
-  assert.deepEqual(next.actions, ['google']);
+  assert.deepEqual(next.actions, ['ai']);
   for (const fn of next.listeners) fn({ subtitleOn: { oldValue: true } }, 'local');
   next.api.resume();
-  assert.deepEqual(next.actions, ['google', 'hide']);
+  assert.deepEqual(next.actions, ['ai', 'hide']);
   assert.equal(next.controls.children[0].getAttribute('aria-pressed'), 'false');
   next.api.destroy();
 });
 
 test('切换界面语言更新已有 YouTube 按钮，不改变字幕开关和当前播放状态', async () => {
-  const p = setup({ subtitleOn: true });
+  const p = setup({ subtitleOn: true, subtitleEngine: 'ai' });
   p.rebuild();
   await settle();
   const [button] = p.controls.children;
@@ -128,7 +128,7 @@ test('切换界面语言更新已有 YouTube 按钮，不改变字幕开关和�
   p.localize('zh-CN');
   assert.equal(button.title, 'Verso · 中文字幕已开启');
   assert.equal(button.getAttribute('aria-pressed'), 'true');
-  assert.deepEqual(p.actions, ['google']);
+  assert.deepEqual(p.actions, ['ai']);
   assert.deepEqual(p.writes, []);
   p.api.destroy();
 });
@@ -175,7 +175,7 @@ test('工具栏只在剧场模式、页面明暗或设置发生变化时同步�
 });
 
 test('Verso 标志按钮紧邻原生 CC，点击同步视觉状态、aria、字幕服务和持久设置', async () => {
-  const p = setup({ subtitleOn: false, subtitleEngine: 'google' });
+  const p = setup({ subtitleOn: false, subtitleEngine: 'ai' });
   p.rebuild();
   await settle();
   const [button] = p.controls.children;
@@ -195,7 +195,7 @@ test('Verso 标志按钮紧邻原生 CC，点击同步视觉状态、aria、字�
   button.dispatchEvent(new Event('click'));
   assert.equal(button.getAttribute('aria-pressed'), 'false');
   assert.equal(p.logo.style.opacity, off);
-  assert.deepEqual(p.actions, ['google', 'hide']);
+  assert.deepEqual(p.actions, ['ai', 'hide']);
   assert.deepEqual(p.writes, [true, false]);
   p.api.destroy();
 });
@@ -237,7 +237,7 @@ test('在读取首选项完成前销毁，迟到的设置不能重新开启字�
 });
 
 test('显示原文同步按钮但保留字幕偏好，单击即可重新开启', async () => {
-  const p = setup({ subtitleOn: true, subtitleEngine: 'google' });
+  const p = setup({ subtitleOn: true, subtitleEngine: 'ai' });
   p.rebuild();
   await settle();
   const [button] = p.controls.children;
@@ -250,7 +250,7 @@ test('显示原文同步按钮但保留字幕偏好，单击即可重新开启',
   assert.deepEqual(p.writes, []);
   button.dispatchEvent(new Event('click'));
   assert.equal(button.getAttribute('aria-pressed'), 'true');
-  assert.deepEqual(p.actions, ['google', 'pause', 'google', 'pause', 'google']);
+  assert.deepEqual(p.actions, ['ai', 'pause', 'ai', 'pause', 'ai']);
   assert.deepEqual(p.writes, [true]);
   p.api.destroy();
 });
@@ -274,12 +274,12 @@ test('首选项读取期间从另一页启用字幕并切换引擎，只使用�
   const p = setup(new Promise(done => { resolve = done; }));
   p.rebuild();
   for (const fn of p.listeners) fn({
-    subtitleOn: { newValue: true }, subtitleEngine: { newValue: 'google' },
+    subtitleOn: { newValue: true }, subtitleEngine: { newValue: 'ai' },
     toolbarBackground: { newValue: false }
   }, 'local');
   resolve({ subtitleOn: false, subtitleEngine: 'ai', toolbarBackground: true });
   await settle();
-  assert.deepEqual(p.actions, ['google']);
+  assert.deepEqual(p.actions, ['ai']);
   assert.deepEqual(p.writes, []);
   assert.deepEqual(p.surfaces, [false]);
   assert.equal(p.controls.children[0].getAttribute('aria-pressed'), 'true');
@@ -290,7 +290,7 @@ test('普通视频站翻译网页不启动字幕，仅在本页主动开启后�
   // 模拟空的嵌入式视频页，经过实际消息入口及模式切换，记录字幕模块发给后台的请求。
   const requests = [];
   let receive;
-  vm.runInNewContext(languages + '\n' + source, {
+  vm.runInNewContext(languages + '\n' + fs.readFileSync(require.resolve('../extension/content/segments.js'), 'utf8') + '\n' + source, {
     window: {}, top: {}, location: new URL('https://video.example/'),
     document: { title: 'Video', documentElement: {}, querySelector() {} },
     MutationObserver: class { observe() {} takeRecords() { return []; } },
@@ -318,7 +318,50 @@ test('普通视频站翻译网页不启动字幕，仅在本页主动开启后�
   send('VERSO_TRANSLATE', { subtitleEngine: 'ai' });
   assert.deepEqual(requests.map(request => request.type), ['VERSO_TRANSLATE_TEXTS', 'VERSO_CANCEL', 'VERSO_TRANSLATE_TEXTS', 'VERSO_CANCEL']);
   assert.ok(requests.every(request => request.kind === 'subtitle'));
-  assert.deepEqual(requests.filter(request => request.type === 'VERSO_TRANSLATE_TEXTS').map(request => request.engine), ['google', 'google']);
+  assert.deepEqual(requests.filter(request => request.type === 'VERSO_TRANSLATE_TEXTS').map(request => request.engine), ['ai', 'ai']);
   send('VERSO_SUBTITLES', { enabled: true, subtitleEngine: 'ai' });
   assert.equal(requests.at(-1).engine, 'ai');
+});
+
+test('旧的免费字幕不会自动启动付费请求', async () => {
+  for (const subtitleEngine of ['google', undefined]) {
+    const p = setup({ subtitleOn: true, subtitleEngine });
+    p.rebuild();
+    await settle();
+    assert.deepEqual(p.actions, []);
+    p.api.destroy();
+  }
+});
+
+test('读取旧偏好期间翻译网页不会替用户同意开启付费字幕', async () => {
+  for (const subtitleEngine of ['google', undefined]) {
+    const { promise, resolve } = Promise.withResolvers();
+    const p = setup(promise);
+    p.rebuild();
+    p.api.resume({ subtitleEngine: 'ai' });
+    resolve({ subtitleOn: true, subtitleEngine });
+    await settle();
+    assert.deepEqual(p.actions, []);
+    assert.deepEqual(p.writes, []);
+    assert.equal(p.controls.children[0].getAttribute('aria-pressed'), 'false');
+    p.api.destroy();
+  }
+});
+
+test('跨标签只改动一个字幕字段时，按完整的开关和服务偏好决定是否运行', async () => {
+  const p = setup({ subtitleOn: false, subtitleEngine: 'google' });
+  p.rebuild();
+  await settle();
+  const update = changes => { for (const fn of p.listeners) fn(changes, 'local'); };
+  update({ subtitleOn: { newValue: true } });
+  assert.deepEqual(p.actions, []);
+  update({ subtitleEngine: { newValue: 'ai' } });
+  assert.deepEqual(p.actions, ['ai']);
+  update({ subtitleEngine: { oldValue: 'ai' } });
+  assert.deepEqual(p.actions, ['ai', 'hide']);
+  p.api.set(true);
+  update({ subtitleEngine: { newValue: 'ai' } });
+  assert.deepEqual(p.actions, ['ai', 'hide', 'ai']);
+  assert.deepEqual(p.writes, [true]);
+  p.api.destroy();
 });

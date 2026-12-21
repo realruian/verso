@@ -21,13 +21,7 @@
   // Only emit known, actionable messages. Never echo provider payloads or URLs to a page.
   function problem(raw) {
     const text = String(raw || '');
-    const google = /Google 翻译(?!$)/.test(text);
-    const fallback = text.endsWith('已临时改用 Google 翻译');
-    const result = (action, zh, en) => {
-      const message = locale === 'en' ? en : zh;
-      if (!fallback) return { message, action };
-      return { message: message + (locale === 'en' ? ' Using Google temporarily.' : '已临时改用 Google 翻译。'), action: 'services' };
-    };
+    const result = (action, zh, en) => ({ message: locale === 'en' ? en : zh, action });
     if (/扩展商店/.test(text)) return result('', '浏览器不允许扩展翻译商店页面。', 'The browser blocks extensions on store pages.');
     if (/浏览器内部|没有可翻译的页面/.test(text)) return result('', '浏览器内部页面无法翻译，请打开普通网页。', 'Open a web page to translate it. Browser pages are restricted.');
     if (/文件网址/.test(text)) return result('access', '请在扩展详情中开启「允许访问文件网址」。', 'Turn on “Allow access to file URLs” in the extension details.');
@@ -38,7 +32,6 @@
     }
     if (/401|403/.test(text)) {
       const code = text.includes('401') ? 401 : 403;
-      if (google) return result('services', `Google 拒绝访问（${code}），请检查网络或切换服务。`, `Google denied access (${code}). Check your network or switch services.`);
       return result('services', `AI 服务拒绝访问（${code}），请检查密钥和模型权限。`, `Access denied (${code}). Check your API key and model access.`);
     }
     if (/API Key|密钥/i.test(text)) return result('services', '还未配置 AI 密钥，请在「管理连接」中填写。', 'Add an API key under Manage connection.');
@@ -73,7 +66,8 @@
   ];
 
   const models = [
-    { id: 'deepseek-v4.1-flash', label: 'DeepSeek V4.1 Flash', effort: 'none' },
+    { id: 'deepseek-flash', label: 'DeepSeek Flash' },
+    { id: 'deepseek-v4-pro', label: 'DeepSeek V4 Pro' },
     { id: 'gpt-5.6-luna', label: 'GPT-5.6 Luna', effort: 'none' },
     { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5', effort: 'none' }
   ];
@@ -90,11 +84,10 @@
     target: browserLanguage(),
     display: 'bilingual',   // bilingual | replace
     scope: 'lazy',          // lazy（随滚动翻译）| full（整页一次翻完）
-    engine: 'google',       // google | ai
-    subtitleEngine: 'google', // google | ai
-    googleFallback: false,
+    engine: 'ai',
+    subtitleEngine: 'ai',
     aiKey: '',
-    aiBase: 'https://aihubmix.com/v1',
+    aiBase: 'https://api.deepseek.com',
     aiModel: models[0].id,
     useRecommendedGlossary: true,
     glossary: ''            // AI 术语表：每行 “原文 = 译文”
@@ -110,6 +103,10 @@
     languages,
     models,
     defaults,
+    // Read the stored fields together. Defaults must not opt legacy captions into paid AI.
+    aiCaptionsEnabled({ subtitleOn, subtitleEngine }) {
+      return subtitleOn === true && subtitleEngine === 'ai';
+    },
     visibleBatch: [700, 30], // 首屏单次 AI 请求的字符数和片段数
     language(code) {
       return languages.find((item) => item.code === code) || languages[0];
@@ -130,9 +127,16 @@
         return null;
       }
     },
-    modelOptions(model) {
-      const effort = models.find((item) => item.id === model)?.effort;
-      return effort ? { reasoning_effort: effort } : {};
+    // Provider aliases are scoped to their origin. Custom endpoints receive the exact ID.
+    modelParams(model, base) {
+      const origin = this.serviceURL(base)?.origin;
+      if (origin === defaults.aiBase) {
+        if (model === 'deepseek-v4.1-flash') model = 'deepseek-flash';
+        return { model, thinking: { type: 'disabled' } };
+      }
+      if (origin === 'https://aihubmix.com' && model === 'deepseek-flash') model = 'deepseek-v4.1-flash';
+      const effort = model === 'deepseek-v4.1-flash' ? 'none' : models.find(item => item.id === model)?.effort;
+      return effort ? { model, reasoning_effort: effort } : { model };
     },
     fillSelect(select) {
       select.append(...languages.map((item) => new Option(this.languageLabel(item.code), item.code)));
@@ -145,7 +149,9 @@
     },
     async settings() {
       const stored = await chrome.storage.local.get(Object.keys(defaults));
-      return { ...defaults, ...stored };
+      // Older installs could omit the former default endpoint. Never forward their key to a new host.
+      if (stored.aiKey && !Object.hasOwn(stored, 'aiBase')) stored.aiBase = 'https://aihubmix.com/v1';
+      return { ...defaults, ...stored, engine: 'ai', subtitleEngine: 'ai' };
     }
   };
 })(typeof self !== 'undefined' ? self : globalThis);

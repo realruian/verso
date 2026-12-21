@@ -17,7 +17,7 @@ function event() {
 }
 
 function extension(browserLanguage = 'zh-CN') {
-  const calls = [], settings = { subtitleEngine: 'google', target: 'zh-CN' };
+  const calls = [], settings = { subtitleEngine: 'ai', target: 'zh-CN' };
   const installed = event(), clicked = event(), command = event();
   const startup = event(), changed = event(), updated = event(), removed = event();
   const menus = [], menuUpdates = [], injected = [], statuses = new Map();
@@ -71,10 +71,10 @@ function extension(browserLanguage = 'zh-CN') {
 test('普通网页不注入 YouTube 专用模块，单开字幕不触发网页翻译', async () => {
   const { send, calls } = extension();
   assert.equal((await send({ type: 'VERSO_SET_SUBTITLES', tabId: 17, enabled: true })).ok, true);
-  assert.deepEqual(calls[0], ['shared/languages.js', 'shared/ui-icons.js', 'shared/appearance.js', 'content/video-tracks.js', 'content/content.js']);
+  assert.deepEqual(calls[0], ['shared/languages.js', 'shared/ui-icons.js', 'shared/appearance.js', 'content/segments.js', 'content/video-tracks.js', 'content/content.js']);
   assert.equal(calls[1].message.type, 'VERSO_SUBTITLES');
   assert.equal(calls[1].message.enabled, true);
-  assert.equal(calls[1].message.subtitleEngine, 'google');
+  assert.equal(calls[1].message.subtitleEngine, 'ai');
   assert.equal(calls.length, 2);
   assert.equal(manifest.content_scripts[0].run_at, 'document_start');
 });
@@ -231,19 +231,17 @@ test('翻译失败入口只打开扩展自身的翻译服务设置，创建失�
   assert.equal((await send(request)).ok, false);
 });
 
-test('测速分别调用所选 AI 模型和 Google，Google 不接收 AI 配置，失败返回原因', async () => {
+test('测速调用所选 AI 模型，失败返回原因', async () => {
   const { send, providers, settings } = extension();
   settings.aiModel = 'current';
   const config = { aiBase: 'https://example.org/v1', aiKey: 'sample', aiModel: 'custom' };
   const tests = [];
   providers.testAI = async (...args) => { tests.push(['ai', ...args]); return { ms: 253 }; };
-  providers.testGoogle = async (...args) => { tests.push(['google', ...args]); return { ms: 106 }; };
   assert.equal((await send({ type: 'VERSO_TEST_AI', config })).ms, 253);
-  assert.equal((await send({ type: 'VERSO_TEST_GOOGLE', config })).ms, 106);
-  assert.deepEqual(tests, [['ai', config], ['google']]);
+  assert.deepEqual(tests, [['ai', config]]);
   assert.equal(settings.aiModel, 'current');
-  providers.testGoogle = providers.testAI = async () => { throw new Error('网络超时'); };
-  for (const type of ['VERSO_TEST_GOOGLE', 'VERSO_TEST_AI']) assert.equal((await send({ type, config })).error, '网络超时');
+  providers.testAI = async () => { throw new Error('网络超时'); };
+  for (const type of ['VERSO_TEST_AI']) assert.equal((await send({ type, config })).error, '网络超时');
 });
 
 test('浏览器未提供 openPopup 时，失败提示仍可从工具栏读取', async () => {

@@ -9,7 +9,7 @@ Verso.addMessages({
   '中文字幕': 'Chinese captions',
   '播放时，将视频已有的字幕译成中文。': 'Translate existing captions into Chinese as the video plays.',
   '本地文件': 'Local file', '浏览器页面': 'Browser page',
-  '自定义模型': 'Custom model', 'Google 翻译': 'Google Translate',
+  '自定义模型': 'Custom model',
   '翻译中 · {done} / {total} 段': 'Translating · {done} of {total}',
   '翻译中…': 'Translating…', '翻译此页': 'Translate page', '重新翻译': 'Translate again',
   '显示原文': 'Show original', '显示译文': 'Show translation',
@@ -125,14 +125,8 @@ function renderFeedback(starting) {
 function renderPageService() {
   const model = Verso.models.find(item => item.id === settings.aiModel);
   const name = model?.label || t('自定义模型');
-  const select = ui.engine;
-  const option = select.querySelector('[value="ai"]');
-  if (option.textContent !== name) {
-    option.textContent = name;
-    option.title = name;
-  }
-  if (select.value !== settings.engine) select.value = settings.engine;
-  select.title = select.value === 'ai' ? name : t('Google 翻译');
+  ui.engine.textContent = name;
+  ui.engine.title = settings.aiModel;
   updateServiceIcons(settings.aiModel);
 }
 
@@ -217,9 +211,9 @@ async function load() {
     detectPage(url);
     await refreshPage();
     if (page.captions == null && /^(?:www\.|m\.)?youtube\.com$/.test(new URL(url).hostname)) {
-      const { subtitleOn } = await chrome.storage.local.get('subtitleOn');
+      const preference = await chrome.storage.local.get(['subtitleOn', 'subtitleEngine']);
       if (page.captions != null) return;
-      page.captions = subtitleOn === true;
+      page.captions = Verso.aiCaptionsEnabled(preference);
       // 扩展刚更新时，已经打开的 YouTube 页面没有新版脚本。点击图标后可原地恢复，
       // 沿用新开页面的工具栏配色和字幕设置，不刷新视频或申请额外的网站访问权限。
       if (/^https:\/\/(www|m)\.youtube\.com\//.test(url)) {
@@ -294,22 +288,22 @@ async function change(key, value) {
   retryRequest = null;
   try {
     await chrome.storage.local.set({ [key]: value });
-    if (key === 'engine' && settings.engine !== value && page.mode !== 'idle') {
-      page = { ...page, mode: 'stale' };
-    }
     settings[key] = value;
     if (key === 'target' && page.mode !== 'idle') return action('VERSO_START', { target: value });
   } catch {
     failure = '保存失败，请重试';
   }
-  if (key === 'engine') renderPageService();
   render();
   return !failure;
 }
 
 ui.target.addEventListener('change', () => change('target', ui.target.value));
 ui.display.addEventListener('change', () => change('display', ui.display.value));
-ui.engine.addEventListener('change', () => change('engine', ui.engine.value));
+ui.engine.addEventListener('click', async () => {
+  const result = await send({ type: 'VERSO_OPEN_SETTINGS' });
+  if (result?.ok) window.close();
+  else chrome.runtime.openOptionsPage();
+});
 ui.lazy.addEventListener('change', () => change('scope', ui.lazy.checked ? 'lazy' : 'full'));
 ui.captions.addEventListener('change', () => action('VERSO_SET_SUBTITLES', { enabled: ui.captions.checked }));
 $('#settings').addEventListener('click', () => {

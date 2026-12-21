@@ -24,7 +24,7 @@ optionsReady.then(() => {
     button.textContent = tr('测试');
     button.setAttribute('aria-label', tr('测试 {name} 的连接速度', { name: label }));
     button.setAttribute('aria-describedby', 'speed-hint ' + detail.id);
-    name.append(VersoIcon(serviceIcon(id ?? 'google'), 17), label);
+    name.append(VersoIcon(serviceIcon(id), 17), label);
     row.append(name, result, button);
     list.append(row);
     const item = { id, label, row, result, button, detail, revision: 0 };
@@ -49,17 +49,14 @@ optionsReady.then(() => {
     result.textContent = tr('测试中…');
     let config;
     try {
-      if (id !== null) {
-        const { aiBase = Verso.defaults.aiBase, aiKey } =
-          await chrome.storage.local.get(['aiBase', 'aiKey']);
-        if (item.revision !== revision) return;
-        if (!aiKey?.trim()) throw new Error(tr('请在「管理连接」中填写 API Key'));
-        const url = Verso.serviceURL(aiBase);
-        if (!url) throw new Error(tr('请在「管理连接」中检查 API 地址。'));
-        await ensureAccess(url);
-        if (item.revision !== revision) return;
-        config = { aiBase, aiKey: aiKey.trim(), aiModel: id };
-      }
+      const { aiBase, aiKey } = await Verso.settings();
+      if (item.revision !== revision) return;
+      if (!aiKey?.trim()) throw new Error(tr('请在「管理连接」中填写 API Key'));
+      const url = Verso.serviceURL(aiBase);
+      if (!url) throw new Error(tr('请在「管理连接」中检查 API 地址。'));
+      await ensureAccess(url);
+      if (item.revision !== revision) return;
+      config = { aiBase, aiKey: aiKey.trim(), aiModel: id };
       const ms = await measureConnection(config);
       if (item.revision === revision) result.textContent = ms + ' ms';
     } catch (error) {
@@ -78,8 +75,15 @@ optionsReady.then(() => {
     }
   }
 
-  addRow(null, tr('Google 翻译'));
   for (const { id, label } of Verso.models) addRow(id, label);
+  function filterModels() {
+    const official = $('#provider-name').textContent === 'DeepSeek';
+    for (const { id, row, detail } of rows) {
+      row.hidden = official && /^(gpt-|claude-)/.test(id);
+      if (row.hidden) detail.hidden = true;
+    }
+  }
+  filterModels();
   let customRow;
   function syncCustom() {
     const id = model.value === CUSTOM && custom.value.trim();
@@ -94,6 +98,7 @@ optionsReady.then(() => {
     if (!validModelId(id) || Verso.models.some(item => item.id === id)) return;
     customRow = addRow(id, id);
     customRow.button.disabled = running;
+    filterModels();
   }
   syncCustom();
   model.addEventListener('change', syncCustom);
@@ -102,8 +107,8 @@ optionsReady.then(() => {
     if (area !== 'local') return;
     if (changes.aiModel) syncCustom();
     if (!changes.aiKey && !changes.aiBase) return;
+    filterModels();
     for (const item of rows) {
-      if (item.id === null) continue;
       item.revision++;
       clearResult(item);
     }

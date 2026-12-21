@@ -179,7 +179,13 @@ globalThis.VersoVideoTracks = function ({ translate, warn, recovered }) {
       else high = mid;
     }
     const candidates = [...active];
-    for (let i = low; i < Math.min(cues.length, low + 12); i++) candidates.push(cues[i]);
+    // Pausing must not send unseen dialogue. Limit sparse tracks by viewing time as well as cue count.
+    if (!video.paused && !video.ended) {
+      const until = video.currentTime + 15 * (video.playbackRate ?? 1);
+      for (let i = low; i < Math.min(cues.length, low + 12) && cues[i].startTime <= until; i++) {
+        candidates.push(cues[i]);
+      }
+    }
     const texts = new Set();
     for (const [index, cue] of candidates.entries()) {
       if (!texts.size && index >= active.length + 3) break;

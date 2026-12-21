@@ -8,9 +8,6 @@
     target: oneOf(...Verso.languages.map(item => item.code)),
     scope: oneOf('lazy', 'full'),
     display: oneOf('replace', 'bilingual'),
-    engine: oneOf('google', 'ai'),
-    subtitleEngine: oneOf('google', 'ai'),
-    googleFallback: flag,
     useRecommendedGlossary: flag,
     subtitleOn: flag,
     aiModel: validModelId,
@@ -30,6 +27,15 @@
     // Settings exported before 2.4.6 omit this flag. Validate all other fields as before.
     if (!data?.preferences || typeof data.preferences !== 'object') throw new Error('Invalid Verso settings');
     const prefs = { useRecommendedGlossary: Verso.defaults.useRecommendedGlossary, ...data.preferences };
+    // Migrate old exports without enabling a paid caption service by accident.
+    if ('googleFallback' in prefs || 'engine' in prefs || 'subtitleEngine' in prefs) {
+      const engine = oneOf('google', 'ai');
+      if (!engine(prefs.engine) || !engine(prefs.subtitleEngine) || !flag(prefs.googleFallback) || !flag(prefs.subtitleOn)) throw new Error('Invalid legacy settings');
+      prefs.subtitleOn = Verso.aiCaptionsEnabled(prefs);
+      delete prefs.engine;
+      delete prefs.subtitleEngine;
+      delete prefs.googleFallback;
+    }
     if (data?.type !== 'verso-settings' || data.version !== 1 || Object.keys(data).length !== 3 ||
         Object.keys(prefs).length !== keys.length ||
         !keys.every(key => Object.hasOwn(prefs, key) && fields[key](prefs[key]))) {
@@ -57,7 +63,9 @@
     report('');
     try {
       if (drafts.has('glossary') && !await saveGlossary()) throw new Error();
-      const preferences = snapshot(await chrome.storage.local.get(keys));
+      const stored = await chrome.storage.local.get([...keys, 'subtitleEngine']);
+      const preferences = snapshot(stored);
+      preferences.subtitleOn = Verso.aiCaptionsEnabled(stored);
       const data = { type: 'verso-settings', version: 1, preferences };
       validate(data);
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
@@ -80,12 +88,7 @@
       ? '将重置所有偏好并清空自定义译法。保留本机的 API 地址和密钥。'
       : '将覆盖当前偏好和术语表。保留本机的 API 地址和密钥。')];
     if (!reset) {
-      const engineName = value => value === 'ai' ? tr('AI 翻译') : tr('Google 翻译');
-      details.push(tr('网页使用 {page}，字幕使用 {video}。', {
-        page: engineName(preferences.engine), video: engineName(preferences.subtitleEngine)
-      }));
       if (preferences.subtitleOn) details.push(tr('会开启 YouTube 中文字幕并将字幕发送给所选服务。'));
-      if (preferences.googleFallback) details.push(tr('会将 AI 未译出的内容发送给 Google 补译。'));
     }
     $('#confirm-description').textContent = details.join('\n');
     apply.textContent = tr(reset ? '恢复默认' : '导入');
@@ -126,7 +129,7 @@
       // Prevent a late glossary save from overwriting the new preferences.
       clearTimeout(glossaryTimer);
       glossaryTimer = null;
-      await chrome.storage.local.set(pending);
+      await chrome.storage.local.set({ ...pending, engine: 'ai', subtitleEngine: 'ai' });
       confirm.close();
       reloadOptions();
     } catch {

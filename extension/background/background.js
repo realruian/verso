@@ -1,4 +1,4 @@
-importScripts('../shared/languages.js', '../shared/glossary.js', 'providers.js');
+importScripts('../shared/languages.js', '../shared/glossary.js', 'validation.js', 'transport.js', 'providers.js');
 importScripts('../shared/appearance.js', 'toolbar.js');
 
 // tabId -> Map(frameId -> 内容脚本上报的状态)。Service Worker 被回收后会丢失，
@@ -232,10 +232,6 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       return false;
     case 'VERSO_TEST_AI':
       VersoProviders.testAI(message.config)
-        .then(reply, (error) => reply({ error: error.message }));
-      return true;
-    case 'VERSO_TEST_GOOGLE':
-      VersoProviders.testGoogle()
         .then(reply, (error) => reply({ error: error.message }));
       return true;
     case 'VERSO_OPEN_SETTINGS':
