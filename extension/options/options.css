@@ -88,19 +88,21 @@ dialog .hint { font-size: 12px; }
 .shortcut:hover { background: var(--hover); }
 .shortcut:hover [data-icon="open"] { color: var(--foreground); }
 #shortcut { flex-wrap: wrap; justify-content: end; max-width: 150px; }
-:is(#recommended-terms, #usage-groups) { border-top: 1px solid var(--hairline); container-type: inline-size; }
-:is(#recommended-terms, #usage-groups) summary {
+:is(#recommended-terms, #usage-groups, #purpose-groups) { border-top: 1px solid var(--hairline); container-type: inline-size; }
+:is(#recommended-terms, #usage-groups, #purpose-groups) summary {
   display: flex; align-items: center; justify-content: space-between; cursor: pointer;
+  /* Reserve the corners of the 15px chevron as it rotates. */
+  padding-inline-end: 4px;
   color: var(--text-secondary); min-height: 42px; font-size: 13px; border-radius: var(--radius-small);
 }
-:is(#recommended-terms, #usage-groups) summary:hover { color: var(--foreground); }
-:is(#recommended-terms, #usage-groups) summary svg { width: 15px; height: 15px; }
-:is(#recommended-terms, #usage-groups)[open] summary svg { transform: rotate(180deg); }
-#usage-list { font-variant-numeric: tabular-nums; }
-#usage-list .row { padding-block: 8px; min-height: 0; flex-wrap: wrap; gap: 4px 12px; }
-#usage-list .row:last-child { padding-bottom: 14px; }
-#usage-list .row-text { font-size: 13px; }
-#usage-list strong { white-space: nowrap; font-size: 13px; font-weight: 550; }
+:is(#recommended-terms, #usage-groups, #purpose-groups) summary:hover { color: var(--foreground); }
+:is(#recommended-terms, #usage-groups, #purpose-groups) summary svg { width: 15px; height: 15px; }
+:is(#recommended-terms, #usage-groups, #purpose-groups)[open] summary svg { transform: rotate(180deg); }
+:is(#usage-list, #purpose-list) { font-variant-numeric: tabular-nums; }
+:is(#usage-list, #purpose-list) .row { padding-block: 8px; min-height: 0; flex-wrap: wrap; gap: 4px 12px; }
+:is(#usage-list, #purpose-list) .row:last-child { padding-bottom: 14px; }
+:is(#usage-list, #purpose-list) .row-text { font-size: 13px; }
+:is(#usage-list, #purpose-list) strong { white-space: nowrap; font-size: 13px; font-weight: 550; }
 #term-list {
   display: grid; gap: 18px 40px; padding: 0 0 14px; margin-bottom: 6px;
   max-height: clamp(240px, 42vh, 420px); overflow-y: auto; scrollbar-gutter: stable;
@@ -159,9 +161,9 @@ dialog .arc-input { min-height: 36px; font-size: 13px; }
 #confirm-description { line-height: 1.6; white-space: pre-line; }
 #confirm-config h2 { text-align: left; margin-bottom: 12px; }
 @media (prefers-reduced-motion: no-preference) {
-  :is(#recommended-terms, #usage-groups) summary svg { transition: transform var(--duration-menu) var(--ease-standard); }
+  :is(#recommended-terms, #usage-groups, #purpose-groups) summary svg { transition: transform var(--duration-menu) var(--ease-standard); }
   #saved { transition: opacity var(--duration-fast) ease, visibility 0s var(--duration-fast); }
-  nav a, :is(#recommended-terms, #usage-groups) summary, .shortcut, .shortcut [data-icon="open"] {
+  nav a, :is(#recommended-terms, #usage-groups, #purpose-groups) summary, .shortcut, .shortcut [data-icon="open"] {
     transition: background-color var(--duration-fast) ease, color var(--duration-fast) ease;
   }
   dialog[open] { animation: enter-panel var(--duration-standard) var(--ease-enter); }
@@ -225,3 +227,6 @@ dialog .arc-input { min-height: 36px; font-size: 13px; }
   .shortcut { grid-template-columns: minmax(0, 1fr) auto auto; }
   .choice { font-size: 13px; }
 }
+
+#cache-sites { display: block; margin: 12px 0; width: 100%; resize: vertical; min-height: 72px; font: 13px/1.6 ui-monospace, monospace; }
+.cache-actions { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }

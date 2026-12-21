@@ -1,7 +1,7 @@
 <!doctype html>
 <meta charset="utf-8">
 <title></title>
-<!-- 在浏览器中单独打开，?suite 逐页运行全部场景。可单测 ?latency、?bench、?lazy、?sidebar、?fling、?late、?recycle、?empty、?fields、?dynamic、?repeated、?areas、?topics、?interrupt、?churn、?retry、?reading、?viewport、?services、?toast、?speed、?position、?memory。翻译接口仅用本地替身。 -->
+<!-- 在浏览器中单独打开，?suite 逐页运行全部场景。可单测 ?latency、?bench、?lazy、?sidebar、?fling、?late、?recycle、?empty、?fields、?dynamic、?repeated、?areas、?topics、?interrupt、?churn、?retry、?opening、?crowded、?addresses、?summary、?slowScroll、?diskCache、?childErrors、?removedErrors、?mirroredHeadings、?reading、?viewport、?services、?toast、?speed、?position、?memory。翻译接口仅用本地替身。 -->
 <pre id="log" data-verso-ignore></pre>
 <main id="fixture"></main>
 <script>
@@ -607,6 +607,158 @@
     await until(() => statusOfPage().mode === 'translated' && other.textContent.includes('訳'));
     check('重试只请求缺失的段落', JSON.stringify(calls.at(-1).texts) === '["Plain text"]');
   }
+  async function opening() {
+    log.hidden = true;
+    const lead = 'The railway connects coastal towns with small mountain villages along a historic trade route.';
+    const rest = 'New services will start later in the year.';
+    fixture.innerHTML = '<h1>Changing trains</h1><div style="height:100vh"></div><p>' + lead + '</p><p>' + rest +
+      '</p><p style="margin-top:1600px">Far away text</p>';
+    hold = 'zh-CN';
+    start(hold, 'replace', 'lazy');
+    await until(() => release.length >= 2);
+    check('大图下方的首段与短标题合并，仍然只发两批', calls.length === 2 &&
+      calls[0].texts.join('|') === 'Changing trains|' + lead && calls[1].texts.join() === rest && calls[1].prefetch);
+    release[0]();
+    await until(() => fixture.querySelector('p').textContent.includes('译'));
+    check('无需等待预取，远处文字没有发送', !JSON.stringify(calls).includes('Far away'));
+    hold = '';
+    release[1]();
+    await until(() => statusOfPage().mode === 'translated');
+    mode('original');
+    check('首段和标题同时恢复', fixture.querySelector('p').textContent === lead && fixture.querySelector('h1').textContent === 'Changing trains');
+  }
+  async function crowded() {
+    log.hidden = true;
+    const lead = 'Morning departures have moved to the upper platform while crews repair the station entrance.';
+    fixture.innerHTML = '<nav>' + Array.from({length:12},(_,i) => '<button>Navigation ' + i + '</button>').join('') +
+      '</nav><h1>Station news</h1><p>' + lead + '</p>';
+    start('zh-CN', 'replace', 'lazy');
+    await until(() => statusOfPage().mode === 'translated');
+    check('密集导航页先发送标题和首段，菜单排在后面',
+      calls[0].texts.join() === 'Station news' && calls[1].texts.join() === lead && calls[2].texts.length === 12);
+    check('首段不重复发送，最终全页完成', calls.flatMap(c => c.texts).length === 14 && statusOfPage().completed === 14);
+  }
+  async function addresses() {
+    const url = 'https://example.org/help?page=2';
+    const email = 'reader@example.org';
+    fixture.innerHTML = '<p>' + url + '</p><p>' + email +
+      '</p><p>Read more details at <a href="' + url + '">' + url + '</a></p>';
+    const [first, second, mixed] = fixture.children;
+    start('zh-CN', 'replace', 'full');
+    await until(() => statusOfPage().mode === 'translated');
+    const sent = calls.flatMap(c => c.texts);
+    check('独立网址和邮箱无需翻译，正文中的链接仍保留在段落中', sent.length === 1 &&
+      !sent.includes(email) && sent[0].includes('Read more') && sent[0].includes(url) &&
+      first.textContent === url && second.textContent === email && mixed.querySelector('a').href === url);
+    first.firstChild.data = 'A new title replaces the address';
+    await until(() => first.textContent.includes('译'));
+    mode('original');
+    check('地址被替换成正文后恢复翻译和原文切换', first.textContent === 'A new title replaces the address' &&
+      mixed.querySelector('a').textContent === url);
+  }
+  async function summary() {
+    log.hidden = true;
+    const lead = 'The summary explains why readable navigation and keyboard controls matter for every visitor.';
+    const quote = 'Another section illustrates these ideas with a much longer quote beyond the first screen.';
+    fixture.innerHTML = '<nav>' + Array.from({ length: 12 }, (_, i) => '<button>Item ' + i + '</button>').join('') +
+      '</nav><h1>Accessibility</h1><aside><h2>Summary</h2><p>' + lead + '</p></aside>' +
+      '<div style="height:100vh"></div><blockquote><p>' + quote + '</p></blockquote>';
+    start('zh-CN', 'replace', 'lazy');
+    await until(() => statusOfPage().mode === 'translated');
+    check('可见摘要优先于屏幕外的引文，即使摘要使用 aside 标签',
+      calls[1]?.texts.join() === lead && !calls[1].prefetch && calls.find(c => c.texts.includes(quote))?.prefetch);
+  }
+  async function slowScroll() {
+    log.hidden = true;
+    fixture.innerHTML = '<p>First screen intro</p><div style="height:calc(100vh + 1800px)"></div>' +
+      '<section>' + Array.from({length: 20}, (_,i)=>'<p style="margin:0">Row ' + i + '</p>').join('') +
+      '</section><div style="height:100vh"></div>';
+    hold = 'zh-CN';
+    start(hold,'replace','lazy');
+    await until(() => release.length);
+    await new Promise(resolve => setTimeout(resolve, 1280));
+    hold = '';
+    release[0]();
+    await until(() => statusOfPage().mode === 'translated');
+    fixture.querySelector('section').scrollIntoView();
+    await until(() => fixture.querySelector('section').lastChild.textContent.includes('译'));
+    check('慢连接滚动时缩短视口批次，所有段落均完成',
+      calls[1].texts.length === 16 && calls[2].texts.length === 4 && !statusOfPage().failed);
+  }
+  async function diskCache() {
+    // Exercise Chromium IndexedDB on the test origin, never the extension database.
+    chrome.runtime.onStartup = { addListener() {} };
+    async function load(name) {
+      const script = document.createElement('script');
+      script.src = '../extension/' + name + '.js';
+      const ready = new Promise((resolve, reject) => { script.onload = resolve; script.onerror = reject; });
+      document.head.append(script);
+      await ready;
+    }
+    await load('background/cache');
+    const site = 'docs.example.com';
+    const reader = () => VersoCache.reader(site, site);
+    const clock = Date.now;
+    try {
+      await VersoCache.clear();
+      check('默认关闭，域名不做后缀匹配', !VersoCache.reader(site, '') && !VersoCache.reader('example.com', site));
+      const before = reader();
+      await before.write({sample:'译文', long:'文'.repeat(1601)});
+      const hit = await reader().read(['sample','long']);
+      check('可复用磁盘译文，长段落不落盘', hit.sample === '译文' && !hit.long);
+      Date.now = () => clock() + 86400001;
+      check('超过 24 小时不再复用', !(await reader().read(['sample'])).sample);
+      Date.now = clock;
+      await VersoCache.clear();
+      await before.write({late:'迟到的结果'});
+      check('手动清除后禁止迟到写入', !Object.keys(await reader().read(['sample','late'])).length);
+      await reader().write({old:'最早'});
+      Date.now = () => clock() + 10;
+      const entries = Object.fromEntries(Array.from({length:2000},(_,i)=>['key'+i,'测试']));
+      await reader().write(entries);
+      const values = await reader().read(['old','key0','key1999']);
+      check('超过容量时淘汰最早条目', !values.old && values.key0 && values.key1999);
+      listeners.forEach(fn=>fn({cacheSites:{newValue:''}},'local'));
+      check('更改许可域名后移除磁盘记录', !(await reader().read(['key0'])).key0);
+    } finally { Date.now = clock; await VersoCache.clear(); }
+
+    // Keep native IndexedDB and the complete provider pipeline. Only the
+    // browser's session map and HTTP response are replaced.
+    for (const name of ['shared/glossary', 'background/validation', 'background/transport', 'background/providers']) {
+      await load(name);
+    }
+    const network = window.fetch, sent = [];
+    let memory = {};
+    chrome.storage.session = {
+      get: async () => ({ ...memory }),
+      set: async values => Object.assign(memory, values)
+    };
+    chrome.storage.local.get = async () => ({ aiKey: 'test', aiBase: 'https://example.invalid', cacheSites: site });
+    window.fetch = async (_, init) => {
+      const words = JSON.parse(JSON.parse(init.body).messages[1].content);
+      sent.push(words);
+      return Response.json({ choices: [{ message: { content: JSON.stringify(words.map(() => '测试通过')) } }] });
+    };
+    const translate = (words, options) => VersoProviders.translate(words, 'zh-CN', { host: site },
+      { cacheSite: site, ...options });
+    try {
+      await translate(['Travel', 'Tickets']);
+      await reader().read([]); // Wait for the preceding asynchronous write.
+      memory = {};
+      const hit = await translate(['Tickets', 'Timetable', 'Travel']);
+      check('跨会话只发送没有缓存的词，译文顺序保持一致',
+        sent.length === 2 && sent[1].join() === 'Timetable' && hit.translations.join() === '测试通过,测试通过,测试通过');
+      await translate(['Travel'], { privateTab: true });
+      await translate(['Travel'], { kind: 'subtitle' });
+      check('隐私页与字幕均不复用普通网页译文', sent.length === 4);
+      await VersoCache.clear();
+      await translate(['Tickets']);
+      check('清除磁盘缓存不破坏当前会话', sent.length === 4);
+      memory = {};
+      await translate(['Tickets']);
+      check('清除后下一会话必须重新请求', sent.length === 5 && sent[4].join() === 'Tickets');
+    } finally { window.fetch = network; await VersoCache.clear(); }
+  }
   async function childErrors() {
     fixture.innerHTML = '<p>Already translated in main frame.</p>';
     const attach = Element.prototype.attachShadow;
@@ -959,7 +1111,7 @@
     return { count, scanMs: +scan.toFixed(1), switchProbeMs: +switchMs.toFixed(1), requests: calls.length, statusMs: +statusMs.toFixed(2) };
   }
   (async () => {
-    const scenarios = { regression, latency, bench: benchmark, lazy, sidebar, fling, late, recycle, empty, fields, dynamic, repeated, areas, topics, interrupt, churn, retry, childErrors, removedErrors, mirroredHeadings, reading, viewport, services, toast, speed, position, memory };
+    const scenarios = { regression, latency, bench: benchmark, lazy, sidebar, fling, late, recycle, empty, fields, dynamic, repeated, areas, topics, interrupt, churn, retry, opening, crowded, addresses, summary, slowScroll, diskCache, childErrors, removedErrors, mirroredHeadings, reading, viewport, services, toast, speed, position, memory };
     // 导航到新文档，使每个场景独占顶层视口，避免滚动位置、脚本单例和计时器串扰。
     const suite = new URLSearchParams(location.search).get('suite');
     const key = 'verso-test-results';

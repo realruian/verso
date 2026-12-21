@@ -90,6 +90,7 @@
     aiBase: 'https://api.deepseek.com',
     aiModel: models[0].id,
     useRecommendedGlossary: true,
+    cacheSites: '',          // Local opt-in only. Never part of portable preferences.
     glossary: ''            // AI 术语表：每行 “原文 = 译文”
   };
 

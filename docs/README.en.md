@@ -16,9 +16,11 @@
   <a href="../README.md">简体中文</a>
 </p>
 
-Verso translates web pages into **17 target languages**. Read each translation below the original paragraph or show the translation alone. For video, Verso translates existing captions into Chinese as you watch.
+Verso translates web pages into **17 languages**. Read a translation below each paragraph or switch to the translation alone. For videos, Verso translates existing captions into Chinese as you watch.
 
-Pages and captions share one AI connection. New installations default to **DeepSeek’s official API** and require your own key. Other OpenAI Chat Completions endpoints are supported. Google Translate and cross-provider fallback were removed in 2.6.0.
+Pages and captions share one AI connection. New installations default to **DeepSeek’s official API**. Bring your own key or use a compatible OpenAI Chat Completions endpoint. Translation and connection tests may incur charges.
+
+**[2.7.0](https://github.com/realruian/verso/releases/tag/v2.7.0)** prioritizes the headline and opening paragraph, shows token usage by purpose and lets you reuse translations on selected public sites for 24 hours. Disk caching is off by default. This release includes the [2.6.3](https://github.com/realruian/verso/releases/tag/v2.6.3) fixes for embedded pages and caption scheduling. Extension permissions are unchanged.
 
 ![Switching between bilingual, translation-only and original views of an article](assets/page.gif)
 
@@ -29,25 +31,20 @@ Pages and captions share one AI connection. New installations default to **DeepS
 - **Reading and playback priority.** Verso prioritizes captions over page text. On long pages, it translates visible paragraphs first, preloads nearby text and picks up new comments as they appear.
 - **On-demand loading.** Regular pages load the translation script when you start translating. The YouTube player module loads only on YouTube.
 
-In a [prompt evaluation on 600 public samples](#performance-and-evaluation), 2.5.0 used **23.1% fewer input tokens** than 2.4.12.
-
 ## Quick start
 
 Requires **Chrome 116 or later**.
 
-1. Download `Verso-x.y.z.zip` from [GitHub Releases](https://github.com/realruian/verso/releases/latest) and extract it.
-2. Open `chrome://extensions` and enable **Developer mode**.
-3. Click **Load unpacked** and choose the folder containing `manifest.json`.
+1. Download `Verso-x.y.z.zip` under **Assets** on [GitHub Releases](https://github.com/realruian/verso/releases/latest) and extract it.
+2. Open `chrome://extensions`, enable **Developer mode** and click **Load unpacked**. Choose the folder containing `manifest.json`.
+3. Save your API key under **Settings → Services → Manage connection**.
+4. On a web page, press <kbd>⌥ W</kbd> on macOS or <kbd>Alt + W</kbd> on Windows or Linux. Press it again to restore the original. You can also choose **Translate page** in the toolbar popup or use the page context menu.
 
-Save your API key under **Settings → Services → Manage connection** before translating.
-
-Open a web page and press <kbd>⌥ W</kbd> on macOS or <kbd>Alt + W</kbd> on Windows or Linux. Press the shortcut again to restore the original. You can also choose **Translate page** in the toolbar popup or use the page context menu.
-
+**Upgrading an existing installation.** You can upgrade directly to 2.7.0. Record any session counters you need, back up the existing folder and extract the new files into the same location. Reload Verso on the extensions page and refresh open tabs. If you use 2.5.x, [review the AI connection and billing changes](https://github.com/realruian/verso/releases/tag/v2.6.1). Version 2.6.0 removed Google Translate and cross-provider fallback.
 
 <details>
-<summary>Updates, installation from source and keyboard shortcuts</summary>
+<summary>Installation from source and keyboard shortcuts</summary>
 
-- **Updates.** Back up the existing folder, extract the new files into the same folder, reload Verso on the extensions page and refresh open tabs.
 - **Source installation.** Clone the repository and load [`extension/`](../extension/) directly. No dependencies or build step are required.
 - **Shortcuts.** Find Verso at `chrome://extensions/shortcuts` to change the key combination.
 
@@ -57,7 +54,9 @@ Open a web page and press <kbd>⌥ W</kbd> on macOS or <kbd>Alt + W</kbd> on Win
 
 1. Open **Settings → Services → Manage connection**. Enter your provider’s API base URL and key, then save the connection.
 2. Under **Translation model**, select a preset or enter the model ID supplied by your provider.
-3. Test the connection. Both tasks can incur charges. Expand **By service** in settings to compare requests, input and output tokens for official DeepSeek Flash, V4 Pro, AIHubMix and other groups. Counts include only valid usage reports. Check your provider’s statement for charges.
+3. In **Manage connection**, click **Test connection** to check the selected model.
+
+**Services** shows request counts and token use for the current browser session. Expand **By purpose** to see priority page text, background prefetch, validation retries, captions and connection tests. Expand **By service** to compare providers and models such as official DeepSeek Flash, V4 Pro and AIHubMix. Both views group the same requests and include only valid usage reports. Check your provider’s statement for charges.
 
 ### Model selection
 
@@ -93,7 +92,9 @@ Verso = KEEP
 
 **Web pages.** Bilingual mode places translations below paragraphs and translates menus, buttons and compact cards in place. Turn off **Translate as you scroll** to translate the entire page. After you change the service, model or glossary, existing translations remain visible until you translate the page again.
 
-**Progress and recovery.** Progress appears at the top of the popup so the main button stays in place. On the page, confirmations allow more reading time for longer messages. Hovering over the status bar or moving keyboard focus into it pauses dismissal. Errors explain what happened and offer a retry or a link to settings when applicable.
+**Progress and recovery.** The toolbar and popup include accessible frames. The page shows how many sections failed, and a retry skips successful sections. Progress appears at the top of the popup so the main button stays in place. On the page, confirmations allow more reading time for longer messages. Hovering over the status bar or moving keyboard focus into it pauses dismissal. Errors explain what happened and offer a retry or a link to settings when applicable.
+
+**Keep translations between sessions.** Under **Settings → Services**, enter one exact public hostname per line, such as `docs.example.com`. Click **Save sites**. The cache is off by default. It covers only top-level pages on standard HTTPS and excludes subdomains unless you list them separately. It can reuse up to 2,000 plain-text translations for 24 hours. Private windows, embedded pages and captions skip this cache. Avoid sites with sensitive information. Changing the list clears the disk cache. Save an empty list to turn it off.
 
 **Chinese captions.** Click the Verso icon in the YouTube player or turn on **Chinese captions** in the popup. If you previously used Google captions, turn them back on manually. Verso preloads captions at your playback speed, translates only the current line while paused and prioritizes the new position after a seek. Captions move up when the player controls appear.
 
@@ -110,22 +111,29 @@ Verso = KEEP
 
 ## Performance and evaluation
 
-[2.6.1 acceptance notes (Chinese)](ACCEPTANCE-2.6.1.md) cover the three services, caption playback and open checks.
+We alternated between the two versions on the same device, translating into Simplified Chinese with the official `deepseek-flash` API. Each page run started with an empty session and disk caching disabled. Latency is the median time from the page script receiving a command to writing the translation into the page.
 
-[2.6.0 site audit (Chinese)](AUDIT-2.6.0.md). The benchmarks below are historical.
-
-The evaluation used DeepSeek V4.1 Flash with Simplified Chinese as the target. The [600 public samples](../tests/evaluation/README.md) cover technical documentation, news, social posts, video dialogue, interface labels and multilingual passages. Verso preserved one item locally and sent 599 to the model per full run. A separate browser test used a simulated provider to measure how quickly Verso updated the visible paragraphs.
-
-| Metric | 2.4.12 | 2.5.0 | Drop |
+| Measurement | 2.6.3 | 2.7.0 | Reduction |
 | --- | ---: | ---: | ---: |
-| Input tokens | 15,671 | 12,056 | 23.1% |
-| Total tokens | 20,040 | 16,360 | 18.4% |
-| First view (mock, median) | 61.25 ms | 51.40 ms | 16.1% |
+| First paragraph on 9to5Mac, 6 runs per version | 1,083.5 ms | 775 ms | 28.5% |
+| First paragraph on W3C, 4 runs per version | 1,073.5 ms | 645.5 ms | 39.9% |
+| All 191 items on the W3C page | 2,567.5 ms | 2,170.5 ms | 15.5% |
+| Input tokens on 600 public samples | 12,243 | 11,255 | 8.1% |
+| Total tokens on the same samples | 16,602 | 15,590 | 6.1% |
 
-- **Token usage.** The 2.5.0 totals combine 62 batches using the final prompts, including targeted retests of seven batches. Token savings do not translate directly into cost savings.
-- **First view.** Each version ran 20 times on a page with 500 paragraphs, 20 initially visible and a simulated 40 ms delay per batch. Timing ran from the translation command until Verso wrote the last visible translation to the DOM. It excludes live model calls and browser paint.
+The 9to5Mac test covered the titles and three selected paragraphs. Waiting for the first paragraph delayed the headline from 430.5 ms to 775 ms. In a text-only layout, finishing all three paragraphs took 246.5 ms longer. Neither version missed an item on the fixed corpus, but the 95th percentile for batch latency rose from 875 ms to 972 ms. These are small samples. Token savings do not directly predict cost savings.
 
-[Full report and translation examples](../tests/evaluation/2.5.0.md) · [Earlier 300-sample evaluation](../tests/evaluation/2.4.9.md) (both in Chinese)
+[Methods, translation checks and limitations](ACCEPTANCE-2.7.0.md) · [Public samples](../tests/evaluation/README.md) · [Release checks](RELEASE_CHECKS.md) (in Chinese)
+
+<details>
+<summary>Previous evaluations (in Chinese)</summary>
+
+- [2.6.1 provider comparisons and caption tests](ACCEPTANCE-2.6.1.md)
+- [2.6.0 live site audit](AUDIT-2.6.0.md)
+- [2.5.0 and 2.4.12 comparison on 600 samples](../tests/evaluation/2.5.0.md)
+- [2.4.9 evaluation on 300 samples](../tests/evaluation/2.4.9.md)
+
+</details>
 
 <details>
 <summary>Implementation and offline tests</summary>
@@ -141,7 +149,7 @@ The evaluation used DeepSeek V4.1 Flash with Simplified Chinese as the target. T
 
 Your browser sends text directly to the selected provider. AI requests may include page context and matching glossary entries. Verso stores API keys locally and sends them only to the configured AI endpoint. Page fragments that fail validation can be retried once with the same provider. See [privacy and permissions](PRIVACY.md).
 
-Exported settings include preferences and custom terms but exclude the API endpoint and key. Check for private terms before sharing. Importing or resetting settings preserves the local endpoint and key. Resetting clears custom terms.
+Exported settings include preferences and custom terms but exclude the API endpoint, key, cache hostnames and cached translations. Check for private terms before sharing. Importing or resetting settings preserves the local endpoint and key. Resetting clears custom terms and disables the disk cache.
 
 ## Development and licensing
 

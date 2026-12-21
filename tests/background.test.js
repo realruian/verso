@@ -64,7 +64,7 @@ function extension(browserLanguage = 'zh-CN') {
   const send = (request, frameId = 0, id = 17) => new Promise(resolve => {
     if (!receive(request, { tab: { id }, frameId }, resolve)) resolve();
   });
-  return { send, calls, settings, installed, clicked, command, menus, statuses, injected,
+  return { receive, send, calls, settings, installed, clicked, command, menus, statuses, injected,
     startup, changed, updated, removed, menuUpdates, toolbar, providers, scripting: chrome.scripting, runtime: chrome.runtime, tabs: chrome.tabs };
 }
 
@@ -370,4 +370,19 @@ test('后台休眠后从现有隔离脚本恢复子框架，原文模式优先�
   assert.equal((await query()).mode, 'original');
   statuses.set(17, { ...main, mode: 'stale' });
   assert.equal((await query()).mode, 'stale');
+});
+
+test('磁盘缓存域名只取自正常标签页顶层 HTTPS 发送者，忽略消息伪造的域名', async () => {
+  const { receive, providers } = extension();
+  providers.translate = async (_, __, ___, options) => options;
+  const url = 'https://docs.example.com/sample?private=1';
+  const check = async (sender, kind = 'page') => new Promise(resolve => receive({
+    type:'VERSO_TRANSLATE_TEXTS',texts:['Hello'],kind,cacheSite:'forged.example'
+  }, { tab: { id:17, incognito:false }, frameId:0, url, ...sender }, resolve));
+  assert.equal((await check({})).cacheSite, 'docs.example.com');
+  for (const sender of [{frameId:2}, {url:'http://docs.example.com'}, {url:'file:///sample.html'},
+    {url:'https://docs.example.com:8443/'}, {tab:{id:17,incognito:true}}, {tab:{id:17}}]) {
+    assert.equal((await check(sender)).cacheSite, '');
+  }
+  assert.equal((await check({}, 'subtitle')).cacheSite, '');
 });

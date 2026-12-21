@@ -887,9 +887,10 @@ test('会话只汇总服务返回的用量，并发不丢计数，缓存命中�
   await Promise.all([run(['A']), run(['B']), run(['A'])]);
   await run(['B']);
   await settle();
-  const { byService, ...total } = session.versoUsage;
+  const { byService, byPurpose, ...total } = session.versoUsage;
   assert.deepEqual(total, { requests: 2, tokens: 46, input: 34, output: 12 });
   assert.deepEqual({ ...byService.other }, total);
+  assert.deepEqual({ ...byPurpose.subtitle }, total);
 });
 
 test('网页修复只请求失败条目一次，保留语境、标记、价格区间和有效相邻项', async () => {
@@ -1001,9 +1002,11 @@ test('按实际请求地址和发出的模型归集用量，旧总数不归给�
     test('https://example.invalid/private', 'private-model')
   ]);
   await settle();
-  const { byService, ...total } = session.versoUsage;
+  const { byService, byPurpose, ...total } = session.versoUsage;
   assert.deepEqual(total, { requests: 8, tokens: 144, input: 108, output: 36 });
   const totals = Object.fromEntries(Object.entries(byService).map(([key, part]) => [key, part.tokens]));
+  assert.equal(byPurpose.previous.tokens, 4);
+  assert.equal(byPurpose.test.tokens, 140);
   assert.deepEqual(totals, { previous: 4, flash: 40, pro: 20, deepseek: 20, aihubmix: 20, other: 40 });
   for (const key of Object.keys(total)) {
     assert.equal(Object.values(byService).reduce((sum, part) => sum + part[key], 0), total[key]);
@@ -1033,4 +1036,84 @@ test('预取与前台请求均不能占用最后一个字幕名额，总峰值�
   }
   await Promise.all(work);
   assert.deepEqual(started.slice(17), ['visible', 15, 16, 17]);
+});
+
+test('当前批次已有的标题不重复发送，后续短词保留完整语境并区分下载操作', async () => {
+  const prompts = [];
+  const p = setup((texts, prompt) => {
+    prompts.push(prompt);
+    return texts.map(() => '完成');
+  });
+  const title = 'Download manager';
+  await p.run([title], 'page', { title, heading: title, description: title });
+  assert.doesNotMatch(prompts[0], /Download manager/);
+  await p.run(['Resume'], 'page', { title, heading: title, description: title });
+  assert.equal(prompts[1].split(title).length, 2);
+  assert.match(prompts[1], /继续下载/);
+  p.update({ glossary: 'Resume = 恢复' });
+  await p.run(['Resume'], 'page', { title });
+  assert.doesNotMatch(prompts[2], /继续下载/);
+  assert.match(prompts[2], /Resume => 恢复/);
+});
+
+test('页面、预取、补译、字幕与测速按用途独立归类，两张分组表分别与总量相符', async () => {
+  const { context, session } = setup();
+  let missing = true;
+  context.fetch = async (_, init) => {
+    const texts = JSON.parse(JSON.parse(init.body).messages[1].content);
+    const values = texts.map(s => {
+      if (missing && s === 'Retry') { missing = false; return ''; }
+      return '完成';
+    });
+    return { ok: true, json: async () => ({ choices: [{message: { content: JSON.stringify(values) }}],
+      usage: { total_tokens: 13, prompt_tokens: 10, completion_tokens: 3 } }) };
+  };
+  const { translate, testAI } = context.VersoProviders;
+  await Promise.all([
+    translate(['Retry'], 'zh-CN', {}, {kind: 'page'}),
+    translate(['Near'], 'zh-CN', {}, {kind: 'page', prefetch: true}),
+    translate(['Next'], 'zh-CN', {}, {kind: 'subtitle'}),
+    testAI(await context.Verso.settings())
+  ]);
+  await settle();
+  const { byPurpose, byService, ...total } = session.versoUsage;
+  assert.deepEqual(Object.keys(byPurpose).sort(), ['page','prefetch','repair','subtitle','test']);
+  assert.equal(total.tokens, 65);
+  for (const table of [byService, byPurpose]) for (const key in total) {
+    assert.equal(Object.values(table).reduce((n, group) => n + group[key], 0), total[key]);
+  }
+});
+
+test('持久缓存仅供已选主站的正常网页，跨会话只发送未命中项，字幕和隐身隔离', async () => {
+  const disk = new Map();
+  const boot = () => {
+    const p = setup(items => items.map(t => '译' + t));
+    p.update({cacheSites:'docs.example.com'});
+    p.context.VersoCache = { reader(site, sites) {
+      if (site !== sites) return;
+      return {
+        read: async keys => Object.fromEntries(keys.filter(k => disk.has(k)).map(k => [k, disk.get(k)])),
+        write: values => Object.entries(values).forEach(([k,v]) => disk.set(k,v))
+      };
+    }};
+    return { ...p, page: (input, options = {}) => p.context.VersoProviders.translate(
+      input, 'zh-CN', { host:'docs.example.com' }, {cacheSite:'docs.example.com', ...options}) };
+  };
+  const old = boot();
+  await old.page(['Alpha','Beta']);
+  assert.equal(disk.size, 2);
+  const next = boot();
+  const response = await next.page(['Beta','Gamma','Alpha']);
+  assert.deepEqual([...response.translations], ['译Beta','译Gamma','译Alpha']);
+  assert.deepEqual(next.ai, [['Gamma']]);
+  await next.page(['Beta'], { privateTab:true });
+  await next.page(['Beta'], { kind:'subtitle' });
+  await next.page(['Alpha'], { cacheSite:'other.example.com' });
+  assert.equal(disk.size, 3);
+  assert.deepEqual(next.ai.slice(1), [['Beta'],['Beta'],['Alpha']]);
+  next.update({ glossary:'Beta = 贝塔' });
+  await next.page(['Beta']);
+  assert.deepEqual(next.ai.at(-1), ['Beta']);
+  assert.equal(disk.size, 4);
+  assert.ok([...disk.keys()].every(key => !/Beta|Alpha|example/.test(key)));
 });

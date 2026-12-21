@@ -129,6 +129,10 @@ chrome.storage.onChanged.addListener((changes, area) => {
     if (select.value === value) continue;
     select.value = value;
   }
+  if (changes.cacheSites && !drafts.has('cacheSites')) {
+    $('#cache-sites').value = changes.cacheSites.newValue || '';
+    changedDuringLoad?.set('cacheSites', $('#cache-sites').value);
+  }
   if (changes.aiBase || changes.aiKey) syncConnection(changes);
   if (servicesChanged) updateServiceIcons();
   applyPendingLanguage();
@@ -445,6 +449,7 @@ async function load() {
   $('#term-count').textContent = tr('全部词条（{count}）', { count: Object.values(Verso.recommendedTerms).flat().length });
   changedDuringLoad = null;
   if (!drafts.has('glossary')) $('#glossary').value = settings.glossary;
+  if (!drafts.has('cacheSites')) $('#cache-sites').value = settings.cacheSites;
   if (!drafts.has('aiModel')) renderModel(settings.aiModel);
   renderConnection(settings);
   updateServiceIcons();
@@ -464,24 +469,32 @@ function renderUsage(usage = {}) {
     flash: 'DeepSeek Flash', pro: 'DeepSeek V4 Pro', deepseek: tr('DeepSeek 其他模型'),
     aihubmix: 'AIHubMix', other: tr('其他服务'), previous: tr('未分类用量')
   };
-  const rows = [];
-  for (const [key, name] of Object.entries(groups)) {
-    const item = usage.byService?.[key];
-    if (!item?.tokens) continue;
-    const row = document.createElement('div');
-    row.className = 'row';
-    const label = document.createElement('span');
-    label.className = 'row-text';
-    const note = document.createElement('small');
-    note.textContent = detail(item);
-    label.append(name, note);
-    const total = document.createElement('strong');
-    total.textContent = format(item.tokens) + ' Tokens';
-    row.append(label, total);
-    rows.push(row);
+  renderGroups('usage', usage.byService, groups);
+  renderGroups('purpose', usage.byPurpose, {
+    page: tr('网页优先内容'), prefetch: tr('网页后台预取'), subtitle: tr('字幕翻译'),
+    repair: tr('网页校验补译'), test: tr('连接测速'), previous: tr('未分类用量')
+  });
+
+  function renderGroups(id, data, groups) {
+    const rows = [];
+    for (const [key, name] of Object.entries(groups)) {
+      const item = data?.[key];
+      if (!item?.tokens) continue;
+      const row = document.createElement('div');
+      row.className = 'row';
+      const label = document.createElement('span');
+      label.className = 'row-text';
+      const note = document.createElement('small');
+      note.textContent = detail(item);
+      label.append(name, note);
+      const total = document.createElement('strong');
+      total.textContent = format(item.tokens) + ' Tokens';
+      row.append(label, total);
+      rows.push(row);
+    }
+    $('#' + id + '-list').replaceChildren(...rows);
+    $('#' + id + '-groups').hidden = !rows.length;
   }
-  $('#usage-list').replaceChildren(...rows);
-  $('#usage-groups').hidden = !rows.length;
 }
 if (chrome.storage.session) {
   optionsReady.then(async () => {
@@ -496,3 +509,38 @@ if (chrome.storage.session) {
     if (!changed) renderUsage(versoUsage);
   }).catch(() => {});
 }
+
+// A local allowlist. It cannot be enabled by importing someone else's settings.
+const sites = $('#cache-sites'), saveSites = $('#save-sites');
+sites.addEventListener('input', () => {
+  drafts.add('cacheSites');
+  sites.setAttribute('aria-invalid', 'false');
+  saveSites.disabled = false;
+});
+saveSites.addEventListener('click', async () => {
+  const names = sites.value.toLowerCase().split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  const host = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
+  if (names.some(name => name.length > 253 || !host.test(name))) {
+    sites.setAttribute('aria-invalid', 'true');
+    sites.focus();
+    return feedback(tr('请每行填写一个域名，如 docs.example.com'), true);
+  }
+  const cacheSites = [...new Set(names)].join('\n');
+  saveSites.disabled = sites.disabled = true;
+  if (await save({ cacheSites })) {
+    sites.value = cacheSites;
+    drafts.delete('cacheSites');
+    applyPendingLanguage();
+  } else saveSites.disabled = false;
+  sites.disabled = false;
+});
+$('#clear-cache').addEventListener('click', async ({ currentTarget: button }) => {
+  button.disabled = true;
+  try {
+    const result = await chrome.runtime.sendMessage({ type: 'VERSO_CLEAR_CACHE' });
+    if (!result?.ok) throw new Error();
+    feedback(tr('已清除磁盘缓存'));
+  } catch {
+    feedback(tr('清除失败，请重试'), true);
+  } finally { button.disabled = false; }
+});

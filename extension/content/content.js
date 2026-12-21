@@ -64,6 +64,9 @@
   const cold = new Set();               // 其余内容，整页模式下后台补齐
   let mode = 'idle';
   let openingBatch = false;
+  let pageDelay = 0; // Per-document latency estimate, excluding quick cache hits.
+  let prefetchAfter = 0;
+  let prefetchTimer = 0;
   let stale = false;
   let target = '';
   let display = 'bilingual';
@@ -128,7 +131,8 @@
     if (inflight.size) send({ type: 'VERSO_CANCEL', kind: 'page' }).catch(() => {});
     if (resume && inflight.size && active()) schedulePump();
     for (const batch of inflight) releaseBatch(batch, resume);
-    scrollUntil = deferredAt = 0;
+    clearTimeout(prefetchTimer);
+    scrollUntil = deferredAt = prefetchAfter = 0;
   }
 
   // 进度只随单元状态变化，不为每次工具栏查询遍历整页。
@@ -471,7 +475,11 @@
   }
 
   // ---------- 调度 ----------
-  const translatable = (unit) => unit.records.some((record) => !record.keep && LETTER.test(record.source));
+  // A standalone address has no prose to translate. Keep it in mixed
+  // paragraphs so that bilingual text preserves the original inline link.
+  const address = /^(?:https?:\/\/[^\s<>]+|[\w.+-]+@[\w.-]+\.[a-z]{2,})$/i;
+  const translatable = unit => unit.records.some(record =>
+    !record.keep && LETTER.test(record.source) && !address.test(record.source.trim()));
 
   function enqueue(unit) {
     if (stale || unit.state === QUEUED || unit.state === INFLIGHT) return;
@@ -500,6 +508,8 @@
     // 首屏加载时，自动定位目录的滚动只影响目录本身。多个容器同时滚动时仍整页等待。
     if (warmup) warmupScroll = warmupScroll && warmupScroll !== target ? document : target;
     scrollUntil = performance.now() + 80;
+    // Scrolling beyond a screen should not immediately spend another screen of tokens.
+    prefetchAfter = scrollUntil + (pageDelay > 1200 ? 350 : 160);
     if (inflight.size) schedulePump();
   }
 
@@ -652,18 +662,42 @@
     });
   }
 
-  // Prioritize visible reading text over tooltips and menus, once per translation.
-  // No geometry reads in the normal path. Keep paragraphs intact even above the soft cap.
+  // Only promote an introduction that is already in the observable prefetch
+  // range. Avoid layout reads and keep each paragraph intact.
   function prioritizeOpening() {
-    const main = [], prose = [], rest = [];
+    const headings = [], titles = [], prose = [], rest = [];
     for (const unit of now) {
       const tag = unit.anchor.localName;
-      if (unit.kind === 'text' && /^h[12]$/.test(tag)) main.push(unit);
-      else if (unit.kind === 'text' && /^(p|blockquote|h[34])$/.test(tag)) prose.push(unit);
+      if (unit.kind === 'title') titles.push(unit);
+      else if (unit.kind === 'text' && tag === 'h1') headings.push(unit);
+      else if (unit.kind === 'text' && /^(p|blockquote|h[234])$/.test(tag)) prose.push(unit);
       else rest.push(unit);
     }
     now.clear();
-    for (const group of [main, prose, rest]) for (const unit of group) now.add(unit);
+    for (const group of [headings, titles, prose, rest]) for (const unit of group) now.add(unit);
+    if (!headings.length) return;
+    const title = headings[0].anchor;
+    const region = title.closest('article,main,[role="main"]') || document.body;
+    const intro = unit => unit.kind === 'text' && unit.anchor.localName === 'p' &&
+      region.contains(unit.anchor) && !unit.anchor.closest('nav,footer,[role="navigation"]') &&
+      (title.compareDocumentPosition(unit.anchor) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+      unit.records.reduce((n, r) => n + r.source.length, 0) >= 80;
+    // Some sites mark the introduction as an aside. A visible summary still
+    // matters more than a quote or other content below the fold.
+    const bodyIntro = unit => intro(unit) && !unit.anchor.closest('aside,blockquote');
+    const visible = prose.find(bodyIntro) || prose.find(intro);
+    const lead = visible || (hot.size > 1 && [...hot].find(bodyIntro));
+    if (!lead) return;
+    const header = [headings[0], ...titles];
+    const size = units => units.reduce((sum, u) => sum + u.records.reduce(
+      (chars, r) => chars + r.source.length + (u.records.length > 1 ? 12 : 0), 0), 0);
+    // On compact pages keep the original request count. On a crowded page
+    // let the heading and first substantial paragraph return independently.
+    if (now.size <= 8) {
+      if (visible && size([...now]) <= ui.visibleBatch[0]) return;
+      if (size([...header, lead]) <= 420) return [[...header, lead]];
+    }
+    return [header, [lead]];
   }
 
   // Background tabs may not receive IntersectionObserver's first callback.
@@ -685,20 +719,23 @@
     schedulePump();
   }
 
-  function takeBatch(skipRoot) {
+  function takeBatch(skipRoot, focus) {
     const batch = { items: [], unique: [], results: new Map() };
     const { items, unique, results } = batch;
     const seen = new Set();
     let chars = 0;
-    for (const set of scope === 'full' ? [now, hot, cold] : [now, hot]) {
+    const sources = focus ? [focus] : scope === 'full' ? [now, hot, cold] : [now, hot];
+    for (const set of sources) {
       if (skipRoot && set !== now) break;
-      const [limit, maxItems] = set === now
-        ? (openingBatch && now.size > 8 ? [240, 8] : ui.visibleBatch) : [set === hot ? 2500 : 16000, 200];
+      const visible = openingBatch && now.size > 8 ? [240, 8]
+        : pageDelay > 1200 ? [400, 16] : ui.visibleBatch;
+      const [limit, maxItems] = set === now ? visible : [set === hot ? 2500 : 16000, 200];
       for (const unit of set) {
+        const queue = focus ? (unit.view ? now : hot) : set;
         if (skipRoot && (unit.kind === 'title' || skipRoot.contains(unit.anchor))) continue;
         const segments = unit.anchor.isConnected ? segmentsOf(unit) : [];
         if (!segments.length) {
-          set.delete(unit);
+          queue.delete(unit);
           setUnitState(unit, 0);
           continue;
         }
@@ -722,9 +759,9 @@
           unique.push(segment);
           chars += html.length;
         }
-        set.delete(unit);
+        queue.delete(unit);
         setUnitState(unit, INFLIGHT);
-        batch.prefetch = set !== now;
+        batch.prefetch = !focus && set !== now;
         items.push({ unit, segments, version: unit.version });
         if (items.length >= 200) return batch; // 限制单次处理的 DOM 工作量
       }
@@ -736,6 +773,7 @@
 
   function pump() {
     pumpTimer = 0;
+    clearTimeout(prefetchTimer);
     if (stale || !active() || warmup) return;
     flushPageMutations();
     const time = performance.now();
@@ -758,10 +796,20 @@
         cancelBatch(batch);
       }
     }
+    const opening = openingBatch && now.size && !skipRoot ? prioritizeOpening() : null;
     while (inflight.size < MAX_INFLIGHT && (now.size || hot.size || (scope === 'full' && cold.size))) {
-      if (scope === 'lazy' && !now.size && inflight.size >= 2) break;
-      if (openingBatch && now.size) prioritizeOpening();
-      const batch = takeBatch(skipRoot);
+      if (scope === 'lazy' && !now.size && !opening?.length) {
+        if (inflight.size >= 2) break;
+        if (prefetchAfter > time) {
+          // A newly visible paragraph must be able to wake the pump immediately.
+          clearTimeout(prefetchTimer);
+          prefetchTimer = setTimeout(schedulePump, Math.ceil(prefetchAfter - time));
+          break;
+        }
+      }
+      const focus = opening?.shift();
+      const batch = takeBatch(skipRoot, focus);
+      if (!batch.items.length && focus) continue;
       if (!batch.items.length) break;
       openingBatch = false;
       batch.requestId = ++pageSerial;
@@ -809,6 +857,7 @@
           }
         }
         const topic = unique.some(s => s.area) ? { ...context, labels: unique.map(s => s.area) } : context;
+        const started = performance.now();
         const response = await send({ type: 'VERSO_TRANSLATE_TEXTS', requestId, target, context: topic,
           texts: unique.map(s => s.html), prefetch: batch.prefetch });
         if (!inflight.has(batch)) return;
@@ -817,6 +866,10 @@
         if (response?.error) throw new Error(response.error);
         if (!Array.isArray(response?.translations) || response.translations.length !== unique.length) {
           throw new Error('翻译服务未返回完整译文，请重试');
+        }
+        const elapsed = performance.now() - started;
+        if (!batch.prefetch && elapsed > 100 && response.translations.some(Boolean)) {
+          pageDelay = pageDelay ? pageDelay * .65 + elapsed * .35 : elapsed;
         }
         if (response.notice && !notice) {
           notice = response.notice;
@@ -1596,6 +1649,7 @@
     watch(document.documentElement);
     applySettings(options);
     if (stale || options.target !== target) {
+      pageDelay = 0;
       stale = false;
       stopPageRequests();
       memo.clear();

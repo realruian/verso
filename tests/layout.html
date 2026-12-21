@@ -29,6 +29,10 @@
           async get() {
             return { versoUsage: {
               requests: 19, tokens: 12003, input: 9002, output: 3001,
+              byPurpose: {
+                page: { requests: 14, tokens: 12000, input: 9000, output: 3000 },
+                repair: { requests: 5, tokens: 3, input: 2, output: 1 }
+              },
               byService: {
                 flash: { requests: 14, tokens: 12000, input: 9000, output: 3000 },
                 aihubmix: { requests: 5, tokens: 3, input: 2, output: 1 }
@@ -132,6 +136,15 @@
       breakdown.innerText.includes(lang === 'en' ? 'By service' : '按服务查看') &&
       breakdown.scrollWidth <= breakdown.clientWidth && doc.body.scrollWidth <= width);
     breakdown.open = false;
+    const purposes = doc.querySelector('#purpose-groups');
+    purposes.open = true;
+    await next();
+    check(prefix + '用途分类区分网页和补译，展开不溢出',
+      !purposes.hidden && purposes.innerText.includes(lang === 'en' ? 'By purpose' : '按用途查看') &&
+      purposes.innerText.includes(lang === 'en' ? 'Priority page text' : '网页优先内容') &&
+      purposes.innerText.includes(lang === 'en' ? 'Validation retries' : '网页校验补译') &&
+      purposes.scrollWidth <= purposes.clientWidth && doc.body.scrollWidth <= width);
+    purposes.open = false;
     const speed = () => boxes(doc, '.speed-row button');
     const positions = speed();
     doc.querySelectorAll('.speed-row button')[1].click();

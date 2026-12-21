@@ -561,13 +561,14 @@ test('会话分项使用固定名称，更新时忽略旧快照，导出不含�
   const { promise, resolve } = Promise.withResolvers();
   const { $, change, exportSettings } = await setup(undefined, undefined, { get: () => promise });
   const item = { requests: 2, tokens: 3456, input: 3000, output: 456 };
-  const usage = { ...item, byService: { pro: item, 'untrusted-label': item } };
+  const usage = { ...item, byService: { pro: item, 'untrusted-label': item }, byPurpose: { repair: item } };
   change({ versoUsage: usage }, 'session');
   resolve({ versoUsage: { tokens: 12 } });
   await settle();
   assert.equal($('#usage-total').textContent, '3,456 Tokens');
   assert.equal($('#usage-detail').textContent, '2 次请求 · 输入 3,000 · 输出 456');
   assert.equal($('#usage-groups').hidden, false);
+  assert.equal($('#purpose-list').children[0].children[0].children[0], '网页校验补译');
   const list = $('#usage-list');
   assert.equal(list.children.length, 1);
   assert.equal(list.children[0].children[0].children[0], 'DeepSeek V4 Pro');
@@ -576,6 +577,7 @@ test('会话分项使用固定名称，更新时忽略旧快照，导出不含�
   change({ versoUsage: undefined }, 'session');
   assert.equal($('#usage-total').textContent, '0 Tokens');
   assert.equal($('#usage-groups').hidden, true);
+  assert.equal($('#purpose-groups').hidden, true);
   assert.equal(list.children.length, 0);
 });
 
@@ -591,4 +593,30 @@ test('升级后导出与当前实际字幕状态一致，旧免费字幕偏好�
     await fire('#apply-config');
     assert.equal(storage.subtitleOn, subtitleEngine === 'ai');
   }
+});
+
+test('跨会话缓存只允许逐行域名，配置文件不能静默开启，恢复默认关闭', async () => {
+  const { $, fire, storage, exportSettings, importSettings, runtime } = await setup();
+  assert.equal($('#cache-sites').value, '');
+  const save = async text => {
+    await fire('#cache-sites', 'input', text);
+    await fire('#save-sites');
+  };
+  for (const invalid of ['https://test.example', '*.test.example', '127.0.0.1', 'test.example/abc', 'name@test.example']) {
+    await save(invalid);
+    assert.equal(storage.cacheSites, undefined);
+  }
+  await save(' Docs.Example.com\nwww.example.com\n\ndocs.example.com ');
+  assert.equal(storage.cacheSites, 'docs.example.com\nwww.example.com');
+  const data = await exportSettings();
+  assert.doesNotMatch(JSON.stringify(data), /cacheSites|example\.com/);
+  data.preferences.cacheSites = 'bad.example';
+  await importSettings(data);
+  assert.ok(!$('#confirm-config').open);
+  runtime.sendMessage = async msg => ({ ok: msg.type === 'VERSO_CLEAR_CACHE' });
+  await fire('#clear-cache');
+  assert.equal($('#saved').textContent, '已清除磁盘缓存');
+  await fire('#reset-settings');
+  await fire('#apply-config');
+  assert.equal(storage.cacheSites, '');
 });

@@ -12,7 +12,7 @@
     return 'other';
   }
 
-  function recordUsage(usage, group) {
+  function recordUsage(usage, group, purpose) {
     if (!Number.isSafeInteger(usage?.total_tokens) || usage.total_tokens <= 0) return;
     // Fixed buckets only. Never persist a custom hostname, model ID or provider payload.
     const count = n => Number.isSafeInteger(n) && n >= 0 ? n : 0;
@@ -24,10 +24,13 @@
     });
     writes = writes.then(async () => {
       const { versoUsage = {} } = await chrome.storage.session.get('versoUsage');
-      const { byService, ...total } = versoUsage;
-      const groups = byService || (total.tokens ? { previous: total } : {});
+      const { byService, byPurpose, ...total } = versoUsage;
+      const previous = total.tokens ? { previous: total } : {};
+      const groups = byService || previous;
+      const purposes = byPurpose || previous;
       await chrome.storage.session.set({ versoUsage: {
-        ...add(total), byService: { ...groups, [group]: add(groups[group]) }
+        ...add(total), byService: { ...groups, [group]: add(groups[group]) },
+        byPurpose: { ...purposes, [purpose]: add(purposes[purpose]) }
       } });
     }).catch(() => {});
   }
@@ -181,7 +184,8 @@
     }, 'AI 翻译', { kind, signal: config.signal, prefetch: config.prefetch });
     // 服务端错误详情可能回显凭据，不能把原始消息带到网页状态栏。
     if (data?.error) throw new Error('AI 服务返回错误，请在设置中检查连接和模型');
-    recordUsage(data?.usage, usageGroup(config.aiBase, params.model));
+    const purpose = kind === 'subtitle' || kind === 'test' ? kind : config.repair ? 'repair' : config.prefetch ? 'prefetch' : 'page';
+    recordUsage(data?.usage, usageGroup(config.aiBase, params.model), purpose);
     return data?.choices?.[0]?.message?.content || '';
   }
 

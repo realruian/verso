@@ -158,6 +158,10 @@
             <span class="row-text"><strong id="usage-total">—</strong><small id="usage-detail"></small></span>
             <a class="arc-btn arc-btn--sm arc-btn--secondary" href="https://platform.deepseek.com/usage" target="_blank" rel="noopener noreferrer">DeepSeek 用量</a>
           </div>
+          <details id="purpose-groups" hidden>
+            <summary><span>按用途查看</span><span data-icon="down"></span></summary>
+            <div id="purpose-list"></div>
+          </details>
           <details id="usage-groups" hidden>
             <summary><span>按服务查看</span><span data-icon="down"></span></summary>
             <div id="usage-list"></div>
@@ -170,6 +174,16 @@
         <p class="hint" id="speed-hint">用同一句话测试翻译耗时，当前模型保持不变。AI 服务可能收费。</p>
         <div class="rows" id="speed-list"></div>
         <div id="speed-errors" role="status"></div>
+      </section>
+      <section>
+        <h2><label for="cache-sites">跨会话译文缓存</label></h2>
+        <p class="hint" id="cache-help">默认关闭。每行填写一个公开网站的完整域名，仅缓存该域名下的 HTTPS 网页译文，有效期 24 小时。请勿添加含私人信息的网站。</p>
+        <textarea class="arc-input" id="cache-sites" aria-describedby="cache-help cache-note" rows="2" spellcheck="false" autocomplete="off" placeholder="docs.example.com"></textarea>
+        <div class="cache-actions">
+          <button id="clear-cache" class="arc-btn arc-btn--sm arc-btn--secondary" type="button">清除磁盘缓存</button>
+          <button id="save-sites" class="arc-btn arc-btn--sm arc-btn--secondary" type="button" disabled>保存域名</button>
+        </div>
+        <p class="hint" id="cache-note">留空保存即可关闭。更改域名会清除磁盘缓存，当前会话的译文仍可使用。</p>
       </section>
     </div>
 

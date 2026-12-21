@@ -81,11 +81,11 @@
 
   function review(preferences, reset = false) {
     report('');
-    pending = preferences;
+    pending = reset ? { ...preferences, cacheSites: '' } : preferences;
     error.hidden = true;
     $('#confirm-title').textContent = tr(reset ? '恢复默认设置？' : '导入配置？');
     const details = [tr(reset
-      ? '将重置所有偏好并清空自定义译法。保留本机的 API 地址和密钥。'
+      ? '将重置偏好，清空自定义译法并关闭跨会话缓存。保留本机的 API 地址和密钥。'
       : '将覆盖当前偏好和术语表。保留本机的 API 地址和密钥。')];
     if (!reset) {
       if (preferences.subtitleOn) details.push(tr('会开启 YouTube 中文字幕并将字幕发送给所选服务。'));

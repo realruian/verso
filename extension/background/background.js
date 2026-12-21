@@ -1,10 +1,19 @@
-importScripts('../shared/languages.js', '../shared/glossary.js', 'validation.js', 'transport.js', 'providers.js');
+importScripts('../shared/languages.js', '../shared/glossary.js', 'validation.js', 'transport.js', 'cache.js', 'providers.js');
 importScripts('../shared/appearance.js', 'toolbar.js');
 
 // tabId -> Map(frameId -> 内容脚本上报的状态)。Service Worker 被回收后会丢失，
 // 此时向页面重新询问即可，页面才是状态的唯一来源。
 const tabFrames = new Map();
 const requests = new Map();
+
+function cacheSite(sender) {
+  if (sender.frameId !== 0 || sender.tab?.incognito !== false || !sender.url) return '';
+  try {
+    const url = new URL(sender.url);
+    if (url.protocol === 'https:' && !url.port) return url.hostname;
+  } catch {}
+  return '';
+}
 
 async function translate(message, sender) {
   const tabId = sender.tab?.id;
@@ -17,7 +26,8 @@ async function translate(message, sender) {
   jobs.add(job);
   try {
     return await VersoProviders.translate(message.texts, message.target, message.context,
-      { engine: message.engine, kind, signal: controller.signal, prefetch: message.prefetch === true });
+      { engine: message.engine, kind, signal: controller.signal, prefetch: message.prefetch === true,
+        privateTab: !!sender.tab?.incognito, cacheSite: kind === 'page' ? cacheSite(sender) : '' });
   } finally {
     jobs.delete(job);
     if (!jobs.size && requests.get(tabId) === jobs) requests.delete(tabId);
@@ -257,6 +267,10 @@ const actions = {
 
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   switch (message?.type) {
+    case 'VERSO_CLEAR_CACHE':
+      if (sender.url?.split('#')[0] !== chrome.runtime.getURL('options/options.html')) return false;
+      VersoCache.clear().then(() => reply({ ok: true }), () => reply({ ok: false }));
+      return true;
     case 'VERSO_GET_STATE':
       tabState(message.tabId).then(reply);
       return true;
