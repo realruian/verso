@@ -3,6 +3,8 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');
 const script = fs.readFileSync(require.resolve('../extension/content/video-tracks.js'), 'utf8');
+const Verso = vm.runInNewContext(fs.readFileSync(require.resolve('../extension/shared/languages.js'), 'utf8') +
+  '\nVerso', { chrome: {} });
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 const cue = (text, startTime = 0) => ({ text, startTime, endTime: startTime + 2 });
 
@@ -31,7 +33,7 @@ function setup(videos, options) {
   });
   let scan, now = 10000;
   const context = {
-    Date: { now: () => now },
+    Verso, Date: { now: () => now },
     MutationObserver: class { observe() {} disconnect() {} },
     CSSStyleSheet: class { replaceSync() {} },
     document, innerWidth: 1000, innerHeight: 800, scrollX: 0, scrollY: 0,
@@ -355,5 +357,121 @@ test('原生轨按可观看时间预取，倍速扩展窗口但不提前发送�
     await flush();
     assert.deepEqual(calls, [rate === 1 ? ['Now', 'Soon'] : ['Now', 'Soon', 'Later']]);
     module.hide();
+  }
+});
+
+test('相同英文按上句分开翻译和缓存，回跳命中且关闭后恢复原始台词', async () => {
+  const lines = ['More coffee?', 'I am good.', 'How are you?', 'I am good.', 'More coffee?', 'I am good.'];
+  const cues = lines.map((line, i) => cue(line, i * 2));
+  const native = track(cues);
+  const player = video(native);
+  const batches = [];
+  const p = setup([player], {
+    async translate(texts, previous) {
+      batches.push([...texts]);
+      return texts.map((_, i) => previous[i] === 'How are you?' ? '我很好' : '不用了');
+    }
+  });
+  await flush();
+  assert.equal(batches.flat().filter(t => t === 'I am good.').length, 2);
+  for (const index of [1, 3, 5, 3, 1]) {
+    player.currentTime = 2 * index + .1;
+    native.activeCues = [cues[index]];
+    player.dispatchEvent(new Event('seeked'));
+    await flush();
+    assert.equal(cues[index].text, index === 3 ? '我很好' : '不用了');
+  }
+  assert.equal(batches.length, 1);
+  p.module.hide();
+  assert.deepEqual(cues.map(c => c.text), lines);
+});
+
+test('原生字幕只使用已送译的相邻上文，跨跳转和停顿不带入未看的台词', async () => {
+  const cues = [cue('First question?'), cue('Answer.', 2), cue('Omitted.', 4), cue('Other answer.', 6), cue('New scene.', 20)];
+  const native = track(cues);
+  const player = video(native);
+  player.paused = true;
+  player.played = {length:1};
+  const hints = [];
+  const p = setup([player], {async translate(texts, prev) {
+    hints.push(...prev);
+    return texts.map(() => '译文');
+  }});
+  await flush();
+  for (const i of [1, 3, 4]) {
+    player.currentTime = cues[i].startTime + .1;
+    native.activeCues = [cues[i]];
+    player.dispatchEvent(new Event('seeked'));
+    await flush();
+  }
+  assert.deepEqual(hints, ['', 'First question?', '', '']);
+  p.module.hide();
+});
+
+test('原生字幕鉴权失败停发，连接更改和用户重新打开字幕都能恢复', async () => {
+  for (const toggle of [true, false]) {
+    const native = track([cue('Test line.')]);
+    const player = video(native);
+    let count = 0;
+    const p = setup([player], {async translate() {
+      if (++count === 1) throw Object.assign(new Error('Forbidden'), {status:403});
+      return ['已恢复'];
+    }});
+    await flush();
+    for (let i = 0; i < 12; i++) { p.scan(5000); await flush(); }
+    assert.equal(count, 1);
+    assert.equal(native.cues[0].text, 'Test line.');
+    if (toggle) { p.module.hide(); p.module.start(); }
+    else p.module.connectionChanged();
+    await flush();
+    assert.equal(native.cues[0].text, '已恢复');
+    assert.equal(count, 2);
+    p.module.hide();
+  }
+});
+
+test('限流等待期间原生字幕不重试，同页新播放器也遵守等待时间', async () => {
+  const videos = [video(track([cue('A')]))];
+  let count = 0;
+  const p = setup(videos, {async translate(texts) {
+    if (++count === 1) throw Object.assign(new Error('Wait'), {status:429,retryAfterMs:30000});
+    return texts.map(() => '恢复');
+  }});
+  await flush();
+  videos.push(video(track([cue('B')])));
+  p.scan(29999);
+  await flush();
+  assert.equal(count, 1);
+  p.scan(1);
+  await flush();
+  assert.equal(count, 3);
+  p.module.hide();
+});
+
+test('时钟与 activeCues 在换句时短暂错位，沿用原有上下文，不重复请求', async () => {
+  for (const pending of [true, false]) {
+    const lines = ['More coffee?', 'I am good.', 'How are you?', 'I am good.'];
+    const cues = lines.map((text, i) => cue(text, i * 2));
+    const native = track(cues);
+    const player = video(native);
+    const hold = Promise.withResolvers(), batches = [];
+    const p = setup([player], { async translate(texts, prev) {
+      batches.push([...texts]);
+      if (pending) await hold.promise;
+      return texts.map((_, i) => prev[i] === 'How are you?' ? '我很好' : '不用了');
+    } });
+    await flush();
+    for (const [t, i] of [[2.01, 1], [4.01, 1], [4.02, 2], [5.99, 3], [6.04, 3]]) {
+      player.currentTime = t;
+      native.activeCues = [cues[i]];
+      p.scan(100);
+      await flush();
+    }
+    hold.resolve();
+    await flush();
+    assert.deepEqual(batches, [lines]);
+    assert.equal(cues[3].text, '我很好');
+    p.module.hide();
+    assert.deepEqual(cues.map(c => c.text), lines);
   }
 });

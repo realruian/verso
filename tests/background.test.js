@@ -386,3 +386,14 @@ test('磁盘缓存域名只取自正常标签页顶层 HTTPS 发送者，忽略�
   }
   assert.equal((await check({}, 'subtitle')).cacheSite, '');
 });
+
+test('字幕错误仅向播放器传递受控错误、状态码和重试等待，网页保持原格式', async () => {
+  const { send, providers } = extension();
+  providers.translate = async () => {
+    throw Object.assign(new Error('请求过于频繁'), {status:429,retryAfterMs:30000,body:'private response'});
+  };
+  const query = {type:'VERSO_TRANSLATE_TEXTS', texts:['Good morning.']};
+  const error = '请求过于频繁';
+  assert.deepEqual({...await send({...query, kind:'subtitle'})},{error,status:429,retryAfterMs:30000});
+  assert.deepEqual({...await send(query)},{error});
+});

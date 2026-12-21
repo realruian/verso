@@ -5,6 +5,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const moduleCode = fs.readFileSync(require.resolve('../extension/content/youtube.js'), 'utf8');
+const Verso = vm.runInNewContext(fs.readFileSync(require.resolve('../extension/shared/languages.js'), 'utf8') +
+  '\nVerso', { chrome: {} });
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 const cue = (tStartMs, utf8, dDurationMs) => ({ tStartMs, segs: [{ utf8 }], dDurationMs });
 const dialogue = (count, interval = 2000) => Array.from({ length: count }, (_, i) => cue(i * interval, 'Line ' + i + '.', interval * 0.9));
@@ -51,7 +53,7 @@ function setup(path = '/watch?v=one') {
   };
   const window = {};
   state.api = vm.runInNewContext(moduleCode + '\nVersoYouTubeCaptions(globalThis)', {
-    location, window, top: window, document, URL, URLSearchParams, AbortController, reducedMotion: state.motion,
+    Verso, location, window, top: window, document, URL, URLSearchParams, AbortController, reducedMotion: state.motion,
     setTimeout, clearTimeout, setInterval: (fn) => { tick = fn; }, clearInterval() {},
     Date: { now: () => now },
     mountHost(player, host) { player.append(host); },
@@ -819,4 +821,104 @@ test('读屏模式在暂停后才换行，立即让出原文，有缓存直接�
   p.api.hide();
   assert.ok(!p.captionChanged);
   assert.equal(events.size, 0);
+});
+
+test('鉴权失败后暂停、跳转都不再请求，改好连接后可翻译落点', async () => {
+  for (const live of [true, false]) {
+    const p = setup();
+    p.video.paused = true;
+    if (live) p.text = 'First line.';
+    else { p.events = dialogue(12); p.track('v=one&lang=en'); }
+    p.send = async () => ({ error: '拒绝访问', status: 401 });
+    await p.advance();
+    await p.advance();
+    for (let i = 0; i < 60; i++) await p.advance(1000);
+    p.video.currentTime = 4;
+    if (live) p.text = 'Different line.';
+    await p.advance();
+    assert.equal(p.calls.length, 1);
+    assert.equal(p.visible, null);
+    assert.equal(p.notices.length, 1);
+    p.send = async () => ({ translations: ['已恢复'] });
+    p.api.setEngine(undefined, true);
+    await p.advance();
+    assert.equal(p.calls.length, 2);
+    assert.equal(p.visible, '已恢复');
+  }
+});
+
+test('限流等待覆盖字幕切换和跳转，按服务给出的时间恢复，普通故障退避', async () => {
+  for (const live of [true, false]) {
+    const p = setup();
+    p.video.paused = true;
+    if (live) p.text = 'First line.';
+    else { p.events = dialogue(8); p.track('v=one&lang=en'); }
+    p.send = async () => ({ error: '过于频繁', status: 429, retryAfterMs: 30000 });
+    await p.advance();
+    assert.equal(p.calls.length, 1);
+    p.video.currentTime = 6;
+    if (live) p.text = 'Another line.';
+    await p.advance(29999);
+    assert.equal(p.calls.length, 1);
+    p.send = async () => ({ translations: ['重试成功'] });
+    await p.advance(1);
+    assert.equal(p.calls.length, 2);
+    assert.equal(p.visible, '重试成功');
+  }
+  for (const live of [true, false]) {
+    const p = setup();
+    p.video.paused = true;
+    if (live) p.text = 'First line.';
+    else p.track('v=one&lang=en');
+    p.send = async () => ({ error: 'offline' });
+    await p.advance();
+    for (let i = 0; i < 59; i++) await p.advance(1000);
+    assert.equal(p.calls.length, live ? 5 : 4);
+    assert.equal(p.notices.length, 1);
+  }
+});
+
+test('旧连接的迟到 403 不阻止新连接，重新开启可手动重试鉴权', async () => {
+  const p = setup();
+  p.video.paused = true;
+  p.text = 'Morning.';
+  const late = Promise.withResolvers();
+  p.send = () => late.promise;
+  await p.advance();
+  p.api.setEngine(undefined, true);
+  late.resolve({error:'Forbidden', status:403});
+  await flush();
+  assert.equal(p.notices.length, 0);
+  p.send = async () => ({error:'Forbidden',status:403});
+  await p.advance();
+  await p.advance(30000);
+  assert.equal(p.calls.length, 2);
+  p.api.hide();
+  p.send = async () => ({translations:['早安']});
+  p.api.start();
+  await p.advance();
+  assert.equal(p.visible, '早安');
+});
+
+test('暂停时编辑术语并遇到旧请求失败，不能每次轮询都重发', async () => {
+  for (const live of [true, false]) {
+    const p = setup();
+    p.video.paused = true;
+    if (live) p.text = 'First.';
+    else { p.events = dialogue(6); p.track('v=one&lang=en'); }
+    const old = Promise.withResolvers();
+    p.send = () => old.promise;
+    await p.advance();
+    p.api.setEngine(undefined, true, false);
+    old.resolve({error:'offline'});
+    await flush();
+    for (let i = 0; i < 30; i++) await p.advance(250);
+    assert.equal(p.calls.length, 1);
+    p.send = async () => ({translations:['新译法']});
+    if (live) p.text = 'Next.';
+    else p.video.currentTime = 2;
+    await p.advance();
+    assert.equal(p.visible, '新译法');
+    p.api.hide();
+  }
 });

@@ -1,7 +1,7 @@
 # Verso 隐私说明 · Privacy notice
 
-适用于 Verso 2.7.0。英文版见下方。
-Applies to Verso 2.7.0. English follows below.
+适用于 Verso 2.7.1。英文版见下方。
+Applies to Verso 2.7.1. English follows below.
 
 ## 哪些内容会离开浏览器
 
@@ -16,6 +16,8 @@ Verso 在浏览器里提取文字，直接向你选择的翻译服务发出请�
 | 测试连接 | 仅在点击测试时发送固定英文例句和目标语言。测试 AI 时还向所选服务发送密钥、模型和翻译指令，可能产生费用。测速不附带网页文字或术语表。 |
 
 服务商还可以看到 IP 地址等网络信息。其保留和删除规则由各自政策决定。请查看你所选 AI 服务商的条款。切回原文或关闭开关无法撤回已经发出的请求。收起进度提示不会停止翻译。
+
+普通播放器与 YouTube 会结合相邻上文区分重复的短句。原生字幕轨只引用本次已选中翻译的相邻台词。服务返回 401 或 403 时，播放器停止自动重试。检查连接后，可重新开启字幕。限流时，播放器会按服务提供的等待时间重试。
 
 网页校验失败时，扩展可能向同一服务重发缺失片段一次。网络异常、限流或数组条数不符也可能触发重试，产生额外费用。不会自动切换到另一家服务商。设置中的用量链接打开 DeepSeek 官方控制台，无需携带已保存的密钥。
 
@@ -48,6 +50,8 @@ Verso extracts text in your browser and sends translation requests directly to t
 - **Connection tests.** Each click sends a fixed English sample and a target language to the chosen service. AI tests also send your key, model and instructions to the configured endpoint or the address in the dialog. Tests omit page content and glossary entries.
 
 Providers can see network information including your IP address. Their own policies govern retention and deletion. See your AI provider’s terms. Restoring the original or disabling an option cannot recall requests already sent. Dismissing a progress message does not stop translation.
+
+Verso uses nearby dialogue to distinguish repeated short replies on YouTube and other players. For native tracks, it takes context only from adjacent lines already selected for translation. The player stops automatic retries after a 401 or 403. Check your connection and turn captions back on to retry. The player respects the provider’s retry delay when rate limited.
 
 Page validation can trigger one retry of missing items with the same provider. Network failures, rate limits and wrong array lengths may also trigger retries and additional charges. The usage link opens the DeepSeek dashboard without sending the stored key.
 

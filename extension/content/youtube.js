@@ -38,6 +38,7 @@ globalThis.VersoYouTubeCaptions = function ({
   let attempted = null;          // 每次播放器请求最多跟进一次，即使重试时地址相同也能恢复
   let loading = null;
   let warned = false;
+  let blockedUntil = 0; // Shared by track and live text, not cleared by a seek.
   let captionError = false;
   let live = null;               // 退回模式：读屏幕上的字幕
   let resources = null;          // 监听页面资源请求（字幕轨地址）
@@ -212,10 +213,11 @@ globalThis.VersoYouTubeCaptions = function ({
   }
 
   function schedule(video, time, index) {
+    if (aiStale || Date.now() < blockedUntil) return;
     const { cues, prefetchAfter, jobs, latency } = track;
     const now = Date.now();
     // 暂停或失败冷却时只翻当下这一句。播放时按实际可观看秒数补足缓冲。
-    const rate = video.paused || video.ended || aiStale || now < prefetchAfter ? 0 : (video.playbackRate ?? 1);
+    const rate = video.paused || video.ended || now < prefetchAfter ? 0 : (video.playbackRate ?? 1);
     const needed = cue => cue.tr === undefined && !cue.pending && (cue.retryAt ?? 0) <= now;
     let first = index;
     while (first < cues.length && !needed(cues[first])) {
@@ -235,8 +237,15 @@ globalThis.VersoYouTubeCaptions = function ({
     translateChunk(track, cues.slice(first, end), cues[first - 1]);
   }
 
+  function defer(error) {
+    const delay = Verso.captionDelay(error);
+    if (delay) blockedUntil = Math.max(blockedUntil, Date.now() + delay);
+    notify(error.message);
+    return delay;
+  }
+
   function notify(error, notice) {
-    if (!visible) return;
+    if (!visible || (!error && Date.now() < blockedUntil)) return;
     if (error) {
       if (!captionError) toast.show(error, 'error');
       captionError = true;
@@ -263,7 +272,7 @@ globalThis.VersoYouTubeCaptions = function ({
     Promise.resolve(send({ type: 'VERSO_TRANSLATE_TEXTS', requestId, target: language, engine, kind: 'subtitle', context, texts: part.map((cue) => escapeHTML(cue.text)) }))
       .then((response) => {
         if (run !== generation || !current.jobs.has(requestId)) return;
-        if (response?.error) throw new Error(response.error);
+        if (response?.error) throw Verso.captionError(response);
         if (response?.translations?.length !== part.length) throw new Error('翻译服务连接中断');
         const elapsed = Date.now() - started;
         current.latency = current.latency ? (current.latency * 2 + elapsed) / 3 : elapsed;
@@ -280,12 +289,17 @@ globalThis.VersoYouTubeCaptions = function ({
       })
       .catch((error) => {
         if (run !== generation || !current.jobs.has(requestId)) return;
-        current.prefetchAfter = Date.now() + 5000;
+        if (aiStale) return;
+        const now = Date.now();
+        const delay = defer(error);
+        current.prefetchAfter = now + (delay || 5000);
         for (const cue of part) {
-          if (cue.retried) cue.tr = '';
-          else cue.retryAt = current.prefetchAfter;
+          if (cue.retried && !delay) cue.tr = '';
+          else {
+            cue.backoff = delay || Math.min((cue.backoff || 2500) * 2, 60000);
+            cue.retryAt = now + cue.backoff;
+          }
         }
-        notify(error.message);
       })
       .finally(() => {
         if (!current.jobs.delete(requestId)) return;
@@ -316,7 +330,7 @@ globalThis.VersoYouTubeCaptions = function ({
       if (state.previous) context.previous = state.previous;
       const response = await send({ type: 'VERSO_TRANSLATE_TEXTS', requestId, target: language, engine, kind: 'subtitle', context, texts: [escapeHTML(text)] });
       if (live !== state) return;
-      if (response?.error) throw new Error(response.error);
+      if (response?.error) throw Verso.captionError(response);
       const tr = polish(decodeHTML(response?.translations?.[0] || ''));
       if (!tr) {
         if (state.key !== key) return;
@@ -326,15 +340,16 @@ globalThis.VersoYouTubeCaptions = function ({
         return;
       }
       notify('', response.notice);
+      state.backoff = 0;
       state.cache.set(key, tr);
       if (!state.latest || requestedAt > state.latest.requestedAt) state.latest = { text, tr, requestedAt };
       while (state.cache.size > 400) state.cache.delete(state.cache.keys().next().value);
       // 回包时重新核对播放器和当前字幕，省去下一轮 100 ms 轮询等待。
       if (state.key === key) tick(false);
     } catch (error) {
-      if (live !== state) return;
-      state.nextRequest = Date.now() + 3000;
-      notify(error.message);
+      if (live !== state || aiStale) return;
+      state.backoff = defer(error) || Math.min((state.backoff || 1500) * 2, 60000);
+      state.nextRequest = Date.now() + state.backoff;
     } finally {
       state.pending.delete(key);
     }
@@ -359,7 +374,7 @@ globalThis.VersoYouTubeCaptions = function ({
     live.seenAt = now;
     if (!text || (nativeChinese && /\p{Script=Han}/u.test(text)) || !/\p{L}/u.test(text.replace(/\p{Script=Han}/gu, ''))) return '';
     if (live.cache.has(live.key)) return live.cache.get(live.key);
-    if (request && live.empty < 2 && now >= live.retryAt && now >= live.nextRequest && live.pending.size < 2 && !live.pending.has(live.key) &&
+    if (request && !aiStale && now >= blockedUntil && live.empty < 2 && now >= live.retryAt && now >= live.nextRequest && live.pending.size < 2 && !live.pending.has(live.key) &&
       (!rollup || now - live.changedAt >= 200 || now - live.nextRequest >= 250)) {
       live.nextRequest = now + (rollup ? 650 : 0);
       translateLive(live, text, live.key);
@@ -610,6 +625,7 @@ globalThis.VersoYouTubeCaptions = function ({
     resources?.disconnect();
     resources = null;
     enabled = false;
+    if (blockedUntil === Infinity) blockedUntil = 0; // Explicit off/on retries authentication.
   }
 
   return {
@@ -624,11 +640,18 @@ globalThis.VersoYouTubeCaptions = function ({
       if (changed) reset();
       if (!visible && !options.paused) show();
     },
-    setEngine(value, aiChanged = false) {
-      // 编辑术语或模型时不反复翻译暂停画面，等下一句或主动开启时生效。
-      if (aiChanged && engine === 'ai' && enabled) aiStale = true;
+    setEngine(value, aiChanged = false, connectionChanged = aiChanged) {
+      // A changed connection can recover a failed paused cue. Never let an old
+      // in-flight failure disable the new service.
+      const blocked = Date.now() < blockedUntil;
+      if (connectionChanged) blockedUntil = 0;
+      if (aiChanged && engine === 'ai' && enabled) {
+        if (connectionChanged && (blocked || captionError || track?.jobs.size || live?.pending.size)) reset();
+        else aiStale = true;
+      }
       if (!value || value === engine) return;
       engine = value;
+      blockedUntil = 0;
       if (enabled) reset();
     },
     pause,

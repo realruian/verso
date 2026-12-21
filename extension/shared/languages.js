@@ -108,6 +108,17 @@
     aiCaptionsEnabled({ subtitleOn, subtitleEngine }) {
       return subtitleOn === true && subtitleEngine === 'ai';
     },
+    captionError({ error, status, retryAfterMs }) {
+      return Object.assign(new Error(error), { status, retryAfterMs });
+    },
+    // A seek or a switch from track to live text cannot fix the connection.
+    captionDelay(error) {
+      if ([401, 402, 403, 404].includes(error.status) ||
+          (!error.status && problem(error.message).action === 'services')) return Infinity;
+      if (Number.isFinite(error.retryAfterMs) && error.retryAfterMs > 0) return error.retryAfterMs;
+      if (error.status === 429 || /429|过于频繁/.test(error.message)) return 5000;
+      return 0;
+    },
     visibleBatch: [700, 30], // 首屏单次 AI 请求的字符数和片段数
     language(code) {
       return languages.find((item) => item.code === code) || languages[0];

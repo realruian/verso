@@ -1117,3 +1117,50 @@ test('持久缓存仅供已选主站的正常网页，跨会话只发送未命�
   assert.equal(disk.size, 4);
   assert.ok([...disk.keys()].every(key => !/Beta|Alpha|example/.test(key)));
 });
+
+test('字幕限流保留完整的秒数和 HTTP 日期，不回显服务内容', async () => {
+  for (const [header, wait] of [['30', 30000], ['Mon, 21 Dec 2026 12:01:00 GMT', 60000], ['invalid', 0]]) {
+    const p = setup(() => []);
+    const now = Date.parse('Mon, 21 Dec 2026 12:00:00 GMT');
+    p.context.Date = { now: () => now, parse: Date.parse };
+    let calls = 0;
+    p.context.fetch = async () => {
+      calls++;
+      return {ok:false, status:429, headers:{get:name=>name==='retry-after'?header:null},
+        json(){ throw new Error('Do not read private service messages'); }};
+    };
+    await assert.rejects(p.run(['Morning.']), err =>
+      err.status === 429 && err.retryAfterMs === wait && /频繁/.test(err.message));
+    assert.equal(calls, 1);
+  }
+});
+
+test('普通播放器短句在跨批次和缓存命中后仍按实际相邻上文分别翻译', async () => {
+  const prompts = [];
+  const {run, ai} = setup((texts,prompt) => {
+    prompts.push(prompt);
+    return texts.map(() => prompt.includes('How are you?') ? '我很好' : '不用了');
+  });
+  const phrase = 'I am good.';
+  await run([phrase], 'subtitle', {previousLines:['More coffee?']});
+  const result = await run([phrase,phrase], 'subtitle', {previousLines:['More coffee?', 'How are you?']});
+  assert.deepEqual(result, ['不用了','我很好']);
+  assert.deepEqual(ai, [[phrase],[phrase]]);
+  assert.match(prompts[1], /before item 1 .*How are you/);
+  assert.doesNotMatch(prompts[1], /More coffee/);
+  assert.deepEqual(await run([phrase], 'subtitle', {previousLines:['How are you?']}), ['我很好']);
+  assert.equal(ai.length,2);
+});
+
+test('只在同一字幕批次有重复短句时区分不同提问下的回答，不写死示例译文', async () => {
+  const prompts = [];
+  const p = setup((texts, prompt) => {
+    prompts.push(prompt);
+    return texts.map(() => '译文');
+  });
+  await p.run(['Another cup?', 'No thanks.', 'All done?', 'No thanks.'], 'subtitle');
+  await p.run(['Did it work?', 'Yes.'], 'subtitle');
+  await p.run(['Different example.'], 'page');
+  assert.match(prompts[0], /重复的回答/);
+  assert.ok(prompts.slice(1).every(prompt => !prompt.includes('重复的回答')));
+});

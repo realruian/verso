@@ -8,6 +8,7 @@ globalThis.VersoVideoTracks = function ({ translate, warn, recovered }) {
   const unknown = (track) => !track.language || /^(?:und|mul)$/i.test(track.language);
   let timer = 0;
   let enabled = false;
+  let blockedUntil = 0;
   let cueStyle;
   const looksEnglish = text => /[a-z]{2}/i.test(text) && !/[\p{Script=Han}\p{Script=Kana}\p{Script=Hangul}]/u.test(text);
   const fromDOM = { mode: 'hidden' };
@@ -104,7 +105,7 @@ globalThis.VersoVideoTracks = function ({ translate, warn, recovered }) {
     clearFailure(session);
     track.removeEventListener?.('cuechange', session.update);
     session.observer?.disconnect();
-    video.removeEventListener('seeked', session.update);
+    video.removeEventListener('seeked', session.seek);
     video.removeEventListener('emptied', session.release);
     clear(session);
     if (session.activated && track.mode === 'hidden' && !cloneActive(video)) track.mode = 'disabled';
@@ -141,43 +142,76 @@ globalThis.VersoVideoTracks = function ({ translate, warn, recovered }) {
     if (line.textContent !== text) line.textContent = text;
   }
 
-  async function request(session, texts) {
-    texts.forEach((text) => session.pending.add(text));
+  function phrase(text, previous = '') {
+    const hint = text.length <= 120 ? previous.slice(-120) : '';
+    return { text, hint, key: hint ? hint + '\0' + text : text };
+  }
+
+  // Keep the original cue, never the temporarily rendered translation. Only
+  // use a preceding line already selected for translation in this session.
+  function cuePhrase(session, cue, previous) {
+    const text = source(session, cue);
+    if (!text || (!english(session.track) && !looksEnglish(text))) return;
+    const prior = previous && session.phrases.get(previous);
+    const adjacent = prior && previous.endTime <= cue.startTime &&
+      cue.startTime - previous.endTime < 1.5 && source(session, previous) === prior.text;
+    const item = phrase(text, adjacent ? prior.text : '');
+    session.phrases.set(cue, item);
+    return item;
+  }
+
+  function cached(session, cue) {
+    const item = session.phrases.get(cue);
+    if (item && item.text === source(session, cue)) return session.cache.get(item.key);
+  }
+
+  async function request(session, items) {
+    for (const item of items) session.pending.add(item.key);
     try {
-      const results = await translate(texts);
+      const results = await translate(items.map(i => i.text), items.map(i => i.hint));
       if (sessions.get(session.video) !== session) return;
-      texts.forEach((text, index) => {
+      items.forEach((item, index) => {
         const result = results?.[index]?.trim();
-        if (result) session.cache.set(text, result);
+        if (result) session.cache.set(item.key, result);
       });
       while (session.cache.size > 300) session.cache.delete(session.cache.keys().next().value);
-      if (texts.some((text) => !session.cache.has(text))) throw new Error('没有收到完整的译文');
+      if (items.some(item => !session.cache.has(item.key))) throw new Error('没有收到完整的译文');
       if (session.retry && session.retry <= Date.now()) {
-        session.retry = 0;
+        session.retry = session.backoff = 0;
         clearFailure(session);
       }
     } catch (error) {
       if (sessions.get(session.video) !== session) return;
-      session.retry = Date.now() + 5000;
-      if (!failures.size) warn?.(`字幕翻译失败：${error.message}`);
+      const delay = Verso.captionDelay(error);
+      if (delay) blockedUntil = Math.max(blockedUntil, Date.now() + delay);
+      // Keep the initial two recovery probes at five seconds, then back off.
+      session.backoff = Math.min((session.backoff || 1250) * 2, 60000);
+      session.retry = Math.max(blockedUntil, Date.now() + (delay || Math.max(5000, session.backoff)));
+      if (!failures.size) warn?.('字幕翻译失败：' + error.message);
       failures.add(session);
     } finally {
-      texts.forEach((text) => session.pending.delete(text));
+      for (const item of items) session.pending.delete(item.key);
     }
     session.update();
   }
 
-  function prefetch(session, active) {
-    if (Date.now() < session.retry || session.pending.size >= 24) return;
-    const { video, track, cache, pending } = session;
-    const cues = track.cues;
-    // 直播会插入、删除 cue。每次按当前播放位置定位，拖动后无需从头遍历。
+  // Live tracks can insert or remove cues. Look up the current position
+  // without scanning the whole track or holding on to removed cues.
+  function afterStart(cues, time) {
     let low = 0, high = cues.length;
     while (low < high) {
       const mid = (low + high) >> 1;
-      if (cues[mid].startTime <= video.currentTime) low = mid + 1;
+      if (cues[mid].startTime <= time) low = mid + 1;
       else high = mid;
     }
+    return low;
+  }
+
+  function prefetch(session, active) {
+    if (Date.now() < Math.max(session.retry, blockedUntil) || session.pending.size >= 24) return;
+    const { video, track, cache, pending } = session;
+    const cues = track.cues;
+    const low = afterStart(cues, video.currentTime);
     const candidates = [...active];
     // Pausing must not send unseen dialogue. Limit sparse tracks by viewing time as well as cue count.
     if (!video.paused && !video.ended) {
@@ -186,15 +220,22 @@ globalThis.VersoVideoTracks = function ({ translate, warn, recovered }) {
         candidates.push(cues[i]);
       }
     }
-    const texts = new Set();
+    const needed = new Map();
     for (const [index, cue] of candidates.entries()) {
-      if (!texts.size && index >= active.length + 3) break;
-      const text = source(session, cue);
-      if (!text || cache.has(text) || pending.has(text)) continue;
-      if (!english(track) && !looksEnglish(text)) continue;
-      texts.add(text);
+      if (!needed.size && index >= active.length + 3) break;
+      let position = low - active.length + index;
+      // At a cue boundary activeCues and currentTime can be one tick apart.
+      // Locate the actual cue before assigning a new cache key.
+      if (cues[position] !== cue) {
+        position = afterStart(cues, cue.startTime) - 1;
+        while (position > 0 && cues[position] !== cue && cues[position - 1].startTime === cue.startTime) position--;
+      }
+      const previous = cues[position] === cue && position > 0 ? cues[position - 1] : null;
+      const item = cuePhrase(session, cue, previous);
+      if (!item || cache.has(item.key) || pending.has(item.key)) continue;
+      needed.set(item.key, item);
     }
-    if (texts.size) request(session, [...texts]);
+    if (needed.size) request(session, [...needed.values()]);
   }
 
   function update(session) {
@@ -209,11 +250,18 @@ globalThis.VersoVideoTracks = function ({ translate, warn, recovered }) {
       restore(session);
       coverClone(session, false);
       if (line.length > 1500 || !looksEnglish(line)) return clear(session);
-      const text = session.cache.get(line);
-      if (!text && !session.pending.has(line) && session.pending.size < 2 && Date.now() >= session.retry) {
-        request(session, [line]);
+      const active = [...(track.activeCues || [])];
+      if (track.cues?.length) prefetch(session, active);
+      const match = active.map(cue => session.phrases.get(cue)).find(item => item?.text === line);
+      if (session.lineItem?.text !== line) {
+        const previous = Date.now() - session.lastSeen < 1500 ? session.lineItem?.text : '';
+        session.lineItem = phrase(line, previous);
       }
-      if (track.cues?.length) prefetch(session, [...(track.activeCues || [])]);
+      session.lastSeen = Date.now();
+      const item = match || session.lineItem;
+      const text = session.cache.get(item.key);
+      if (!text && !session.pending.has(item.key) && session.pending.size < 2 &&
+          Date.now() >= Math.max(session.retry, blockedUntil)) request(session, [item]);
       coverBox(session, text ? box : null);
       return overlay(session, text);
     }
@@ -234,7 +282,7 @@ globalThis.VersoVideoTracks = function ({ translate, warn, recovered }) {
       for (const cue of active) {
         if (session.edits.has(cue)) continue;
         const text = source(session, cue);
-        const result = session.cache.get(text);
+        const result = cached(session, cue);
         if (!result) continue;
         const rendered = result.replace(/&/g, '&amp;').replace(/</g, '&lt;');
         session.edits.set(cue, { raw: cue.text, rendered, text });
@@ -244,7 +292,7 @@ globalThis.VersoVideoTracks = function ({ translate, warn, recovered }) {
       restore(session);
       const text = active.map((cue) => {
         const text = source(session, cue);
-        return session.cache.get(text) || (session.retry ? text : '');
+        return cached(session, cue) || (session.retry || Date.now() < blockedUntil ? text : '');
       }).filter(Boolean).join('\n');
       coverClone(session, !!text && cloneActive(video) && document.fullscreenElement !== video);
       overlay(session, text);
@@ -280,12 +328,13 @@ globalThis.VersoVideoTracks = function ({ translate, warn, recovered }) {
         if (session) release(session);
         session = {
           video, track, src: video.currentSrc, activated: track.mode === 'disabled',
-          edits: new Map(), plain: new WeakMap(), cache: new Map(), pending: new Set(),
-          retry: 0, update: () => update(session), release: () => release(session)
+          edits: new Map(), plain: new WeakMap(), phrases: new WeakMap(), cache: new Map(), pending: new Set(),
+          retry: 0, update: () => update(session), release: () => release(session),
+          seek: () => { session.lineItem = null; update(session); }
         };
         sessions.set(video, session);
         track.addEventListener?.('cuechange', session.update);
-        video.addEventListener('seeked', session.update);
+        video.addEventListener('seeked', session.seek);
         video.addEventListener('emptied', session.release);
         if (session.activated) track.mode = 'hidden';
       }
@@ -315,6 +364,7 @@ globalThis.VersoVideoTracks = function ({ translate, warn, recovered }) {
 
   function hide() {
     enabled = false;
+    if (blockedUntil === Infinity) blockedUntil = 0;
     clearInterval(timer);
     timer = 0;
     document.removeEventListener('loadedmetadata', scan, true);
@@ -328,5 +378,12 @@ globalThis.VersoVideoTracks = function ({ translate, warn, recovered }) {
     }
   }
 
-  return { start, hide, destroy: hide };
+  function connectionChanged() {
+    blockedUntil = 0;
+    if (!enabled) return;
+    for (const session of sessions.values()) release(session);
+    scan();
+  }
+
+  return { start, hide, connectionChanged, destroy: hide };
 };

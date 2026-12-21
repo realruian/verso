@@ -139,8 +139,14 @@
         return { error };
       }
       if (!response.ok) {
-        const seconds = Number(response.headers?.get('retry-after'));
-        return { status: response.status, wait: seconds > 0 ? Math.min(seconds * 1000, 10000) : delay };
+        const header = String(response.headers?.get('retry-after') ?? '').trim();
+        let retryAfterMs = 0;
+        if (header) {
+          const ms = /^\d+(?:\.\d+)?$/.test(header) ? Number(header) * 1000 : Date.parse?.(header) - Date.now();
+          if (Number.isFinite(ms) && ms > 0) retryAfterMs = Math.ceil(ms);
+        }
+        // Captions wait on the player clock, so pass the full server delay back.
+        return { status: response.status, retryAfterMs, wait: retryAfterMs ? Math.min(retryAfterMs, 10000) : delay };
       }
       try { return { ok: true, data: await response.json() }; }
       catch (error) {
@@ -165,9 +171,10 @@
       }
       const retryable = response.status === 429 || response.status === 408 || response.status >= 500;
       if (!retry || !retryable || attempt >= 3) {
-        if (response.status === 429) throw new Error(`${label}请求过于频繁，请稍后重试`);
-        if (response.status === 401 || response.status === 403) throw new Error(`${label}拒绝访问（${response.status}），请检查密钥`);
-        throw new Error(`${label}暂时不可用（${response.status}）`);
+        const { status, retryAfterMs } = response;
+        const message = status === 429 ? `${label}请求过于频繁，请稍后重试` : status === 401 || status === 403
+          ? `${label}拒绝访问（${status}），请检查密钥` : `${label}暂时不可用（${status}）`;
+        throw Object.assign(new Error(message), { status, retryAfterMs });
       }
       if (response.status !== 429) await sleep(response.wait, signal);
       delay *= 2;

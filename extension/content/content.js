@@ -1590,13 +1590,14 @@
   let videoWarned = false;
   let videoGeneration = 0;
   const videoTracks = youtubePage ? null : VersoVideoTracks({
-    async translate(texts) {
+    async translate(texts, previousLines) {
       const generation = videoGeneration;
       const result = await send({
         type: 'VERSO_TRANSLATE_TEXTS', kind: 'subtitle', engine: videoEngine, target: videoLanguage,
-        context: { host: location.hostname }, texts: texts.map(escapeHTML)
+        context: { host: location.hostname, previousLines }, texts: texts.map(escapeHTML)
       });
-      if (result?.error || result?.translations?.length !== texts.length) throw new Error(result?.error || '翻译服务连接中断');
+      if (result?.error) throw ui.captionError(result);
+      if (result?.translations?.length !== texts.length) throw new Error('翻译服务连接中断');
       if (result.notice && generation === videoGeneration && !videoWarned && videoActive) {
         videoWarned = true;
         toast.show(result.notice, 'warn');
@@ -2048,7 +2049,8 @@
     if (area !== 'local') return;
     if (changes.themeColor && window === top) toast.setThemeColor(changes.themeColor.newValue);
     if (changes.uiLanguage && window === top) toast.setLanguage(changes.uiLanguage.newValue);
-    const aiChanged = ['aiModel', 'aiBase', 'aiKey', 'glossary'].some(key => key in changes);
+    const connectionChanged = ['aiModel', 'aiBase', 'aiKey'].some(key => key in changes);
+    const aiChanged = connectionChanged || 'glossary' in changes;
     const preset = changes.useRecommendedGlossary;
     const presetChanged = preset && (preset.oldValue === false) !== (preset.newValue === false);
     const pageAIChanged = aiChanged || (presetChanged && target === 'zh-CN');
@@ -2062,7 +2064,8 @@
     if (mode === 'idle' && changes.target?.newValue) target = changes.target.newValue;
     const subtitleEngine = changes.subtitleEngine && 'ai';
     const subtitleAIChanged = aiChanged || (presetChanged && subtitleTarget() === 'zh-CN');
-    if (subtitleEngine || subtitleAIChanged) subtitles?.setEngine(subtitleEngine, subtitleAIChanged);
+    if (subtitleEngine || subtitleAIChanged) subtitles?.setEngine(subtitleEngine, subtitleAIChanged, connectionChanged);
+    if (connectionChanged) videoTracks?.connectionChanged();
     if (subtitleEngine || changes.target) setVideo(videoActive, subtitleEngine);
     if (mode === 'idle' && !changes.display && !changes.scope) return;
     const next = {};

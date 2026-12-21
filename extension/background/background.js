@@ -275,8 +275,14 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
       tabState(message.tabId).then(reply);
       return true;
     case 'VERSO_TRANSLATE_TEXTS':
-      translate(message, sender)
-        .then(reply, (error) => reply({ error: error.message }));
+      translate(message, sender).then(reply, error => {
+        const result = { error: error.message };
+        if (message.kind === 'subtitle' && Number.isInteger(error.status)) {
+          result.status = error.status;
+          if (error.retryAfterMs > 0) result.retryAfterMs = error.retryAfterMs;
+        }
+        reply(result);
+      });
       return true;
     case 'VERSO_CANCEL':
       for (const job of requests.get(sender.tab?.id) || []) {
