@@ -46,7 +46,7 @@ function extension(browserLanguage = 'zh-CN') {
     commands: { onCommand: command },
     scripting: { async executeScript({ target, files }) { injected.push(target.tabId); calls.push([...files]); } },
     runtime: {
-      getContexts: async () => [],
+      getContexts: async () => [], sendMessage: async () => {},
       getManifest: () => manifest, getURL: path => 'chrome-extension://verso/' + path,
       onStartup: startup, onInstalled: installed, openOptionsPage() {},
       onMessage: { addListener(fn) { receive = fn; } }
@@ -326,4 +326,48 @@ test('嵌入页面一直未就绪时从主页面启动，迟到的注入不重�
   finish();
   await settle();
   assert.equal(calls.filter(call => call.message?.type === 'VERSO_TRANSLATE').length, 1);
+});
+
+test('主框架可响应时合并子框架失败，弹窗、工具栏和快捷键使用同一状态', async () => {
+  const { send, toolbar, statuses, command, calls, runtime } = extension();
+  const updates = [];
+  runtime.sendMessage = async message => updates.push(message);
+  const main = { mode: 'translated', target: 'ja', total: 2, completed: 2, failed: 0, captions: true, hasFrames: true };
+  statuses.set(17, main);
+  const query = () => send({ type: 'VERSO_GET_STATE', tabId: 17 });
+  await send({ type: 'VERSO_PROGRESS', state: { ...main, completed: 1, mode: 'translating' } });
+  const child = { mode: 'error', total: 3, completed: 2, failed: 1, error: '超时', message: '1 段未完成' };
+  await send({ type: 'VERSO_PROGRESS', state: child }, 7);
+  const counts = s => [s.mode, s.total, s.completed, s.failed, s.error, s.captions];
+  assert.deepEqual(counts(await query()), ['error', 5, 4, 1, '超时', true]);
+  await send({ type: 'VERSO_PROGRESS', state: main });
+  assert.deepEqual(counts(toolbar.get(17)), counts(await query()));
+  assert.equal(updates.at(-1).tabId, 17);
+  assert.deepEqual(counts(updates.at(-1).state), counts(await query()));
+  await command.fire(toggle, { id: 17 });
+  const start = calls.at(-1).message;
+  assert.equal(start.type, 'VERSO_TRANSLATE');
+  assert.equal(start.retryOnly, true);
+  assert.equal(start.target, 'ja');
+  await send({ type: 'VERSO_PROGRESS', state: { ...child, mode: 'idle' } }, 7);
+  assert.deepEqual(counts(updates.at(-1).state), counts(await query()));
+  assert.equal((await query()).total, 2);
+});
+
+test('后台休眠后从现有隔离脚本恢复子框架，原文模式优先于旧错误', async () => {
+  const { send, statuses, scripting } = extension();
+  const main = { mode: 'translated', total: 2, completed: 2, hasFrames: true, target: 'fr' };
+  statuses.set(17, main);
+  scripting.executeScript = async ({ target }) => {
+    assert.deepEqual([target.tabId, target.allFrames], [17, true]);
+    return [{ frameId: 0, result: main }, { frameId: 2, result: { mode: 'error', total: 1, failed: 1, error: '401' } },
+      { frameId: 3, result: null }];
+  };
+  const query = () => send({ type: 'VERSO_GET_STATE', tabId: 17 });
+  const recovered = await query();
+  assert.deepEqual([recovered.mode, recovered.total, recovered.error], ['error', 3, '401']);
+  statuses.set(17, { ...main, mode: 'original' });
+  assert.equal((await query()).mode, 'original');
+  statuses.set(17, { ...main, mode: 'stale' });
+  assert.equal((await query()).mode, 'stale');
 });

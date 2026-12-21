@@ -150,6 +150,7 @@
 
   function state() {
     return {
+      hasFrames: window === top && window.length > 0,
       mode: stale ? 'stale' : mode, total, completed, failed, target, display, scope, message, blockedFrames,
       error: !stale && mode === 'error' ? lastError : '', notice: stale ? '' : notice,
       reducedMotion: !!reducedMotion?.matches, backgroundBusy: backgroundBusy(),
@@ -1123,6 +1124,22 @@
   const toast = (() => {
     let host, box, face, badge, label, select, current, announce, fix, close, timer, busyTimer;
     let view, queuedCaption;
+    let childFailed = 0, childError = '', childBusy = false;
+    function children(status) {
+      const previous = childFailed, wasBusy = childBusy;
+      childFailed = status.failed;
+      childError = status.error;
+      childBusy = status.busy;
+      if (stale || !active() || mode === 'translating') return;
+      if (childFailed && previous !== childFailed) show(lastError || childError, 'error', true);
+      else if (previous && !childFailed && view?.page && view.kind === 'error') {
+        if (failed) show(lastError, 'error', true);
+        else if (childBusy) show('正在重试…', 'busy', true);
+        else show('翻译完成', 'success', true);
+      } else if (wasBusy && !childBusy && !childFailed && !failed && (busyTimer || (view?.page && view.kind === 'busy'))) {
+        show('翻译完成', 'success', true);
+      }
+    }
     let dismissed = false;
     const defaultColor = VersoAppearance.normalize({}).themeColor;
     let themeColor;
@@ -1388,7 +1405,9 @@
 
     async function recover() {
       if (view?.action === 'retry') {
-        if (mode === 'error' && !stale) retry();
+        if (stale) return;
+        if (childFailed) await send({ type: 'VERSO_RETRY_FRAMES', target }).catch(() => {});
+        else if (mode === 'error') retry();
       } else if (view?.action === 'reload') {
         location.reload();
       } else if (view?.action === 'services') {
@@ -1402,6 +1421,10 @@
 
     function show(text, kind, page = false) {
       if (window !== top) return;
+      if (page && (kind === 'success' || kind === 'done')) {
+        if (childFailed) { text = childError; kind = 'error'; }
+        else if (childBusy) { text = '翻译中'; kind = 'busy'; }
+      }
       if (kind === 'busy') {
         dismissed = false;
         queuedCaption = null;
@@ -1422,7 +1445,7 @@
       if (kind === 'busy' && !box?.classList.contains('on')) {
         busyTimer = setTimeout(() => {
           busyTimer = 0;
-          if (mode === 'translating') present(text, kind, page);
+          if (mode === 'translating' || childBusy) present(text, kind, page);
         }, 150);
         return;
       }
@@ -1431,7 +1454,7 @@
 
     function present(text, kind, page) {
       build();
-      view = { text, kind, page, count: failed };
+      view = { text, kind, page, count: failed + childFailed };
       const to = select.parentElement;
       if (!pickerOpen()) {
         to.hidden = !page || !['busy', 'success', 'language'].includes(kind);
@@ -1450,8 +1473,8 @@
     }
 
     function update() {
-      if (view?.page && view.kind === 'error' && mode === 'error' && failed && view.count !== failed) {
-        view.count = failed;
+      if (view?.page && view.kind === 'error' && mode === 'error' && failed && view.count !== failed + childFailed) {
+        view.count = failed + childFailed;
         copy();
         return;
       }
@@ -1464,7 +1487,7 @@
     }
 
     function dismiss() {
-      if (view?.page && mode === 'translating') dismissed = true;
+      if (view?.page && (mode === 'translating' || childBusy)) dismissed = true;
       hide();
     }
 
@@ -1492,7 +1515,7 @@
       host = box = null;
     }
 
-    return { show, update, hide, destroy, setThemeColor, setLanguage, clearCaption };
+    return { show, update, hide, destroy, setThemeColor, setLanguage, clearCaption, children };
   })();
 
   // 普通网页不加载 YouTube 字幕模块。字幕层的 DOM 更新不触发网页翻译。
@@ -2008,9 +2031,14 @@
         }
         reply({ ok: true });
         break;
+      case 'VERSO_CHILD_STATUS':
+        if (window === top) toast.children(request);
+        reply({ ok: true });
+        break;
       case 'VERSO_TRANSLATE':
         if (!stale && mode === 'error' && request.target === target) retry();
-        else start(request);
+        else if (!request.retryOnly) start(request);
+        else report(undefined, true); // A different frame failed. Leave completed siblings untouched.
         reply({ ok: true });
         break;
       case 'VERSO_SET_MODE':
@@ -2217,6 +2245,6 @@
         return false;
       }
     },
-    shutdown
+    status: state, shutdown
   };
 })();

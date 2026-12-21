@@ -69,7 +69,7 @@ async function popup({
       }
     },
     progress(state, id = 7, frameId = 0) {
-      receive({ type: 'VERSO_PROGRESS', state }, { tab: { id }, frameId });
+      receive({ type: 'VERSO_TAB_PROGRESS', state, tabId: id }, frameId ? { tab: { id }, frameId } : {});
     }
   };
   const chrome = {
@@ -122,7 +122,7 @@ test('检测慢框架不阻塞翻译按钮，探测完成只显示字幕行', as
   assert.equal(p.$('#target').value, 'fr');
 });
 
-test('初始化和切换原文时，旧查询不能覆盖当前标签主框架的新进度', async () => {
+test('初始化和切换原文时，旧查询不能覆盖当前标签合并后的新进度', async () => {
   const first = deferred(), second = deferred();
   const pending = [first.promise, second.promise];
   const p = await popup({ status: () => pending.shift() });
@@ -295,4 +295,19 @@ test('启动确认丢失后恢复按钮，迟到的成功消息不关闭弹窗�
   button.dispatchEvent(new Event('click'));
   await settle();
   assert.equal(p.closed, true);
+});
+
+test('子框架失败的合并状态提供同语言重试，不误把换语言当成补译', async () => {
+  const p = await popup();
+  p.progress({ mode: 'error', target: 'ja', failed: 1, error: '超时', total: 5, completed: 4 });
+  assert.match(p.$('#status').textContent, /1 段.*超时/);
+  p.$('#primary').dispatchEvent(new Event('click'));
+  await settle();
+  assert.equal(p.commands[0].retryOnly, true);
+  assert.equal(p.commands[0].target, 'ja');
+  p.$('#target').value = 'fr';
+  p.$('#target').dispatchEvent(new Event('change'));
+  await settle();
+  assert.equal(p.commands[1].target, 'fr');
+  assert.ok(!p.commands[1].retryOnly);
 });

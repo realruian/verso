@@ -305,7 +305,7 @@ test('旧密钥请求的迟到失败不能覆盖新设置的在途任务或暂�
 });
 
 test('长网页占满并发时，实时字幕和当前视口先于排队的预取内容', async () => {
-  const engine = 'ai', limit = 16;
+  const engine = 'ai', limit = 15;
   const { context, run } = setup(texts => texts.map(t => '译' + t));
   const fetch = context.fetch;
   const started = [], release = [];
@@ -323,9 +323,10 @@ test('长网页占满并发时，实时字幕和当前视口先于排队的预�
   await settle();
   const caption = run(['cue'], 'subtitle', {}, engine);
   await settle();
-  assert.equal(started.length, limit);
-  release.shift()();
+  assert.equal(started.length, limit + 1);
+  assert.equal(started.at(-1), 'cue');
   await caption;
+  release.shift()();
   await settle();
   assert.deepEqual(started.slice(limit), ['cue', 'viewport', 'prefetch']);
   for (const resume of release) resume();
@@ -402,7 +403,7 @@ test('连接测速实际请求固定短句，不使用正文、术语、缓存�
 });
 
 test('测速不计入队列等待时间，网络超时与网页一致', async () => {
-  const size = 16;
+  const size = 15;
   const { context } = setup(() => ['译文']);
   const provider = context.VersoProviders;
   const config = await context.Verso.settings();
@@ -593,7 +594,7 @@ test('释放单个标签页不影响其他页面共享的请求，最后一个�
 });
 
 test('拥塞时撤销排队中的翻译，不占用后续名额或触发补译', async () => {
-  const engine = 'ai', limit = 16;
+  const engine = 'ai', limit = 15;
   const p = setup(items => items);
   const fetch = p.context.fetch, release = [];
   p.context.fetch = (...args) => new Promise(resolve => release.push(() => resolve(fetch(...args))));
@@ -1008,4 +1009,28 @@ test('按实际请求地址和发出的模型归集用量，旧总数不归给�
     assert.equal(Object.values(byService).reduce((sum, part) => sum + part[key], 0), total[key]);
   }
   assert.doesNotMatch(JSON.stringify(session), /private|example|different-model|test-only|deepseek\.com/);
+});
+
+test('预取与前台请求均不能占用最后一个字幕名额，总峰值不超过 16', async () => {
+  const { context } = setup(() => []);
+  const gate = context.VersoTransport.aiGate;
+  const started = [], releases = [];
+  const job = (name, kind = 'page', prefetch = false) => gate(() => {
+    started.push(name);
+    return new Promise(resolve => releases.push(() => resolve({ ok: true })));
+  }, { kind, prefetch });
+  const work = Array.from({ length: 18 }, (_, i) => job(i, 'page', true));
+  work.push(job('visible'), job('cue1', 'subtitle'), job('cue2', 'subtitle'));
+  await settle();
+  assert.equal(started.length, 16);
+  assert.equal(started.at(-1), 'cue1');
+  releases.shift()();
+  await settle();
+  assert.equal(started.at(-1), 'cue2');
+  while (releases.length) {
+    releases.shift()();
+    await settle();
+  }
+  await Promise.all(work);
+  assert.deepEqual(started.slice(17), ['visible', 15, 16, 17]);
 });

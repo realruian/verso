@@ -607,6 +607,40 @@
     await until(() => statusOfPage().mode === 'translated' && other.textContent.includes('訳'));
     check('重试只请求缺失的段落', JSON.stringify(calls.at(-1).texts) === '["Plain text"]');
   }
+  async function childErrors() {
+    fixture.innerHTML = '<p>Already translated in main frame.</p>';
+    const attach = Element.prototype.attachShadow;
+    let root, retries = 0;
+    Element.prototype.attachShadow = function (options) {
+      const shadow = attach.call(this, options);
+      if (this.localName === 'verso-toast') root = shadow;
+      return shadow;
+    };
+    const send = chrome.runtime.sendMessage;
+    chrome.runtime.sendMessage = async req => {
+      if (req.type === 'VERSO_RETRY_FRAMES' && req.target === 'zh-CN') retries++;
+      return send(req);
+    };
+    try {
+      start();
+      await until(() => root && statusOfPage().mode === 'translated' && fixture.innerText.includes('译'));
+      const attempts = calls.length;
+      message('VERSO_CHILD_STATUS', { failed: 1, error: '超时', busy: false });
+      const bar = root.querySelector('.bar'), fix = root.querySelector('.fix');
+      check('嵌入页失败时主页面给出失败数与重试入口', bar.matches('.on.error')
+        && /1 段.*超时/.test(bar.querySelector('.status').textContent) && !fix.hidden);
+      fix.click();
+      await until(() => retries === 1);
+      message('VERSO_TRANSLATE', { retryOnly: true, target: 'zh-CN' });
+      message('VERSO_CHILD_STATUS', { failed: 0, busy: true });
+      check('子框架重试不重新扫描主页面', statusOfPage().mode === 'translated' && bar.matches('.on.busy'));
+      message('VERSO_CHILD_STATUS', { failed: 0, busy: false });
+      check('子框架恢复时清除重试状态，主页面未追加请求', bar.matches('.on.success') && fix.hidden && calls.length === attempts);
+    } finally {
+      Element.prototype.attachShadow = attach;
+      chrome.runtime.sendMessage = send;
+    }
+  }
   async function removedErrors() {
     fixture.innerHTML = '<p>Article text</p><p>Temporary card</p><p>Another card</p>';
     const [article, first, last] = fixture.children;
@@ -925,7 +959,7 @@
     return { count, scanMs: +scan.toFixed(1), switchProbeMs: +switchMs.toFixed(1), requests: calls.length, statusMs: +statusMs.toFixed(2) };
   }
   (async () => {
-    const scenarios = { regression, latency, bench: benchmark, lazy, sidebar, fling, late, recycle, empty, fields, dynamic, repeated, areas, topics, interrupt, churn, retry, removedErrors, mirroredHeadings, reading, viewport, services, toast, speed, position, memory };
+    const scenarios = { regression, latency, bench: benchmark, lazy, sidebar, fling, late, recycle, empty, fields, dynamic, repeated, areas, topics, interrupt, churn, retry, childErrors, removedErrors, mirroredHeadings, reading, viewport, services, toast, speed, position, memory };
     // 导航到新文档，使每个场景独占顶层视口，避免滚动位置、脚本单例和计时器串扰。
     const suite = new URLSearchParams(location.search).get('suite');
     const key = 'verso-test-results';

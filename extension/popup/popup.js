@@ -149,7 +149,7 @@ function render() {
 }
 
 async function refreshPage() {
-  // 主框架的进度推送会替换 page。查询期间若收到新进度，丢弃旧快照。
+  // 后台合并的进度推送会替换 page。查询期间若收到新进度，丢弃旧快照。
   const before = page;
   const state = await send({ type: 'VERSO_GET_STATE', tabId: tab.id });
   if (page === before && state?.mode) {
@@ -225,7 +225,7 @@ async function load() {
 }
 
 chrome.runtime.onMessage.addListener((message, sender) => {
-  if (!settings || message?.type !== 'VERSO_PROGRESS' || !tab || sender.tab?.id !== tab.id || sender.frameId) return;
+  if (!settings || message?.type !== 'VERSO_TAB_PROGRESS' || !tab || message.tabId !== tab.id || sender.tab) return;
   if (message.state.mode !== 'translated' || page.mode !== 'translated') successHidden = false;
   // An unrelated progress report must not erase a failed user command.
   page = message.state;
@@ -276,7 +276,7 @@ ui.resolve.addEventListener('click', async () => {
 
 ui.primary.addEventListener('click', async () => {
   if (page.mode === 'idle' || page.mode === 'error' || page.mode === 'stale') {
-    if (await action('VERSO_START', { target: ui.target.value })) window.close();
+    if (await action('VERSO_START', { target: ui.target.value, retryOnly: page.mode === 'error' && page.failed > 0 })) window.close();
     return;
   }
   const mode = page.mode === 'original' ? 'translated' : 'original';

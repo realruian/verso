@@ -42,7 +42,7 @@
       tabs: { query: async () => [{ id: 1, url: 'https://www.youtube.com/watch?v=fixture' }] },
       runtime: {
         getURL: path => new URL('../' + path, document.baseURI).href,
-        onMessage: { addListener: fn => { window.progress = state => fn({ type: 'VERSO_PROGRESS', state }, { tab: { id: 1 } }); } },
+        onMessage: { addListener: fn => { window.progress = state => fn({ type: 'VERSO_TAB_PROGRESS', tabId: 1, state }, {}); } },
         sendMessage: async ({ type }) => type === 'VERSO_GET_STATE' ? { mode: 'idle', captions: false } : { ok: true }
       }
     };

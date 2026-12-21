@@ -34,9 +34,12 @@
 
   // 同一服务的网页共用一个限流窗口。字幕保留优先权，仍受服务总并发上限约束。
   function limiter(size) {
-    let active = 0, capacity = size, successes = 0, resumeAt = 0, timer = 0;
+    let active = 0, nonCaptions = 0, capacity = size, successes = 0, resumeAt = 0, timer = 0;
     const waiting = new Set(), preloads = new Set(), captions = new Set();
 
+    // Keep one slot for a cue that arrives after page work has already started.
+    // Captions still count against the global ceiling and the 429 recovery window.
+    const pageRoom = () => active < capacity && nonCaptions < size - 1;
     function drain() {
       for (const resume of captions) {
         if (active >= size) break;
@@ -54,7 +57,7 @@
       }
       for (const queue of [waiting, preloads]) {
         for (const resume of queue) {
-          if (active >= capacity) return;
+          if (!pageRoom()) return;
           resume();
         }
       }
@@ -63,13 +66,17 @@
     return async (task, { kind, signal, prefetch } = {}) => {
       signal?.throwIfAborted();
       const realtime = kind === 'subtitle';
-      const available = realtime ? active < size : active < capacity && !waiting.size && Date.now() >= resumeAt;
-      if (available) active++;
+      const available = realtime ? active < size : pageRoom() && !waiting.size && Date.now() >= resumeAt;
+      const claim = () => {
+        active++;
+        if (!realtime) nonCaptions++;
+      };
+      if (available) claim();
       else await new Promise((resolve, reject) => {
         const queue = realtime ? captions : prefetch ? preloads : waiting;
         const resume = () => {
           queue.delete(resume);
-          active++;
+          claim();
           signal?.removeEventListener('abort', cancel);
           resolve();
         };
@@ -97,6 +104,7 @@
         return result;
       } finally {
         active--;
+        if (!realtime) nonCaptions--;
         drain();
       }
     };

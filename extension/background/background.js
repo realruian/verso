@@ -26,17 +26,20 @@ async function translate(message, sender) {
 
 const idle = () => ({ mode: 'idle', total: 0, completed: 0, failed: 0, target: '', message: '', blockedFrames: 0 });
 
-function merged(tabId) {
-  const frames = tabFrames.get(tabId);
-  if (!frames?.size) return idle();
+function merged(tabId, liveMain) {
+  const frames = new Map(tabFrames.get(tabId));
+  if (liveMain) frames.set(0, liveMain);
+  if (!frames.size) return idle();
   const states = [...frames.values()];
   const main = frames.get(0) || states[0];
-  const sum = (key) => states.reduce((total, state) => total + (state[key] || 0), 0);
-  const mode = states.some((state) => state.mode === 'translating') ? 'translating'
-    : states.some((state) => state.mode === 'error' && state.failed) ? 'error'
-    : main.mode;
-  const message = mode === main.mode ? main.message : (states.find((state) => state.mode === mode)?.message || main.message);
-  return { ...main, mode, message, backgroundBusy: states.some(state => state.backgroundBusy),
+  if (states.length === 1 || ['original', 'idle', 'stale'].includes(main.mode)) return main;
+  const sum = key => states.reduce((total, state) => total + (state[key] || 0), 0);
+  const current = states.find(s => s.mode === 'translating')
+    || states.find(s => s.mode === 'error' && s.failed)
+    || states.find(s => s.mode === 'translated' && s.message === '已翻译可见内容，滚动时自动继续')
+    || states.find(s => s.mode === 'translated' && s.total) || main;
+  return { ...main, mode: current.mode, message: current.message, error: current.error,
+    backgroundBusy: states.some(state => state.backgroundBusy),
     total: sum('total'), completed: sum('completed'), failed: sum('failed') };
 }
 
@@ -45,9 +48,23 @@ function forget(tabId) {
   VersoToolbar.forget(tabId);
 }
 
-function updateToolbar(tabId) {
-  const state = merged(tabId);
+function updateToolbar(tabId, liveMain) {
+  const state = merged(tabId, liveMain);
+  // The popup listens only to this aggregate. Most of the time no popup is open.
+  chrome.runtime.sendMessage({ type: 'VERSO_TAB_PROGRESS', tabId, state }).catch(() => {});
   VersoToolbar.busy(tabId, state.mode === 'translating' || !!state.backgroundBusy, state);
+}
+
+// Subframes have no toast of their own. Relay only status, never their page text.
+function reportChildren(tabId) {
+  const children = [...(tabFrames.get(tabId) || [])].filter(([id]) => id).map(([, state]) => state);
+  const errors = children.filter(s => s.mode === 'error' && s.failed);
+  chrome.tabs.sendMessage(tabId, {
+    type: 'VERSO_CHILD_STATUS',
+    failed: errors.reduce((n, s) => n + s.failed, 0),
+    error: errors[0]?.error || errors[0]?.message || '',
+    busy: children.some(s => s.mode === 'translating')
+  }, { frameId: 0 }).catch(() => {});
 }
 
 function mainFrameStatus(tabId) {
@@ -91,16 +108,16 @@ async function inject(tabId) {
   }
 }
 
-async function startTranslation(tabId, target) {
+async function startTranslation(tabId, target, retryOnly = false) {
   const settings = await Verso.settings();
   await inject(tabId);
-  return translateFrames(tabId, target, settings);
+  return translateFrames(tabId, target, settings, retryOnly);
 }
 
-async function translateFrames(tabId, target, settings) {
+async function translateFrames(tabId, target, settings, retryOnly = false) {
   // 不带 frameId：同时发给所有已注入的框架
   await chrome.tabs.sendMessage(tabId, {
-    type: 'VERSO_TRANSLATE',
+    type: 'VERSO_TRANSLATE', retryOnly,
     target: target || settings.target,
     display: settings.display,
     scope: settings.scope,
@@ -114,9 +131,9 @@ async function setMode(tabId, mode) {
 }
 
 async function toggle(tabId) {
-  const status = await mainFrameStatus(tabId);
+  const status = await tabState(tabId, true);
   if (!status || status.mode === 'idle' || (status.mode === 'error' && !status.total)) return startTranslation(tabId);
-  if (status.mode === 'error' || status.mode === 'stale') return startTranslation(tabId, status.target);
+  if (status.mode === 'error' || status.mode === 'stale') return startTranslation(tabId, status.target, status.mode === 'error');
   return setMode(tabId, status.mode === 'original' ? 'translated' : 'original');
 }
 
@@ -125,9 +142,32 @@ function fail(tabId, error) {
   updateToolbar(tabId);
 }
 
-// 工具栏弹窗要显示的本页状态：直接问页面（上报有节流，可能慢一拍）；页面里没有脚本时用记下的状态（如注入失败的原因）
-async function tabState(tabId) {
-  return (await mainFrameStatus(tabId)) || (tabFrames.get(tabId)?.size ? merged(tabId) : idle());
+// Replace only the throttled main-frame report. A sleeping worker may have lost
+// all reports, so read existing isolated-world counters once, without reinjection.
+async function tabState(tabId, requireLive = false) {
+  const main = await mainFrameStatus(tabId);
+  if (requireLive && !main) return null; // The shortcut must inject again after navigation.
+  if (main?.hasFrames && !tabFrames.has(tabId) && !['idle', 'original', 'stale'].includes(main.mode)) {
+    let timer;
+    try {
+      const results = await Promise.race([
+        chrome.scripting.executeScript({
+          target: { tabId, allFrames: true }, injectImmediately: true,
+          func: () => globalThis.__verso?.status?.() || null
+        }),
+        new Promise(resolve => { timer = setTimeout(() => resolve([]), 250); })
+      ]);
+      if (results.length && !tabFrames.has(tabId)) {
+        const frames = new Map([[0, main]]);
+        for (const { frameId, result } of results) {
+          if (frameId && result && result.mode !== 'idle') frames.set(frameId, result);
+        }
+        tabFrames.set(tabId, frames);
+      }
+    } catch {} // An inaccessible or navigating frame must not block the main page.
+    finally { clearTimeout(timer); }
+  }
+  return merged(tabId, main);
 }
 
 const toggleId = 'toggle-translation';
@@ -211,7 +251,7 @@ async function openServices() {
 
 const actions = {
   VERSO_SET_SUBTITLES: (message) => setSubtitles(message.tabId, message.enabled),
-  VERSO_START: (message) => startTranslation(message.tabId, message.target),
+  VERSO_START: (message) => startTranslation(message.tabId, message.target, message.retryOnly === true),
   VERSO_SET_MODE: (message) => setMode(message.tabId, message.mode)
 };
 
@@ -245,14 +285,21 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
         const frames = tabFrames.get(tabId);
         frames?.delete(sender.frameId || 0);
         if (!frames?.size) tabFrames.delete(tabId);
-        updateToolbar(tabId);
+        updateToolbar(tabId, sender.frameId ? null : message.state);
+        if (sender.frameId) reportChildren(tabId);
         return false;
       }
       if (!tabFrames.has(tabId)) tabFrames.set(tabId, new Map());
       tabFrames.get(tabId).set(sender.frameId || 0, message.state);
       updateToolbar(tabId);
+      if (sender.frameId) reportChildren(tabId);
       return false;
     }
+    case 'VERSO_RETRY_FRAMES':
+      if (sender.frameId !== 0 || sender.tab?.id == null) return false;
+      chrome.tabs.sendMessage(sender.tab.id, { type: 'VERSO_TRANSLATE', target: message.target, retryOnly: true })
+        .then(() => reply({ ok: true }), () => reply({ ok: false }));
+      return true;
     case 'VERSO_CHANGE_TARGET':
       changeTarget(sender, message.target).then(() => reply({ ok: true }), (error) => reply({ error: error.message }));
       return true;
