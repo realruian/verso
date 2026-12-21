@@ -20,7 +20,7 @@ Verso translates web pages into **17 languages**. Read a translation below each 
 
 Pages and captions share one AI connection. New installations default to **DeepSeek’s official API**. Bring your own key or use a compatible OpenAI Chat Completions endpoint. Translation and connection tests may incur charges.
 
-**[2.7.0](https://github.com/realruian/verso/releases/tag/v2.7.0)** prioritizes the headline and opening paragraph, shows token usage by purpose and lets you reuse translations on selected public sites for 24 hours. Disk caching is off by default. This release includes the [2.6.3](https://github.com/realruian/verso/releases/tag/v2.6.3) fixes for embedded pages and caption scheduling. Extension permissions are unchanged.
+**[2.8.0](https://github.com/realruian/verso/releases/tag/v2.8.0)** shows cached headings and complete paragraphs as soon as they are ready. Text that scrolls into view moves ahead of queued prefetches. This release includes the caption retry and context fixes from [2.7.1](https://github.com/realruian/verso/releases/tag/v2.7.1). You can upgrade directly with no new permissions.
 
 ![Verso switches between bilingual, translation-only and original views of the travel story “At first light”](assets/page.webp)
 
@@ -40,7 +40,7 @@ Requires **Chrome 116 or later**.
 3. Save your API key under **Settings → Services → Manage connection**.
 4. On a web page, press <kbd>⌥ W</kbd> on macOS or <kbd>Alt + W</kbd> on Windows or Linux. Press it again to restore the original. You can also choose **Translate page** in the toolbar popup or use the page context menu.
 
-**Upgrading an existing installation.** You can upgrade directly to 2.7.0. Record any session counters you need, back up the existing folder and extract the new files into the same location. Reload Verso on the extensions page and refresh open tabs. If you use 2.5.x, [review the AI connection and billing changes](https://github.com/realruian/verso/releases/tag/v2.6.1). Version 2.6.0 removed Google Translate and cross-provider fallback.
+**Upgrading an existing installation.** You can upgrade directly to 2.8.0. Record any session counters you need, back up the existing folder and extract the new files into the same location. Reload Verso on the extensions page and refresh open tabs. If you use 2.5.x, [review the AI connection and billing changes](https://github.com/realruian/verso/releases/tag/v2.6.1). Version 2.6.0 removed Google Translate and cross-provider fallback.
 
 <details>
 <summary>Installation from source and keyboard shortcuts</summary>
@@ -113,9 +113,26 @@ Still from NASA’s [Down to Earth (07:52)](https://www.youtube.com/watch?v=DIkq
 
 ## Performance and evaluation
 
-**[2.7.1 and 2.8.0 test results](ACCEPTANCE-2.8.0.md)** (in Chinese). Version 2.7.1 stops repeated caption requests after authentication failures and uses context to distinguish short replies. Version 2.8.0 displays cached paragraphs sooner and prioritizes queued text as it scrolls into view. In 12 paired runs on one article with only the headings cached, median time to the translated headline fell from 640 ms to 24.5 ms. First visits showed no speedup.
+### Versions 2.7.1 and 2.8.0
 
-### Versions 2.6.3 and 2.7.0
+We alternated between versions on the same device, using the official `deepseek-flash` API to translate the same article into Simplified Chinese. Times are medians from the translation command to the text appearing on the page.
+
+| Reading scenario | 2.7.1 | 2.8.0 |
+| --- | ---: | ---: |
+| Only headings cached, time to headline, 12 runs each | 640 ms | **24.5 ms** |
+| Only headings cached, time to first paragraph, 12 runs each | 640 ms | 653 ms |
+| First visit, time to headline, 10 runs each | 715 ms | 743 ms |
+| Fully cached, time to headline, 2 runs each | 23 ms | 17 ms |
+
+The biggest improvement came when only part of the page was cached. First visits and body text showed no consistent speedup. Excluding cache warmup, each version made 46 requests and used 13,760 input tokens.
+
+With playback paused for 60 seconds, repeated simulated 401 or 403 responses led to 12 requests in 2.7.0 and one in each new version. Both new versions waited the full 30 seconds when instructed to do so by the simulated service.
+
+[Results and limitations](ACCEPTANCE-2.8.0.md) (in Chinese) · [Public samples](../tests/evaluation/README.md) · [Release checks](RELEASE_CHECKS.md) (in Chinese)
+
+<details>
+<summary>Performance in versions 2.6.3 and 2.7.0</summary>
+
 
 We alternated between the two versions on the same device, translating into Simplified Chinese with the official `deepseek-flash` API. Each page run started with an empty session and disk caching disabled. Latency is the median time from the page script receiving a command to writing the translation into the page.
 
@@ -130,6 +147,7 @@ We alternated between the two versions on the same device, translating into Simp
 The 9to5Mac test covered the titles and three selected paragraphs. Waiting for the first paragraph delayed the headline from 430.5 ms to 775 ms. In a text-only layout, finishing all three paragraphs took 246.5 ms longer. Neither version missed an item on the fixed corpus, but the 95th percentile for batch latency rose from 875 ms to 972 ms. These are small samples. Token savings do not directly predict cost savings.
 
 [Methods, translation checks and limitations](ACCEPTANCE-2.7.0.md) · [Public samples](../tests/evaluation/README.md) · [Release checks](RELEASE_CHECKS.md) (in Chinese)
+</details>
 
 <details>
 <summary>Previous evaluations (in Chinese)</summary>
