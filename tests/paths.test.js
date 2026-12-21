@@ -28,7 +28,8 @@ test('清单入口、图标、内容脚本和后台依赖都在扩展目录内',
 test('弹窗、设置页和离屏文档的脚本、样式和字体引用可解析', () => {
   for (const page of [manifest.action.default_popup, manifest.options_page, 'offscreen/scheme.html']) {
     const html = fs.readFileSync(asset(page), 'utf8');
-    for (const [, name] of html.matchAll(/(?:src|href)="(?!https:\/\/platform\.deepseek\.com\/usage")([^"#]+)"/g)) {
+    for (const [, attr, name] of html.matchAll(/(src|href)="([^"#]+)"/g)) {
+      if (attr === 'href' && ['https://platform.deepseek.com/usage', 'https://console.aihubmix.com/'].includes(name)) continue;
       const file = asset(name, page);
       if (!name.endsWith('.css')) continue;
       const css = fs.readFileSync(file, 'utf8');

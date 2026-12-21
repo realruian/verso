@@ -5,7 +5,10 @@ Verso.addMessages({
   '页面响应超时，请重试或刷新网页。': 'Page timed out. Try again or reload the page.',
   '设置': 'Settings', '网页': 'Page', '视频': 'Video', '翻译为': 'Translate to',
   '自动检测': 'Auto-detect', '显示方式': 'Display', '双语对照': 'Bilingual', '仅译文': 'Translation only',
-  '网页翻译': 'Translator', '随滚动翻译': 'Translate as you scroll',
+  '翻译模型': 'Model', '打开翻译服务': 'Open services', '随滚动翻译': 'Translate as you scroll',
+  '翻译服务': 'Service',
+  '配置翻译服务': 'Set up translation', '未配置密钥': 'No API key',
+  '重试失败的 1 段': 'Retry 1 section', '重试失败的 {count} 段': 'Retry {count} sections',
   '中文字幕': 'Chinese captions',
   '播放时，将视频已有的字幕译成中文。': 'Translate existing captions into Chinese as the video plays.',
   '本地文件': 'Local file', '浏览器页面': 'Browser page',
@@ -34,6 +37,7 @@ let blocked = '', failure = '';
 let pending = null;
 let mediaOnly = false;
 let resolution = '';
+let servicePrimary = false;
 let retryRequest;
 let successTimer;
 let successHidden = false;
@@ -90,8 +94,12 @@ function feedback() {
   return { message: t(text), success: true, brief: true };
 }
 
-function renderFeedback(starting) {
-  const { message = '', action, success, brief } = starting ? {} : feedback();
+function retryLabel() {
+  if (!(page.failed > 0)) return t('重试');
+  return page.failed === 1 ? t('重试失败的 1 段') : t('重试失败的 {count} 段', { count: page.failed });
+}
+
+function renderFeedback({ message = '', action, success, brief }) {
   if (!success && successTimer) {
     clearTimeout(successTimer);
     successTimer = null;
@@ -100,7 +108,7 @@ function renderFeedback(starting) {
     successTimer = setTimeout(() => {
       successTimer = null;
       successHidden = true;
-      renderFeedback(false);
+      render();
     }, 2000);
   }
   // Brief updates borrow the domain slot. A persistent error follows the controls
@@ -117,35 +125,50 @@ function renderFeedback(starting) {
   ui.status.classList.toggle('error', !!failure || (!blocked && page.mode === 'error'));
   // The main button already retries a failed page translation.
   resolution = action === 'retry' && !retryRequest ? '' : action;
+  if (servicePrimary && action === 'services') {
+    resolution = settings.aiKey?.trim() && page.mode === 'error' ? 'retryPage' : '';
+  }
   ui.resolve.hidden = !resolution;
   ui.resolve.disabled = !!pending;
-  if (resolution) ui.resolve.textContent = t({ services: '检查翻译服务', access: '扩展详情', reload: '刷新页面', retry: '重试' }[resolution]);
+  if (resolution) ui.resolve.textContent = resolution === 'retryPage' ? retryLabel()
+    : t({ services: '检查翻译服务', access: '扩展详情', reload: '刷新页面', retry: '重试' }[resolution]);
 }
 
 function renderPageService() {
   const model = Verso.models.find(item => item.id === settings.aiModel);
   const name = model?.label || t('自定义模型');
-  ui.engine.textContent = name;
-  ui.engine.title = settings.aiModel;
+  const configured = !!settings.aiKey?.trim();
+  $('#model-label').textContent = t(configured ? '翻译模型' : '翻译服务');
+  $('#model-name').textContent = configured ? name : t('未配置密钥');
+  ui.engine.title = t('打开翻译服务') + ' · ' + settings.aiModel;
   updateServiceIcons(settings.aiModel);
 }
 
 function render() {
   const starting = pending?.type === 'VERSO_START';
   const active = page.mode === 'translating' || page.mode === 'translated';
-  const label = starting ? '翻译中…' : active ? '显示原文' : page.mode === 'original' ? '显示译文'
-    : page.mode === 'error' || page.mode === 'stale' ? '重新翻译' : '翻译此页';
-  if (ui.action.textContent !== t(label)) ui.action.textContent = t(label);
+  const info = starting ? {} : feedback();
+  const missing = !settings.aiKey?.trim();
+  // A connection problem shouldn't take away an existing translation or the original.
+  servicePrimary = !blocked && !mediaOnly && !starting && !active && page.mode !== 'original' &&
+    (missing || (info.action === 'services' && !retryRequest));
+  const label = servicePrimary ? t(missing ? '配置翻译服务' : '检查翻译服务')
+    : starting ? t('翻译中…') : active ? t('显示原文') : page.mode === 'original' ? t('显示译文')
+    : page.mode === 'error' ? retryLabel() : page.mode === 'stale' ? t('重新翻译') : t('翻译此页');
+  if (ui.action.textContent !== label) ui.action.textContent = label;
+  ui.key.hidden = !ui.key.textContent || !!blocked || servicePrimary || (page.mode === 'error' && page.failed > 0);
+  ui.primary.setAttribute('aria-describedby', ui.key.hidden ? 'status' : 'key status');
   ui.languages.hidden = ui.primary.hidden = ui.options.hidden = !!blocked || mediaOnly;
   if (blocked) ui.subtitleRow.hidden = true;
-  ui.primary.setAttribute('aria-busy', String(starting));
+  ui.primary.setAttribute('aria-busy', String(starting || (servicePrimary && pending?.type === 'VERSO_OPEN_SETTINGS')));
   ui.primary.disabled = ui.target.disabled = !!(pending || blocked);
+  ui.engine.disabled = !!pending;
   const target = pending?.target || (page.mode !== 'idle' && page.target) || settings.target;
   if (ui.target.value !== target) ui.target.value = target;
   if (ui.display.value !== settings.display) ui.display.value = settings.display;
   ui.lazy.checked = settings.scope === 'lazy';
   if (!pending) ui.captions.checked = !!page.captions;
-  renderFeedback(starting);
+  renderFeedback(info);
 }
 
 async function refreshPage() {
@@ -206,7 +229,6 @@ async function load() {
   ui.host.textContent = ui.host.title = hostLabel(url);
   const keys = commands.find(command => command.name === 'toggle-translation')?.shortcut;
   ui.key.title = ui.key.textContent = blocked ? '' : keys || '';
-  ui.key.hidden = !keys || !!blocked;
   if (!blocked) {
     detectPage(url);
     await refreshPage();
@@ -257,27 +279,37 @@ async function action(type, extra = {}) {
   return !!result?.ok;
 }
 
-ui.resolve.addEventListener('click', async () => {
-  if (pending || !resolution) return;
+async function startPage() {
+  if (await action('VERSO_START', { target: ui.target.value, retryOnly: page.mode === 'error' && page.failed > 0 })) window.close();
+}
+
+async function resolveIssue(kind) {
+  if (pending || !kind) return;
   try {
-    if (resolution === 'retry' && retryRequest) return action(retryRequest.type, retryRequest.extra);
-    if (resolution === 'services') {
-      const result = await send({ type: 'VERSO_OPEN_SETTINGS' });
-      if (!result?.ok) throw new Error();
-    } else if (resolution === 'access') await chrome.tabs.create({ url: 'chrome://extensions/?id=' + chrome.runtime.id });
-    else if (resolution === 'reload') await chrome.tabs.reload(tab.id);
+    if (kind === 'retryPage') return startPage();
+    if (kind === 'retry' && retryRequest) return action(retryRequest.type, retryRequest.extra);
+    if (kind === 'services') {
+      pending = { type: 'VERSO_OPEN_SETTINGS' };
+      render();
+      const result = await send(pending);
+      if (!result?.ok) await chrome.runtime.openOptionsPage();
+      pending = null;
+    } else if (kind === 'access') await chrome.tabs.create({ url: 'chrome://extensions/?id=' + chrome.runtime.id });
+    else if (kind === 'reload') await chrome.tabs.reload(tab.id);
     window.close();
   } catch {
+    pending = null;
     if (blocked) blocked = '无法打开，请从扩展设置中查看。';
     else failure = '无法打开，请从扩展设置中查看。';
     render();
   }
-});
+}
+ui.resolve.addEventListener('click', () => resolveIssue(resolution));
 
 ui.primary.addEventListener('click', async () => {
+  if (servicePrimary) return resolveIssue('services');
   if (page.mode === 'idle' || page.mode === 'error' || page.mode === 'stale') {
-    if (await action('VERSO_START', { target: ui.target.value, retryOnly: page.mode === 'error' && page.failed > 0 })) window.close();
-    return;
+    return startPage();
   }
   const mode = page.mode === 'original' ? 'translated' : 'original';
   await action('VERSO_SET_MODE', { mode });
@@ -289,7 +321,7 @@ async function change(key, value) {
   try {
     await chrome.storage.local.set({ [key]: value });
     settings[key] = value;
-    if (key === 'target' && page.mode !== 'idle') return action('VERSO_START', { target: value });
+    if (key === 'target' && page.mode !== 'idle' && settings.aiKey?.trim()) return action('VERSO_START', { target: value });
   } catch {
     failure = '保存失败，请重试';
   }
@@ -299,11 +331,7 @@ async function change(key, value) {
 
 ui.target.addEventListener('change', () => change('target', ui.target.value));
 ui.display.addEventListener('change', () => change('display', ui.display.value));
-ui.engine.addEventListener('click', async () => {
-  const result = await send({ type: 'VERSO_OPEN_SETTINGS' });
-  if (result?.ok) window.close();
-  else chrome.runtime.openOptionsPage();
-});
+ui.engine.addEventListener('click', () => resolveIssue('services'));
 ui.lazy.addEventListener('change', () => change('scope', ui.lazy.checked ? 'lazy' : 'full'));
 ui.captions.addEventListener('change', () => action('VERSO_SET_SUBTITLES', { enabled: ui.captions.checked }));
 $('#settings').addEventListener('click', () => {

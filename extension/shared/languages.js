@@ -34,7 +34,7 @@
       const code = text.includes('401') ? 401 : 403;
       return result('services', `AI 服务拒绝访问（${code}），请检查密钥和模型权限。`, `Access denied (${code}). Check your API key and model access.`);
     }
-    if (/API Key|密钥/i.test(text)) return result('services', '还未配置 AI 密钥，请在「管理连接」中填写。', 'Add an API key under Manage connection.');
+    if (/API Key|密钥/i.test(text)) return result('services', '还未配置 AI 密钥，请在「翻译服务」中填写。', 'Add an API key in Services.');
     if (/地址|权限|HTTPS|404/i.test(text)) return result('services', '请检查服务地址、模型 ID 和站点访问权限。', 'Check the endpoint, model ID and site permissions.');
     if (/402/.test(text)) return result('services', '账户额度不足（402），请检查服务余额或切换服务。', 'Payment required (402). Check your balance or switch providers.');
     if (/模型|400|422/.test(text)) return result('services', '服务拒绝了请求，请检查模型 ID 和服务地址。', 'The request was rejected. Check your model ID and endpoint.');

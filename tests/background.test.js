@@ -112,6 +112,14 @@ test('翻译配置失效后用快捷键或右键重译当前页，只传服务�
   }
 });
 
+test('首次安装直接打开翻译服务，更新时保留当前页面', async () => {
+  const { installed, calls } = extension();
+  await installed.fire({ reason: 'update' });
+  assert.deepEqual(calls, []);
+  await installed.fire({ reason: 'install' });
+  assert.deepEqual(calls, ['chrome-extension://verso/options/options.html#services']);
+});
+
 test('首次安装和升级时注册单个 Verso 翻译菜单，覆盖页面、框架、选区、链接和媒体', async () => {
   assert.ok(manifest.permissions.includes('contextMenus'));
   for (const reason of ['install', 'update']) {

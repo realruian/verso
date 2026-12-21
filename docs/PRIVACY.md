@@ -1,7 +1,7 @@
 # Verso 隐私说明 · Privacy notice
 
-适用于 Verso 2.7.1。英文版见下方。
-Applies to Verso 2.7.1. English follows below.
+适用于 Verso 2.8.1。英文版见下方。
+Applies to Verso 2.8.1. English follows below.
 
 ## 哪些内容会离开浏览器
 
@@ -19,14 +19,14 @@ Verso 在浏览器里提取文字，直接向你选择的翻译服务发出请�
 
 普通播放器与 YouTube 会结合相邻上文区分重复的短句。原生字幕轨只引用本次已选中翻译的相邻台词。服务返回 401 或 403 时，播放器停止自动重试。检查连接后，可重新开启字幕。限流时，播放器会按服务提供的等待时间重试。
 
-网页校验失败时，扩展可能向同一服务重发缺失片段一次。网络异常、限流或数组条数不符也可能触发重试，产生额外费用。不会自动切换到另一家服务商。设置中的用量链接打开 DeepSeek 官方控制台，无需携带已保存的密钥。
+网页校验失败时，扩展可能向同一服务重发缺失片段一次。网络异常、限流或数组条数不符也可能触发重试，产生额外费用。不会自动切换到另一家服务商。会话用量明细根据服务返回的用量显示 DeepSeek 用量页或 AIHubMix 控制台入口。点击时才会打开，链接不含密钥或本机统计。
 
 ## 本机存储和清除
 
 - 本次会话用量在 `chrome.storage.session` 中保存请求次数及输入、输出和总 Token 数。除合计外，计数按 DeepSeek 官方 Flash、官方 V4 Pro、官方其他模型、AIHubMix 和其他服务分组。还可按网页优先内容、网页后台预取、网页校验补译、字幕翻译和连接测速查看同一批用量。旧计数可能显示为未分类。计数项不保存自定义地址、模型名或密钥。未返回有效用量的请求不会计入。
 - 导出的 JSON 文件包含偏好、所选模型、字幕开关和自定义译法，请妥善保存。导入和恢复默认设置会保留本机 API 地址和密钥，恢复默认同时会清空自定义译法并关闭跨会话缓存。
 - 自 2.4.6 起，推荐译法默认开启。词表随扩展提供，在本机匹配，仅在 AI 译成简体中文时附上匹配的词条。导出的偏好中只记录推荐译法开关。
-- 扩展通过 `chrome.storage.local` 保存选项、服务地址、API Key、模型、术语和 YouTube 字幕开关。Verso 不做额外加密，也不通过浏览器同步这些设置。请使用限额密钥。在「管理连接」中清空密钥并保存可以移除本机副本。泄露的密钥应在服务商处撤销。
+- 扩展通过 `chrome.storage.local` 保存选项、服务地址、API Key、模型、术语和 YouTube 字幕开关。Verso 不做额外加密，也不通过浏览器同步这些设置。请使用限额密钥。在「管理连接」中清空密钥并点击「移除本机密钥」，即可删除本机副本。泄露的密钥应在服务商处撤销。
 - 为恢复工具栏图标，Verso 在当前浏览器会话中记录用过独立图标的标签页 ID 和明暗偏好。默认情况下，译文缓存在内存中的 `chrome.storage.session`，不同标签页可复用。原文和译文也可能留在当前页面。关闭相关标签页并完全退出浏览器可清理会话数据。卸载扩展会删除它的本地设置。见 [Chrome 存储说明](https://developer.chrome.com/docs/extensions/reference/api/storage)。
 - **跨会话缓存默认关闭。** 在「翻译服务」中保存域名后，仅指定域名的标准 HTTPS 顶层网页可将译文写入扩展的 IndexedDB。不会自动覆盖子域名，隐私窗口、嵌入页面和字幕不使用此磁盘缓存。域名清单只保存在本机，不参与配置导入导出。
 - 磁盘最多保存 2,000 条译文、到期时间和用于匹配的散列标识。不会另存完整网址、原文或密钥。**译文以明文保存，可能含有原文中的敏感信息。** 请只填写内容公开的网站。每条记录 24 小时后不再使用，在浏览器启动或后续写入时清理。修改域名清单会清除已有磁盘记录，也可以点「清除磁盘缓存」。清除磁盘缓存后，当前页面的译文和浏览器会话缓存仍可能存在。
@@ -53,13 +53,13 @@ Providers can see network information including your IP address. Their own polic
 
 Verso uses nearby dialogue to distinguish repeated short replies on YouTube and other players. For native tracks, it takes context only from adjacent lines already selected for translation. The player stops automatic retries after a 401 or 403. Check your connection and turn captions back on to retry. The player respects the provider’s retry delay when rate limited.
 
-Page validation can trigger one retry of missing items with the same provider. Network failures, rate limits and wrong array lengths may also trigger retries and additional charges. The usage link opens the DeepSeek dashboard without sending the stored key.
+Page validation can trigger one retry of missing items with the same provider. Network failures, rate limits and wrong array lengths may also trigger retries and additional charges. Session details link to DeepSeek usage or the AIHubMix console when that provider reports usage. These links open only when clicked and include no API key or local counters.
 
 ### Storage and control
 
 Session counters in `chrome.storage.session` include requests and input, output and total tokens. They group valid usage reports under official DeepSeek Flash, V4 Pro, other DeepSeek models, AIHubMix and other providers. A second view groups the same totals by priority page text, background prefetch, validation retries, captions and connection tests. Older counts may appear as unclassified. The counters omit custom hostnames, model IDs and keys.
 
-Settings, endpoint, API key, model, glossary and YouTube caption preference live in `chrome.storage.local`. Verso does not apply additional encryption or sync them across browsers. Use a limited key. Clear and save the key field to remove the local copy. Revoke exposed keys with your provider.
+Settings, endpoint, API key, model, glossary and YouTube caption preference live in `chrome.storage.local`. Verso does not apply additional encryption or sync them across browsers. Use a limited key. In **Manage connection**, clear the API key field and click **Remove key** to delete the local copy. Revoke exposed keys with your provider.
 
 Exported JSON includes preferences, the selected model, the caption switch and your custom terms. Store it privately. Importing or resetting preferences keeps your local endpoint and key. A reset clears custom terms and turns off disk caching.
 

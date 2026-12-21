@@ -66,6 +66,7 @@
   }
   picker.addEventListener('change', () => saveColor(picker.value.toUpperCase()));
   hex.addEventListener('keydown', event => {
+    if (event.isComposing || event.keyCode === 229) return;
     if (event.key === 'Escape') hex.value = current.themeColor;
     if (['Enter', 'Escape'].includes(event.key)) hex.blur();
   });

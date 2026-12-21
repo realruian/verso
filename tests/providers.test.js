@@ -196,7 +196,7 @@ test('AI 失败、空译文和漏译字幕保留空位或返回错误', async ()
 
 test('未配置密钥或地址不合规时不发送请求，AI 测试与实际翻译使用相同限制', async () => {
   const { run, context, ai, update } = setup(() => ['结果']);
-  for (const [values, warning] of [[{ aiKey: ' ' }, /管理连接.*API Key/], [{ aiKey: 'test', aiBase: 'http://example.invalid' }, /HTTPS/]]) {
+  for (const [values, warning] of [[{ aiKey: ' ' }, /配置连接.*API Key/], [{ aiKey: 'test', aiBase: 'http://example.invalid' }, /HTTPS/]]) {
     update(values);
     await assert.rejects(run(['A'], 'page'), warning);
     await assert.rejects(context.VersoProviders.testAI(await context.Verso.settings()), warning);

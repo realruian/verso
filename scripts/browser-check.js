@@ -80,7 +80,7 @@ async function installation(context, page) {
   const retry = await context.newPage();
   await page.bringToFront();
   await retry.goto(base + '/' + manifest.action.default_popup);
-  await retry.waitForFunction(() => document.querySelector('#action').textContent === '重新翻译');
+  await retry.waitForFunction(() => document.querySelector('#action').textContent === '重试失败的 1 段');
   await retry.locator('#primary').evaluate(button => button.click());
   await page.waitForFunction(() => document.querySelector('#delayed').innerText.startsWith('译文'));
   assert.equal((await waitForState('translated')).failed, 0);
@@ -99,12 +99,20 @@ async function check() {
     // Chrome may reuse the initial blank tab for the first-run options page.
     // Wait for that navigation before opening a dedicated fixture tab.
     const installed = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
-    const optionsURL = new URL('/' + manifest.options_page, installed.url()).href;
+    const optionsURL = new URL('/' + manifest.options_page + '#services', installed.url()).href;
     const deadline = Date.now() + 12000;
     while (!context.pages().some(tab => tab.url() === optionsURL)) {
       if (Date.now() >= deadline) throw new Error('First-run options page did not open');
       await new Promise(resolve => setTimeout(resolve, 100));
     }
+    const options = context.pages().find(tab => tab.url() === optionsURL);
+    await options.locator('#services:not([hidden]) #manage.arc-btn--primary').waitFor();
+    assert.equal(await options.locator('#speed-content').isVisible(), false);
+    await options.locator('#manage').click();
+    await options.waitForFunction(() => document.activeElement.id === 'ai-key');
+    await options.keyboard.press('Escape');
+    await options.waitForFunction(() => document.activeElement.id === 'manage');
+    console.log('ZIP: first-run services, key focus and Escape passed');
     const page = await context.newPage();
     await context.route('**/*', route => {
       const url = new URL(route.request().url());

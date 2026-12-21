@@ -128,9 +128,12 @@
     <div id="services" class="pane" hidden>
       <section>
         <h2>AI 服务</h2>
-        <p class="hint">网页和字幕共用所选 AI 模型，翻译可能收费。</p>
-        <p class="hint">使用 AI 翻译时，服务商还会收到页面标题、域名、简介和匹配的术语。</p>
         <div class="rows">
+          <div class="row provider">
+            <span data-icon="provider"></span>
+            <div class="row-text"><span id="provider-name"></span><small id="connection-state"></small></div>
+            <button id="manage" type="button" class="arc-btn arc-btn--sm arc-btn--secondary" aria-haspopup="dialog">管理连接</button>
+          </div>
           <div class="row">
             <label for="model-options">翻译模型</label>
             <div class="choice">
@@ -143,47 +146,62 @@
             <label for="ai-custom">模型 ID</label>
             <input id="ai-custom" class="arc-input" type="text" spellcheck="false" placeholder="输入服务商提供的模型 ID">
           </div>
-
-          <div class="row provider">
-            <span data-icon="provider"></span>
-            <div class="row-text"><span id="provider-name"></span><small id="connection-state"></small></div>
-            <button id="manage" type="button" class="arc-btn arc-btn--sm arc-btn--secondary" aria-haspopup="dialog">管理连接</button>
-          </div>
         </div>
+        <p class="hint">网页和字幕共用所选 AI 模型，翻译可能收费。</p>
+        <p class="hint">使用 AI 翻译时，服务商还会收到页面标题、域名、简介和匹配的术语。</p>
       </section>
-      <section>
+      <section id="session-usage">
         <h2>本次浏览器会话用量</h2>
         <div class="rows">
           <div class="row">
             <span class="row-text"><strong id="usage-total">—</strong><small id="usage-detail"></small></span>
-            <a class="arc-btn arc-btn--sm arc-btn--secondary" href="https://platform.deepseek.com/usage" target="_blank" rel="noopener noreferrer">DeepSeek 用量</a>
           </div>
-          <details id="purpose-groups" hidden>
-            <summary><span>按用途查看</span><span data-icon="down"></span></summary>
-            <div id="purpose-list"></div>
-          </details>
-          <details id="usage-groups" hidden>
-            <summary><span>按服务查看</span><span data-icon="down"></span></summary>
-            <div id="usage-list"></div>
+          <details id="usage-details" hidden>
+            <summary><span>查看明细</span><span data-icon="down"></span></summary>
+            <div id="purpose-groups" hidden>
+              <h3>按用途查看</h3>
+              <div id="purpose-list"></div>
+            </div>
+            <div id="usage-groups" hidden>
+              <h3>按服务查看</h3>
+              <div id="usage-list"></div>
+              <div class="usage-links">
+                <a id="deepseek-usage" href="https://platform.deepseek.com/usage" target="_blank" rel="noopener noreferrer" hidden>DeepSeek 用量</a>
+                <a id="aihubmix-usage" href="https://console.aihubmix.com/" target="_blank" rel="noopener noreferrer" hidden>AIHubMix 控制台</a>
+              </div>
+            </div>
           </details>
         </div>
         <p class="hint">仅统计返回用量的 AI 请求，含测速和重试。实际扣费以对应服务商账单为准。</p>
       </section>
       <section>
-        <h2>连接测速</h2>
-        <p class="hint" id="speed-hint">用同一句话测试翻译耗时，当前模型保持不变。AI 服务可能收费。</p>
-        <div class="rows" id="speed-list"></div>
-        <div id="speed-errors" role="status"></div>
-      </section>
-      <section>
-        <h2><label for="cache-sites">跨会话译文缓存</label></h2>
-        <p class="hint" id="cache-help">默认关闭。每行填写一个公开网站的完整域名，仅缓存该域名下的 HTTPS 网页译文，有效期 24 小时。请勿添加含私人信息的网站。</p>
-        <textarea class="arc-input" id="cache-sites" aria-describedby="cache-help cache-note" rows="2" spellcheck="false" autocomplete="off" placeholder="docs.example.com"></textarea>
-        <div class="cache-actions">
-          <button id="clear-cache" class="arc-btn arc-btn--sm arc-btn--secondary" type="button">清除磁盘缓存</button>
-          <button id="save-sites" class="arc-btn arc-btn--sm arc-btn--secondary" type="button" disabled>保存域名</button>
+        <h2>高级设置</h2>
+        <div class="rows advanced">
+          <details id="speed-panel">
+            <summary><span>连接测速</span><span data-icon="down"></span></summary>
+            <p class="hint" id="speed-setup" hidden>请先在上方配置连接。</p>
+            <div id="speed-content">
+              <p class="hint" id="speed-hint">用同一句话测试翻译耗时，当前模型保持不变。AI 服务可能收费。</p>
+              <div id="speed-list"></div>
+              <div id="speed-errors" role="status"></div>
+            </div>
+          </details>
+          <details id="cache-panel">
+            <summary>
+              <span id="cache-title">跨会话译文缓存</span>
+              <span id="cache-state"></span>
+              <span data-icon="down"></span>
+            </summary>
+            <p class="hint" id="cache-help">默认关闭。每行填写一个公开网站的完整域名，仅缓存该域名下的 HTTPS 网页译文，有效期 24 小时。请勿添加含私人信息的网站。</p>
+            <textarea class="arc-input" id="cache-sites" aria-labelledby="cache-title" aria-describedby="cache-help cache-note cache-result" rows="2" spellcheck="false" autocomplete="off" placeholder="docs.example.com"></textarea>
+            <div class="cache-actions">
+              <button id="clear-cache" class="arc-btn arc-btn--sm arc-btn--secondary" type="button">清除磁盘缓存</button>
+              <button id="save-sites" class="arc-btn arc-btn--sm arc-btn--secondary" type="button" disabled>保存域名</button>
+            </div>
+            <p class="hint" id="cache-result" role="status"></p>
+            <p class="hint" id="cache-note">留空保存即可关闭。更改域名会清除磁盘缓存，当前会话的译文仍可使用。</p>
+          </details>
         </div>
-        <p class="hint" id="cache-note">留空保存即可关闭。更改域名会清除磁盘缓存，当前会话的译文仍可使用。</p>
       </section>
     </div>
 
@@ -219,11 +237,14 @@
       </button>
     </div>
     <p class="hint">密钥保存在本机。测试连接或使用 AI 翻译时，密钥会发送至上方地址。测试可能收费。</p>
-    <p class="conn" id="test-result" role="status"></p>
+    <div class="connection-feedback">
+      <p class="error" id="remove-warning" role="alert" hidden></p>
+      <p class="conn" id="test-result" role="status"></p>
+    </div>
     <div class="actions">
       <button type="button" class="arc-btn arc-btn--sm arc-btn--secondary" id="test">测试连接</button>
       <button type="button" class="arc-btn arc-btn--sm arc-btn--ghost" id="cancel-connection">取消</button>
-      <button type="button" class="arc-btn arc-btn--sm arc-btn--primary" id="save-connection">保存</button>
+      <button type="button" class="arc-btn arc-btn--sm arc-btn--primary" id="save-connection" aria-describedby="remove-warning">保存</button>
     </div>
   </dialog>
   <dialog id="confirm-config" aria-labelledby="confirm-title" aria-describedby="confirm-description">

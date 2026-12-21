@@ -235,7 +235,7 @@ chrome.runtime.onInstalled.addListener(async ({ reason }) => {
     documentUrlPatterns: ['https://*/*', 'http://*/*', 'file:///*']
   });
 
-  if (reason === 'install') chrome.runtime.openOptionsPage();
+  if (reason === 'install') await openServices().catch(() => chrome.runtime.openOptionsPage());
 });
 
 // 页内状态栏切换语言时只通知已注入的框架，沿用弹窗的目标语言设置。

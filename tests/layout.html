@@ -12,8 +12,9 @@
     results.push({ name, ok });
     document.querySelector('#log').textContent += (ok ? 'PASS ' : 'FAIL ') + name + '\n';
   }
-  function mock(language) {
+  function mock(language, connected) {
     const values = { uiLanguage: language, engine: 'ai', subtitleEngine: 'ai', toolbarBackground: false };
+    if (connected) Object.assign(values, { aiBase: 'https://api.deepseek.com', aiKey: 'mock' });
     const listeners = [];
     return {
       storage: {
@@ -47,7 +48,8 @@
       runtime: {
         getURL: path => new URL('../' + path, document.baseURI).href,
         onMessage: { addListener: fn => { window.progress = state => fn({ type: 'VERSO_TAB_PROGRESS', tabId: 1, state }, {}); } },
-        sendMessage: async ({ type }) => type === 'VERSO_GET_STATE' ? { mode: 'idle', captions: false } : { ok: true }
+        sendMessage: async ({ type }) => type === 'VERSO_GET_STATE' ? { mode: 'idle', captions: false }
+          : type === 'VERSO_TEST_AI' ? { error: '401' } : { ok: true }
       }
     };
   }
@@ -58,7 +60,7 @@
     const html = await (await fetch(url)).text();
     const ready = new Promise(resolve => { frame.onload = resolve; });
     const head = '<head><base href="' + url.href + '"><script>const chrome = (' + mock.toString() +
-      ')("' + lang + '");<\/script>';
+      ')("' + lang + '",' + (name === 'popup') + '); window.configure = chrome.storage.local.set;<\/script>';
     frame.srcdoc = html.replace('<head>', () => head);
     await ready;
     const doc = frame.contentDocument;
@@ -111,6 +113,16 @@
     frame.contentWindow.progress({ mode: 'error', error: '401', failed: 1, captions: false });
     check(prefix + '错误和处理入口不推移现有控件', normal === controls() && !doc.querySelector('#resolve').hidden &&
       /401/.test(doc.querySelector('#status').textContent));
+    check(prefix + '检查服务优先，备选操作只重试失败项', doc.querySelector('#key').hidden &&
+      doc.querySelector('#action').textContent === (lang === 'en' ? 'Check services' : '检查翻译服务') &&
+      doc.querySelector('#resolve').textContent.includes('1'));
+    frame.contentWindow.progress({ mode: 'error', error: 'timeout', failed: 1024, captions: false });
+    check(prefix + '长重试文案不截断、不移动', normal === controls() && doc.querySelector('#resolve').hidden &&
+      doc.querySelector('#action').textContent.includes('1024') && fits(doc.querySelector('#primary')));
+    check(prefix + '主按钮、设置、选择框、模型和滚动开关的点击区域', ['#primary', '#engine', '#settings', '#target', '#display', '.switch-row'].every(id => {
+      const rect = doc.querySelector(id).getBoundingClientRect();
+      return rect.width >= 44 && rect.height >= 44;
+    }));
     check(prefix + '无溢出', doc.body.scrollWidth <= width &&
       [...doc.querySelectorAll('select,button')].every(fits));
   }
@@ -126,8 +138,17 @@
       doc.querySelector('#saved').textContent === (lang === 'en' ? 'Saved' : '已保存') && doc.body.scrollWidth <= width);
     doc.querySelector('#general').hidden = true;
     doc.querySelector('#services').hidden = false;
+    const details = doc.querySelector('#usage-details');
     const breakdown = doc.querySelector('#usage-groups');
-    breakdown.open = true;
+    const cache = doc.querySelector('#cache-panel'), speedPanel = doc.querySelector('#speed-panel');
+    check(prefix + '初次使用突出配置，明细和高级项默认收起',
+      !details.open && !cache.open && !speedPanel.open && doc.querySelector('#manage.arc-btn--primary') &&
+      doc.querySelector('#speed-content').hidden && !doc.querySelector('#speed-setup').hidden);
+    doc.querySelector('#manage').click();
+    await next();
+    check(prefix + '首次配置聚焦密钥', doc.activeElement.id === 'ai-key');
+    doc.querySelector('#cancel-connection').click();
+    details.open = true;
     await next();
     check(prefix + '会话用量分开显示官方与兼容服务，展开不溢出',
       !breakdown.hidden && doc.querySelector('#usage-total').textContent === '12,003 Tokens' &&
@@ -135,21 +156,35 @@
       breakdown.innerText.includes('12,000') && !breakdown.innerText.includes('DeepSeek V4 Pro') &&
       breakdown.innerText.includes(lang === 'en' ? 'By service' : '按服务查看') &&
       breakdown.scrollWidth <= breakdown.clientWidth && doc.body.scrollWidth <= width);
-    breakdown.open = false;
+    check(prefix + '对应服务的用量链接随明细展开', ['#deepseek-usage', '#aihubmix-usage'].every(id =>
+      doc.querySelector(id).checkVisibility() && doc.querySelector(id).rel.includes('noreferrer')));
     const purposes = doc.querySelector('#purpose-groups');
-    purposes.open = true;
     await next();
     check(prefix + '用途分类区分网页和补译，展开不溢出',
       !purposes.hidden && purposes.innerText.includes(lang === 'en' ? 'By purpose' : '按用途查看') &&
       purposes.innerText.includes(lang === 'en' ? 'Priority page text' : '网页优先内容') &&
       purposes.innerText.includes(lang === 'en' ? 'Validation retries' : '网页校验补译') &&
       purposes.scrollWidth <= purposes.clientWidth && doc.body.scrollWidth <= width);
-    purposes.open = false;
+    details.open = false;
+    await frame.contentWindow.configure({ aiKey: 'mock', aiBase: 'https://aihubmix.com/v1' });
+    check(prefix + '已配置连接后测速可用', !doc.querySelector('#speed-content').hidden &&
+      doc.querySelector('#manage').classList.contains('arc-btn--secondary'));
+    cache.open = true;
+    const sites = doc.querySelector('#cache-sites');
+    sites.value = 'Docs.example.com\nnews.example.com';
+    sites.dispatchEvent(new Event('input'));
+    doc.querySelector('#save-sites').click();
+    await next();
+    check(prefix + '就地显示缓存状态、保存结果，无横向溢出', doc.querySelector('#cache-state').textContent.includes('2') &&
+      doc.querySelector('#cache-result').innerText === (lang === 'en' ? 'Saved' : '已保存') &&
+      cache.scrollWidth <= cache.clientWidth && doc.body.scrollWidth <= width);
+    cache.open = false;
+    speedPanel.open = true;
     const speed = () => boxes(doc, '.speed-row button');
     const positions = speed();
     doc.querySelectorAll('.speed-row button')[1].click();
     await next();
-    check(prefix + '测速失败保留操作位置和原因', positions === speed() && /API/i.test(doc.querySelector('#speed-errors').innerText));
+    check(prefix + '测速失败保留操作位置和原因', positions === speed() && /401/.test(doc.querySelector('#speed-errors').innerText));
     check(prefix + '设置无横向溢出', doc.body.scrollWidth <= width);
     doc.querySelector('#manage').click();
     await next();
@@ -165,6 +200,13 @@
       doc.querySelector('#test-result').textContent.includes('HTTPS'));
     check(prefix + '地址错误时焦点回到输入框，操作按钮不动', doc.activeElement.id === 'ai-base' &&
       initial === actions() && dialog.scrollWidth === dialog.clientWidth);
+    const key = doc.querySelector('#ai-key');
+    doc.querySelector('#ai-base').value = 'https://aihubmix.com/v1';
+    key.value = '';
+    key.dispatchEvent(new Event('input'));
+    check(prefix + '移除前明确提示后果、按钮可见', !doc.querySelector('#remove-warning').hidden &&
+      doc.querySelector('#save-connection').textContent === (lang === 'en' ? 'Remove key' : '移除本机密钥') &&
+      doc.querySelector('#test').disabled && dialog.scrollWidth === dialog.clientWidth);
     doc.querySelector('#cancel-connection').click();
     check(prefix + '关闭连接弹窗恢复焦点', doc.activeElement.id === 'manage');
     doc.querySelector('#services').hidden = true;

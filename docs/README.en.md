@@ -20,7 +20,7 @@ Verso translates web pages into **17 languages**. Read a translation below each 
 
 Pages and captions share one AI connection. New installations default to **DeepSeek’s official API**. Bring your own key or use a compatible OpenAI Chat Completions endpoint. Translation and connection tests may incur charges.
 
-**[2.8.0](https://github.com/realruian/verso/releases/tag/v2.8.0)** shows cached headings and complete paragraphs as soon as they are ready. Text that scrolls into view moves ahead of queued prefetches. This release includes the caption retry and context fixes from [2.7.1](https://github.com/realruian/verso/releases/tag/v2.7.1). You can upgrade directly with no new permissions.
+**[2.8.1](https://github.com/realruian/verso/releases/tag/v2.8.1)** opens Services on first install. If a translation stops partway through, the popup shows how many sections you can retry. If the provider rejects your key or model access, you can go straight to your connection settings. No new extension permissions are required. [Test results in Chinese](ACCEPTANCE-2.8.1.md)
 
 ![Verso switches between bilingual, translation-only and original views of the travel story “At first light”](assets/page.webp)
 
@@ -37,10 +37,10 @@ Requires **Chrome 116 or later**.
 
 1. Download `Verso-x.y.z.zip` under **Assets** on [GitHub Releases](https://github.com/realruian/verso/releases/latest) and extract it.
 2. Open `chrome://extensions`, enable **Developer mode** and click **Load unpacked**. Choose the folder containing `manifest.json`.
-3. Save your API key under **Settings → Services → Manage connection**.
+3. The **Services** tab opens automatically. Choose **Set up connection**, enter your API key and save. You can also choose **Set up translation** in the popup.
 4. On a web page, press <kbd>⌥ W</kbd> on macOS or <kbd>Alt + W</kbd> on Windows or Linux. Press it again to restore the original. You can also choose **Translate page** in the toolbar popup or use the page context menu.
 
-**Upgrading an existing installation.** You can upgrade directly to 2.8.0. Record any session counters you need, back up the existing folder and extract the new files into the same location. Reload Verso on the extensions page and refresh open tabs. If you use 2.5.x, [review the AI connection and billing changes](https://github.com/realruian/verso/releases/tag/v2.6.1). Version 2.6.0 removed Google Translate and cross-provider fallback.
+**Upgrading an existing installation.** You can upgrade directly to 2.8.1. Record any session counters you need, back up the existing folder and extract the new files into the same location. Reload Verso on the extensions page and refresh open tabs. If you use 2.5.x, [review the AI connection and billing changes](https://github.com/realruian/verso/releases/tag/v2.6.1). Version 2.6.0 removed Google Translate and cross-provider fallback.
 
 <details>
 <summary>Installation from source and keyboard shortcuts</summary>
@@ -52,11 +52,13 @@ Requires **Chrome 116 or later**.
 
 ## AI translation
 
-1. Open **Settings → Services → Manage connection**. Enter your provider’s API base URL and key, then save the connection.
+1. In **Settings → Services**, choose **Set up connection**. Enter your provider’s API base URL and key, then save. For an existing connection, choose **Manage connection**.
 2. Under **Translation model**, select a preset or enter the model ID supplied by your provider.
 3. In **Manage connection**, click **Test connection** to check the selected model.
 
-**Services** shows request counts and token use for the current browser session. Expand **By purpose** to see priority page text, background prefetch, validation retries, captions and connection tests. Expand **By service** to compare providers and models such as official DeepSeek Flash, V4 Pro and AIHubMix. Both views group the same requests and include only valid usage reports. Check your provider’s statement for charges.
+**Session usage.** In **Services**, expand **View details** to see the same requests grouped by purpose and by service. The totals include only requests with valid usage data. When DeepSeek or AIHubMix reports usage, a link appears to the corresponding usage page or console. Check your provider’s statement for charges.
+
+**Removing a key.** In **Manage connection**, clear the API key field and click **Remove key**. Press Esc before saving to cancel. Removing the local copy leaves the key active with the provider. Revoke exposed keys with your provider.
 
 ### Model selection
 
@@ -70,7 +72,7 @@ The observations below come from a small comparison of **20 passages** translate
 | GPT-5.6 Luna | `gpt-5.6-luna` | Fastest response in this comparison, with consistent translations. |
 | Claude Sonnet 5.5 | `claude-sonnet-5-5` | Nuanced phrasing, longer response times and higher cost. |
 
-**Connection speed** measures how long each service takes to translate the same English sentence into Simplified Chinese. It leaves your selected model unchanged and excludes page content and personal terms. AI providers may charge for tests.
+**Services → Advanced → Connection speed** measures how long each service takes to translate the same English sentence into Simplified Chinese. It leaves your selected model unchanged and excludes page content and personal terms. AI providers may charge for tests.
 
 <details>
 <summary>API endpoint and glossary examples</summary>
@@ -79,7 +81,7 @@ The observations below come from a small comparison of **20 passages** translate
 
 **Recommended translations.** Enabled by default for AI translation into Simplified Chinese only. Verso matches terms locally and sends only the entries relevant to each batch. For example, `AI Agent` and `AI Agents` share the suggestion “AI 智能体”.
 
-**Custom translations.** Add one rule per line under **Settings → Glossary**. Your rules apply to all AI target languages, even when recommendations are off.
+**Custom translations.** Add one rule per line under **Settings → Glossary**. Autosave pauses while you choose a candidate with an input method editor. Your rules apply to all AI target languages, even when recommendations are off.
 
 ```text
 Release Notes = 版本说明
@@ -92,9 +94,9 @@ Verso = KEEP
 
 **Web pages.** Bilingual mode places translations below paragraphs and translates menus, buttons and compact cards in place. Turn off **Translate as you scroll** to translate the entire page. After you change the service, model or glossary, existing translations remain visible until you translate the page again.
 
-**Progress and recovery.** The toolbar and popup include accessible frames. The page shows how many sections failed, and a retry skips successful sections. Progress appears at the top of the popup so the main button stays in place. On the page, confirmations allow more reading time for longer messages. Hovering over the status bar or moving keyboard focus into it pauses dismissal. Errors explain what happened and offer a retry or a link to settings when applicable.
+**Progress and recovery.** The top of the popup shows progress across the page and accessible frames. If two sections fail, choose **Retry 2 sections** to translate just those sections. For key or access errors, choose **Check services**. Changing the target language or invalidating the current translation requires a new translation. Hover over the on-page status bar or focus it with the keyboard to keep a message visible.
 
-**Keep translations between sessions.** Under **Settings → Services**, enter one exact public hostname per line, such as `docs.example.com`. Click **Save sites**. The cache is off by default. It covers only top-level pages on standard HTTPS and excludes subdomains unless you list them separately. It can reuse up to 2,000 plain-text translations for 24 hours. Private windows, embedded pages and captions skip this cache. Avoid sites with sensitive information. Changing the list clears the disk cache. Save an empty list to turn it off.
+**Keep translations between sessions.** Expand **Keep translations between sessions** in **Services → Advanced**. Enter one exact public hostname per line, such as `docs.example.com`. Click **Save sites**. The cache is off by default. It covers only top-level pages on standard HTTPS and excludes subdomains unless you list them separately. It can reuse up to 2,000 plain-text translations for 24 hours. Private windows, embedded pages and captions skip this cache. Avoid sites with sensitive information. Changing the list clears the disk cache. Save an empty list to turn it off.
 
 **Chinese captions.** Click the Verso icon in the YouTube player or turn on **Chinese captions** in the popup. If you previously used Google captions, turn them back on manually. Verso preloads captions at your playback speed, translates only the current line while paused and prioritizes the new position after a seek. Captions move up when the player controls appear.
 

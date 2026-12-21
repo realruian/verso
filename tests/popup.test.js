@@ -51,7 +51,8 @@ test('服务地址仅允许 HTTPS 或本机 HTTP，不接受凭证、查询或�
 
 // 独立调度后台状态、视频探测和字幕偏好，不依赖真实网络或计时器。
 async function popup({
-  url = 'https://example.org/', status = () => ({ mode: 'idle' }), script = [], subtitles = {}, language = 'auto'
+  url = 'https://example.org/', status = () => ({ mode: 'idle' }), script = [], subtitles = {}, language = 'auto',
+  aiKey = 'mock', shortcut = '⌥W'
 } = {}) {
   const controls = new Map();
   const $ = key => {
@@ -61,7 +62,7 @@ async function popup({
   $('#subtitle-row').hidden = true;
   let receive;
   const p = {
-    $, visible: false, icons: 0, scripts: [], commands: [], storage: { uiLanguage: language }, timers: new Set(),
+    $, visible: false, icons: 0, scripts: [], commands: [], storage: { uiLanguage: language, aiKey }, timers: new Set(),
     expire() {
       for (const fn of [...p.timers]) {
         p.timers.delete(fn);
@@ -76,7 +77,7 @@ async function popup({
     tabs: { query: async () => [{ id: 7, url }], reload: async id => { p.reloaded = id; },
       create: async data => { p.opened = data.url; } },
     extension: { isAllowedFileSchemeAccess: fn => fn(false) },
-    commands: { getAll: async () => [] },
+    commands: { getAll: async () => [{ name: 'toggle-translation', shortcut }] },
     scripting: { async executeScript(request) { p.scripts.push(request); return script; } },
     storage: { local: {
       get: async key => Array.isArray(key) && key.includes('subtitleOn') ? subtitles : p.storage,
@@ -153,7 +154,60 @@ test('翻译进度不重复装饰下拉选项，显示当前模型', async () =>
   assert.equal(p.$('#status').textContent, '翻译中 · 20 / 40 段');
   assert.equal(p.$('#host').textContent, '翻译中… 50%');
   assert.equal(p.icons, 1);
-  assert.equal(p.$('#engine').textContent, 'DeepSeek Flash');
+  assert.equal(p.$('#model-name').textContent, 'DeepSeek Flash');
+});
+
+test('没有密钥时直接引导配置，已有译文可切换，受限页仍只说明原因', async () => {
+  const p = await popup({ aiKey: '   ' });
+  assert.equal(p.$('#action').textContent, '配置翻译服务');
+  assert.equal(p.$('#model-name').textContent, '未配置密钥');
+  assert.equal(p.$('#key').hidden, true);
+  p.$('#primary').dispatchEvent(new Event('click'));
+  await settle();
+  assert.deepEqual(p.commands.map(m => m.type), ['VERSO_OPEN_SETTINGS']);
+  assert.ok(p.closed);
+  const active = await popup({ aiKey: '', status: () => ({ mode: 'translated' }) });
+  assert.equal(active.$('#action').textContent, '显示原文');
+  active.progress({ mode: 'original' });
+  assert.equal(active.$('#action').textContent, '显示译文');
+  active.$('#primary').dispatchEvent(new Event('click'));
+  await settle();
+  assert.deepEqual(active.commands.map(m => m.type), ['VERSO_SET_MODE']);
+  const blocked = await popup({ url: 'chrome://settings', aiKey: '' });
+  assert.equal(blocked.$('#primary').hidden, true);
+  assert.match(blocked.$('#status').textContent, /内部页面/);
+});
+
+test('打开服务时连续点击只发出一次请求，打开失败后可以继续操作', async () => {
+  const p = await popup({ aiKey: '' });
+  const incoming = deferred();
+  p.reply = incoming.promise;
+  p.$('#primary').dispatchEvent(new Event('click'));
+  assert.equal(p.$('#engine').disabled, true);
+  p.$('#engine').dispatchEvent(new Event('click'));
+  p.$('#primary').dispatchEvent(new Event('click'));
+  assert.equal(p.commands.length, 1);
+  incoming.resolve({ error: 'unavailable' });
+  await settle();
+  assert.equal(p.$('#engine').disabled, false);
+  assert.equal(p.$('#primary').disabled, false);
+  assert.match(p.$('#status').textContent, /无法打开/);
+});
+
+test('鉴权失败优先检查服务，保留同语言局部重试，修复后主按钮与快捷键恢复', async () => {
+  for (const code of ['401', '403']) {
+    const p = await popup();
+    p.progress({ mode: 'error', failed: 2, target: 'ja', error: code });
+    assert.equal(p.$('#action').textContent, '检查翻译服务');
+    assert.equal(p.$('#key').hidden, true);
+    assert.equal(p.$('#resolve').textContent, '重试失败的 2 段');
+    p.$('#resolve').dispatchEvent(new Event('click'));
+    await settle();
+    assert.deepEqual(p.commands.map(m => [m.type, m.target, m.retryOnly]), [['VERSO_START', 'ja', true]]);
+    p.progress({ mode: 'translated' });
+    assert.equal(p.$('#action').textContent, '显示原文');
+    assert.equal(p.$('#key').hidden, false);
+  }
 });
 
 test('配置过期时主按钮明确重译本页', async () => {
@@ -253,11 +307,13 @@ test('英文模式下失败可打开服务或刷新对应页面，不展示未�
   assert.equal(p.$('#action').textContent, 'Translate page');
   p.progress({ mode: 'error', failed: 1, error: '429' });
   assert.match(p.$('#status').textContent, /1 section\. Rate limit/);
+  assert.equal(p.$('#action').textContent, 'Retry 1 section');
   p.progress({ mode: 'error', failed: 2, error: '401 secret' });
   assert.match(p.$('#status').textContent, /2 sections\..*401/);
   assert.doesNotMatch(p.$('#status').textContent, /secret/);
-  assert.equal(p.$('#resolve').textContent, 'Check services');
-  p.$('#resolve').dispatchEvent(new Event('click'));
+  assert.equal(p.$('#action').textContent, 'Check services');
+  assert.equal(p.$('#resolve').textContent, 'Retry 2 sections');
+  p.$('#primary').dispatchEvent(new Event('click'));
   await settle();
   assert.equal(p.commands[0].type, 'VERSO_OPEN_SETTINGS');
   p.progress({ mode: 'error', error: 'Extension context invalidated' });
@@ -300,6 +356,7 @@ test('启动确认丢失后恢复按钮，迟到的成功消息不关闭弹窗�
 test('子框架失败的合并状态提供同语言重试，不误把换语言当成补译', async () => {
   const p = await popup();
   p.progress({ mode: 'error', target: 'ja', failed: 1, error: '超时', total: 5, completed: 4 });
+  assert.equal(p.$('#action').textContent, '重试失败的 1 段');
   assert.match(p.$('#status').textContent, /1 段.*超时/);
   p.$('#primary').dispatchEvent(new Event('click'));
   await settle();

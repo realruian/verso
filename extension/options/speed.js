@@ -51,7 +51,7 @@ optionsReady.then(() => {
     try {
       const { aiBase, aiKey } = await Verso.settings();
       if (item.revision !== revision) return;
-      if (!aiKey?.trim()) throw new Error(tr('请在「管理连接」中填写 API Key'));
+      if (!aiKey?.trim()) throw new Error(tr('请在「配置连接」中填写 API Key'));
       const url = Verso.serviceURL(aiBase);
       if (!url) throw new Error(tr('请在「管理连接」中检查 API 地址。'));
       await ensureAccess(url);

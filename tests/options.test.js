@@ -36,7 +36,11 @@ async function setup(request = async () => true, duringRead, session) {
     if (!controls.has(selector)) controls.set(selector, new Control());
     return controls.get(selector);
   }
-  const storage = {}, tests = [], writes = [], listeners = [];
+  const storage = {}, tests = [], writes = [], listeners = [], timers = new Map();
+  async function elapse(delay) {
+    for (const [fn, ms] of [...timers]) if (ms <= delay && timers.delete(fn)) await fn();
+    await settle();
+  }
   let iconUpdates = 0;
   function change(values, area = 'local') {
     const changes = {};
@@ -74,7 +78,7 @@ async function setup(request = async () => true, duringRead, session) {
     updateServiceIcons() { iconUpdates++; }, serviceIcon: id => id, VersoIcon: () => new Control(),
     Option: class {}, location: { reload() { reloads++; } },
     document: Object.assign(new EventTarget(), { querySelector: $, createElement: () => new Control() }),
-    setTimeout() {}, clearTimeout() {}
+    setTimeout(fn, ms) { timers.set(fn, ms); return fn; }, clearTimeout(fn) { timers.delete(fn); }
   };
   context.self = context;
   vm.createContext(context);
@@ -97,7 +101,7 @@ async function setup(request = async () => true, duringRead, session) {
     await fire('#config-file', 'change');
   }
   return { $, fire, storage, tests, change, writes, icons: () => iconUpdates, settings: context.Verso.settings,
-    local: chrome.storage.local, runtime: chrome.runtime, languages: context.Verso,
+    local: chrome.storage.local, runtime: chrome.runtime, languages: context.Verso, elapse, document: context.document,
     exportSettings, importSettings, reloads: () => reloads };
 }
 
@@ -143,13 +147,129 @@ test('写入失败时选择框和滚动开关恢复到其他标签页最近保�
 test('首次使用提示填写自己的密钥，空密钥不测试连接', async () => {
   const { $, fire, storage, settings, tests } = await setup();
   assert.equal((await settings()).aiKey, '');
+  assert.equal($('#manage').textContent, '配置连接');
+  assert.equal($('#speed-content').hidden, true);
+  assert.equal($('#session-usage').hidden, true);
   assert.match($('#connection-state').textContent, /API Key/);
   await fire('#manage');
   assert.equal($('#ai-key').value, '');
   await fire('#test');
+  await fire('#save-connection');
   assert.match($('#test-result').textContent, /API Key/);
   assert.equal(tests.length, 0);
   assert.deepEqual(storage, {});
+});
+
+test('中文候选词停顿、失焦、切换标签或请求导出时不写入拼音，确认后仅保存一次', async () => {
+  const { $, fire, writes, document, elapse, storage } = await setup();
+  await fire('#glossary', 'input', 'Release = ');
+  await fire('#glossary', 'compositionstart');
+  await fire('#glossary', 'input', 'Release = fa');
+  await fire('#glossary', 'change');
+  document.hidden = true;
+  document.dispatchEvent(new Event('visibilitychange'));
+  await elapse(1000);
+  await fire('#export-settings');
+  assert.equal(writes.length, 0);
+  assert.match($('#config-result').textContent, /导出失败/);
+  document.hidden = false;
+  await fire('#glossary', 'compositionend', 'Release = 发布');
+  await fire('#glossary', 'input', 'Release = 发布');
+  await elapse(599);
+  assert.equal(writes.length, 0);
+  await elapse(600);
+  await fire('#glossary', 'change');
+  assert.equal(writes.length, 1);
+  assert.equal(storage.glossary, 'Release = 发布');
+  await fire('#glossary', 'compositionstart');
+  await fire('#glossary', 'input', 'Release = 发布ni');
+  await fire('#glossary', 'compositionend', 'Release = 发布');
+  await elapse(700);
+  assert.equal(writes.length, 1);
+});
+
+test('只收到带 isComposing 标志的输入时也要等到最终文字才写入', async () => {
+  const { $, fire, writes, elapse } = await setup();
+  const field = $('#glossary');
+  field.value = 'key = mi';
+  field.dispatchEvent(Object.assign(new Event('input'), { isComposing: true }));
+  await elapse(1000);
+  await fire('#export-settings');
+  assert.equal(writes.length, 0);
+  await fire('#glossary', 'input', 'key = 密钥');
+  await fire('#glossary', 'change');
+  await elapse(1000);
+  assert.deepEqual(writes.map(w => w.glossary), ['key = 密钥']);
+});
+
+test('术语保存尚未返回时撤销输入，失焦和导出不会漏存或重复写入', async () => {
+  const { fire, change, local, storage, writes, exportSettings, elapse } = await setup();
+  change({ glossary: 'A = 旧' });
+  const set = local.set;
+  let release;
+  local.set = values => new Promise(done => { release = () => set(values).then(done); });
+  await fire('#glossary', 'input', 'A = 新');
+  await fire('#glossary', 'change');
+  await fire('#glossary', 'input', 'A = 旧');
+  await fire('#glossary', 'change');
+  const exported = exportSettings();
+  local.set = set;
+  await release();
+  assert.equal((await exported).preferences.glossary, 'A = 旧');
+  await elapse(600);
+  assert.equal(storage.glossary, 'A = 旧');
+  assert.deepEqual(writes.map(w => w.glossary), ['A = 新', 'A = 旧']);
+});
+
+test('本机移除密钥不要求重新授权旧站点，保存失败可再次移除', async () => {
+  let requests = 0;
+  const { $, fire, change, local, storage } = await setup(async () => { requests++; return false; });
+  change({ aiBase: 'https://provider.invalid/v1', aiKey: 'mock' });
+  await fire('#manage');
+  await fire('#ai-key', 'input', '');
+  const set = local.set;
+  local.set = async () => { throw new Error('quota'); };
+  await fire('#save-connection');
+  assert.equal(storage.aiKey, 'mock');
+  assert.equal($('#test').disabled, true);
+  assert.equal($('#save-connection').disabled, false);
+  assert.equal($('#remove-warning').hidden, false);
+  local.set = set;
+  await fire('#save-connection');
+  assert.equal(storage.aiKey, '');
+  assert.equal(requests, 0);
+});
+
+test('清空已有密钥前显示风险和移除动作，重新输入或取消不触碰已保存连接', async () => {
+  const { $, fire, change, writes, storage } = await setup();
+  change({ aiKey: 'mock', aiBase: 'https://aihubmix.com/v1' });
+  assert.equal($('#manage').textContent, '管理连接');
+  assert.equal($('#provider-name').textContent, 'AIHubMix');
+  assert.equal($('#speed-content').hidden, false);
+  await fire('#manage');
+  await fire('#ai-key', 'input', '   ');
+  assert.equal($('#remove-warning').hidden, false);
+  assert.match($('#remove-warning').textContent, /重新填写/);
+  assert.equal($('#save-connection').textContent, '移除本机密钥');
+  assert.equal($('#test').disabled, true);
+  await fire('#ai-key', 'input', 'replacement');
+  assert.equal($('#remove-warning').hidden, true);
+  assert.equal($('#save-connection').textContent, '保存');
+  assert.equal($('#test').disabled, false);
+  await fire('#ai-key', 'input', '');
+  await fire('#connection', 'cancel');
+  assert.equal(storage.aiKey, 'mock');
+  assert.equal(writes.length, 0);
+  await fire('#manage');
+  $('#ai-key').value = ''; // Simulate autofill without an input event.
+  await fire('#save-connection');
+  assert.equal(writes.length, 0);
+  assert.equal($('#save-connection').textContent, '移除本机密钥');
+  await fire('#save-connection');
+  assert.equal(writes.length, 1);
+  assert.equal(storage.aiKey, '');
+  assert.equal($('#saved').textContent, '已移除本机密钥');
+  assert.equal($('#manage').textContent, '配置连接');
 });
 
 test('设置页同步弹窗和网页的阅读偏好，保留草稿，不回写或重复更新服务图标', async () => {
@@ -221,6 +341,8 @@ test('同源路径变化保留用户密钥，更换服务清空旧密钥，允�
   assert.equal($('#ai-key').value, 'fake-saved');
   await fire('#ai-base', 'input', 'https://example.invalid/v1');
   assert.equal($('#ai-key').value, '');
+  assert.equal($('#save-connection').textContent, '保存并移除密钥');
+  assert.match($('#remove-warning').textContent, /旧密钥/);
   await fire('#test');
   assert.equal(tests.length, 0);
   await fire('#save-connection');
@@ -568,13 +690,23 @@ test('会话分项使用固定名称，更新时忽略旧快照，导出不含�
   assert.equal($('#usage-total').textContent, '3,456 Tokens');
   assert.equal($('#usage-detail').textContent, '2 次请求 · 输入 3,000 · 输出 456');
   assert.equal($('#usage-groups').hidden, false);
+  assert.equal($('#usage-details').hidden, false);
+  assert.equal($('#deepseek-usage').hidden, false);
+  assert.equal($('#aihubmix-usage').hidden, true);
   assert.equal($('#purpose-list').children[0].children[0].children[0], '网页校验补译');
   const list = $('#usage-list');
   assert.equal(list.children.length, 1);
   assert.equal(list.children[0].children[0].children[0], 'DeepSeek V4 Pro');
   assert.equal(list.children[0].children[1].textContent, '3,456 Tokens');
   assert.doesNotMatch(JSON.stringify(await exportSettings()), /versoUsage|byService|3456/);
+  change({ versoUsage: { ...item, byService: { aihubmix: item } } }, 'session');
+  assert.equal($('#deepseek-usage').hidden, true);
+  assert.equal($('#aihubmix-usage').hidden, false);
+  change({ versoUsage: { ...item, byService: { other: item } } }, 'session');
+  assert.equal($('#deepseek-usage').hidden, true);
+  assert.equal($('#aihubmix-usage').hidden, true);
   change({ versoUsage: undefined }, 'session');
+  assert.equal($('#usage-details').hidden, true);
   assert.equal($('#usage-total').textContent, '0 Tokens');
   assert.equal($('#usage-groups').hidden, true);
   assert.equal($('#purpose-groups').hidden, true);
@@ -598,8 +730,10 @@ test('升级后导出与当前实际字幕状态一致，旧免费字幕偏好�
 test('跨会话缓存只允许逐行域名，配置文件不能静默开启，恢复默认关闭', async () => {
   const { $, fire, storage, exportSettings, importSettings, runtime } = await setup();
   assert.equal($('#cache-sites').value, '');
+  assert.equal($('#cache-state').textContent, '已关闭');
   const save = async text => {
     await fire('#cache-sites', 'input', text);
+    assert.equal($('#cache-state').textContent, '未保存');
     await fire('#save-sites');
   };
   for (const invalid of ['https://test.example', '*.test.example', '127.0.0.1', 'test.example/abc', 'name@test.example']) {
@@ -608,6 +742,8 @@ test('跨会话缓存只允许逐行域名，配置文件不能静默开启，�
   }
   await save(' Docs.Example.com\nwww.example.com\n\ndocs.example.com ');
   assert.equal(storage.cacheSites, 'docs.example.com\nwww.example.com');
+  assert.equal($('#cache-state').textContent, '2 个域名');
+  assert.equal($('#cache-result').textContent, '已保存');
   const data = await exportSettings();
   assert.doesNotMatch(JSON.stringify(data), /cacheSites|example\.com/);
   data.preferences.cacheSites = 'bad.example';
@@ -615,7 +751,7 @@ test('跨会话缓存只允许逐行域名，配置文件不能静默开启，�
   assert.ok(!$('#confirm-config').open);
   runtime.sendMessage = async msg => ({ ok: msg.type === 'VERSO_CLEAR_CACHE' });
   await fire('#clear-cache');
-  assert.equal($('#saved').textContent, '已清除磁盘缓存');
+  assert.equal($('#cache-result').textContent, '已清除磁盘缓存');
   await fire('#reset-settings');
   await fire('#apply-config');
   assert.equal(storage.cacheSites, '');

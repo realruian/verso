@@ -41,13 +41,13 @@ function feedback(text, error = false) {
   hideLater();
 }
 
-async function save(values) {
+async function save(values, notify = feedback) {
   try {
     await chrome.storage.local.set(values);
-    feedback(tr('已保存'));
+    notify(tr('已保存'));
     return true;
   } catch {
-    feedback(tr('保存失败，请重试'), true);
+    notify(tr('保存失败，请重试'), true);
     return false;
   }
 }
@@ -97,7 +97,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   for (const key of preferenceKeys) {
     if (!(key in changes)) continue;
     const value = changes[key].newValue ?? Verso.defaults[key];
-    if (key in preferences || key === 'scope') committed[key] = value;
+    if (key in preferences || key === 'scope' || key === 'glossary') committed[key] = value;
     changedDuringLoad?.set(key, value);
     if (key === 'aiBase' || key === 'aiKey' || drafts.has(key)) continue;
     if (key === 'uiLanguage') {
@@ -131,6 +131,8 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
   if (changes.cacheSites && !drafts.has('cacheSites')) {
     $('#cache-sites').value = changes.cacheSites.newValue || '';
+    renderCacheState($('#cache-sites').value);
+    cacheFeedback('');
     changedDuringLoad?.set('cacheSites', $('#cache-sites').value);
   }
   if (changes.aiBase || changes.aiKey) syncConnection(changes);
@@ -188,32 +190,77 @@ $('#recommended-terms').addEventListener('toggle', ({ target }) => {
   }
 });
 
+const editor = $('#glossary');
 let glossaryTimer;
+let composing = false;
+let composingInput = false;
+let pendingGlossary;
 async function saveGlossary() {
+  // Export and visibility changes must respect an unfinished IME candidate too.
+  if (composing || composingInput) return false;
   clearTimeout(glossaryTimer);
   glossaryTimer = null;
-  const glossary = $('#glossary').value;
-  if (!await save({ glossary })) return false;
-  if ($('#glossary').value === glossary) {
-    drafts.delete('glossary');
-    applyPendingLanguage();
-  }
+  // A blur, export or quick undo can arrive before the previous write has
+  // reached storage. Never discard the new value against an old snapshot.
+  while (pendingGlossary) await pendingGlossary;
+  if (composing || composingInput) return false;
+  if (!drafts.has('glossary')) return true;
+  const glossary = editor.value;
+  const current = () => !composing && !composingInput && editor.value === glossary;
+  const write = save({ glossary }, (text, error) => {
+    if (current()) feedback(text, error);
+  });
+  pendingGlossary = write;
+  const ok = await write;
+  if (pendingGlossary === write) pendingGlossary = null;
+  if (!ok || !current()) return false;
+  drafts.delete('glossary');
+  applyPendingLanguage();
   return true;
 }
-$('#glossary').addEventListener('input', () => {
+function queueGlossary(event) {
   drafts.add('glossary');
   clearTimeout(glossaryTimer);
+  glossaryTimer = null;
+  composingInput = event.isComposing === true;
+  if (composing || composingInput) return;
+  if (!pendingGlossary && editor.value === committed.glossary) {
+    drafts.delete('glossary');
+    applyPendingLanguage();
+    return;
+  }
   glossaryTimer = setTimeout(saveGlossary, 600);
+}
+editor.addEventListener('compositionstart', event => {
+  composing = true;
+  queueGlossary(event);
 });
-$('#glossary').addEventListener('change', () => { if (glossaryTimer) saveGlossary(); });
+editor.addEventListener('compositionend', event => {
+  composing = false;
+  queueGlossary(event);
+});
+editor.addEventListener('input', queueGlossary);
+editor.addEventListener('change', () => { if (glossaryTimer) saveGlossary(); });
 
+let configured = false;
+let hasUsage = false;
 function renderConnection({ aiKey, aiBase }) {
-  if (aiKey !== undefined) $('#connection-state').textContent = tr(aiKey?.trim() ? '已配置' : '未填写 API Key');
+  if (aiKey !== undefined) {
+    configured = !!aiKey?.trim();
+    $('#connection-state').textContent = tr(configured ? '已配置' : '未填写 API Key');
+    const manage = $('#manage');
+    manage.textContent = tr(configured ? '管理连接' : '配置连接');
+    manage.classList.toggle('arc-btn--primary', !configured);
+    manage.classList.toggle('arc-btn--secondary', configured);
+    $('#speed-setup').hidden = configured;
+    $('#speed-content').hidden = !configured;
+    $('#session-usage').hidden = !configured && !hasUsage;
+  }
   if (aiBase === undefined) return;
   let name;
   try {
     const url = new URL(aiBase);
-    name = url.origin === Verso.defaults.aiBase ? 'DeepSeek' : url.host === 'aihubmix.com' ? 'aihubmix' : url.host;
+    name = url.origin === Verso.defaults.aiBase ? 'DeepSeek' : url.host === 'aihubmix.com' ? 'AIHubMix' : url.host;
   } catch {}
   $('#provider-name').textContent = name || tr('自定义服务');
   for (const item of model.options || []) {
@@ -274,15 +321,29 @@ function resetResult() {
   revision += 1;
   for (const field of [baseField, keyField]) field.setAttribute('aria-invalid', 'false');
   testButton.disabled = saveButton.disabled = !!original?.stale;
+  updateRemoval();
   if (original?.stale) setResult(tr('其他标签页已更改连接。请取消并重新打开「管理连接」。'), 'error');
   else setResult('');
+}
+
+function updateRemoval() {
+  const removing = !!original?.key && !keyField.value.trim();
+  const changed = removing && original.origin !== Verso.serviceURL(baseField.value)?.origin;
+  const warning = $('#remove-warning');
+  testButton.disabled = removing || !!original?.stale;
+  warning.hidden = !removing;
+  warning.textContent = !removing ? '' : tr(changed
+    ? '保存新地址会移除本机的旧密钥。再次翻译前需要填写新密钥。'
+    : '这将从本机移除密钥。再次翻译前需要重新填写。');
+  saveButton.classList.toggle('remove-key', removing);
+  saveButton.textContent = tr(!removing ? '保存' : changed ? '保存并移除密钥' : '移除本机密钥');
 }
 
 function clearOldKey(url) {
   if (!url || !original?.key || original.origin === url.origin || keyField.value.trim() !== original.key) return false;
   keyField.value = '';
   reveal(false);
-  setResult(tr('服务地址已更改，请填写新服务的 API Key。'));
+  updateRemoval();
   return true;
 }
 
@@ -310,9 +371,11 @@ $('#manage').addEventListener('click', async () => {
     original = { origin: Verso.serviceURL(aiBase)?.origin, key: aiKey.trim() };
     baseField.value = aiBase;
     keyField.value = aiKey;
+    $('#connection-title').textContent = tr(original.key ? '管理连接' : '配置连接');
     manage.disabled = false;
     manage.focus({ preventScroll: true });
     dialog.showModal();
+    if (!original.key && original.origin) keyField.focus();
   } catch {
     clearDialog();
     feedback(tr('未能打开连接设置，请重试'), true);
@@ -349,14 +412,18 @@ function invalidConnection(field, message) {
 }
 
 async function applyConnection(testOnly) {
-  if (!dialog.open || !original || original.stale || saveButton.disabled) return;
+  if (!dialog.open || !original || original.stale || saveButton.disabled || (testOnly && testButton.disabled)) return;
   const url = Verso.serviceURL(baseField.value);
   if (!url) return invalidConnection(baseField, tr('请填写不含账号、密码、查询参数或片段的 HTTPS 地址。本机服务可用 HTTP。'));
   if (clearOldKey(url)) return;
   const official = url.origin === Verso.defaults.aiBase;
   const switchModel = official && /^(gpt-|claude-)/.test(selectedModel());
   const config = { aiBase: url.href.replace(/\/+$/, ''), aiKey: keyField.value.trim() };
-  if (testOnly && !config.aiKey) return invalidConnection(keyField, tr('请先填写 API Key。'));
+  const removing = !!original.key && !config.aiKey;
+  if (!config.aiKey && (testOnly || !removing)) return invalidConnection(keyField, tr('请先填写 API Key。'));
+  // A password manager can clear a field without firing input. Never let
+  // an ordinary “Save” click silently turn into a destructive action.
+  if (removing && $('#remove-warning').hidden) return updateRemoval();
   if (testOnly && !validModelId(selectedModel())) return setResult(tr('请先在设置页填写模型 ID。'), 'error');
   const run = ++revision;
   keyField.setAttribute('aria-invalid', 'false');
@@ -365,7 +432,7 @@ async function applyConnection(testOnly) {
   saveButton.disabled = true;
   setResult(tr(testOnly ? '正在连接…' : '正在保存…'), 'busy');
   try {
-    await ensureAccess(url);
+    if (!removing || original.origin !== url.origin) await ensureAccess(url);
     if (run !== revision || !dialog.open) return;
     if (!testOnly) {
       // 地址和密钥一起写入。留空保存时清除旧密钥。
@@ -376,7 +443,7 @@ async function applyConnection(testOnly) {
       if (run !== revision) return;
       renderConnection(config);
       closeDialog();
-      feedback(tr('已保存'));
+      feedback(tr(removing ? '已移除本机密钥' : '已保存'));
       return;
     }
     const ms = await measureConnection({ ...config, aiModel: switchModel ? Verso.defaults.aiModel : selectedModel() });
@@ -389,8 +456,8 @@ async function applyConnection(testOnly) {
     }
   } finally {
     if (run === revision) {
-      testButton.disabled = false;
       saveButton.disabled = false;
+      updateRemoval();
       if (dialog.open && (focused === testButton || focused === saveButton) &&
           document.activeElement === document.body) focused.focus({ preventScroll: true });
     }
@@ -448,8 +515,12 @@ async function load() {
   }
   $('#term-count').textContent = tr('全部词条（{count}）', { count: Object.values(Verso.recommendedTerms).flat().length });
   changedDuringLoad = null;
-  if (!drafts.has('glossary')) $('#glossary').value = settings.glossary;
-  if (!drafts.has('cacheSites')) $('#cache-sites').value = settings.cacheSites;
+  committed.glossary = settings.glossary;
+  if (!drafts.has('glossary')) editor.value = settings.glossary;
+  if (!drafts.has('cacheSites')) {
+    $('#cache-sites').value = settings.cacheSites;
+    renderCacheState(settings.cacheSites);
+  }
   if (!drafts.has('aiModel')) renderModel(settings.aiModel);
   renderConnection(settings);
   updateServiceIcons();
@@ -474,6 +545,12 @@ function renderUsage(usage = {}) {
     page: tr('网页优先内容'), prefetch: tr('网页后台预取'), subtitle: tr('字幕翻译'),
     repair: tr('网页校验补译'), test: tr('连接测速'), previous: tr('未分类用量')
   });
+  hasUsage = !!usage.tokens;
+  $('#session-usage').hidden = !configured && !hasUsage;
+  $('#usage-details').hidden = $('#usage-groups').hidden && $('#purpose-groups').hidden;
+  // Reflect who actually served these requests, even after changing connections.
+  $('#deepseek-usage').hidden = !['flash', 'pro', 'deepseek'].some(key => usage.byService?.[key]?.tokens);
+  $('#aihubmix-usage').hidden = !usage.byService?.aihubmix?.tokens;
 
   function renderGroups(id, data, groups) {
     const rows = [];
@@ -512,8 +589,19 @@ if (chrome.storage.session) {
 
 // A local allowlist. It cannot be enabled by importing someone else's settings.
 const sites = $('#cache-sites'), saveSites = $('#save-sites');
+function renderCacheState(text) {
+  const n = new Set(text.split(/\r?\n/).map(name => name.trim()).filter(Boolean)).size;
+  $('#cache-state').textContent = tr(!n ? '已关闭' : n === 1 ? '1 个域名' : '{n} 个域名', { n });
+}
+function cacheFeedback(text, error = false) {
+  const result = $('#cache-result');
+  result.classList.toggle('error', error);
+  result.textContent = text;
+}
 sites.addEventListener('input', () => {
   drafts.add('cacheSites');
+  $('#cache-state').textContent = tr('未保存');
+  cacheFeedback('');
   sites.setAttribute('aria-invalid', 'false');
   saveSites.disabled = false;
 });
@@ -523,12 +611,13 @@ saveSites.addEventListener('click', async () => {
   if (names.some(name => name.length > 253 || !host.test(name))) {
     sites.setAttribute('aria-invalid', 'true');
     sites.focus();
-    return feedback(tr('请每行填写一个域名，如 docs.example.com'), true);
+    return cacheFeedback(tr('请每行填写一个域名，如 docs.example.com'), true);
   }
   const cacheSites = [...new Set(names)].join('\n');
   saveSites.disabled = sites.disabled = true;
-  if (await save({ cacheSites })) {
+  if (await save({ cacheSites }, cacheFeedback)) {
     sites.value = cacheSites;
+    renderCacheState(cacheSites);
     drafts.delete('cacheSites');
     applyPendingLanguage();
   } else saveSites.disabled = false;
@@ -539,8 +628,8 @@ $('#clear-cache').addEventListener('click', async ({ currentTarget: button }) =>
   try {
     const result = await chrome.runtime.sendMessage({ type: 'VERSO_CLEAR_CACHE' });
     if (!result?.ok) throw new Error();
-    feedback(tr('已清除磁盘缓存'));
+    cacheFeedback(tr('已清除磁盘缓存'));
   } catch {
-    feedback(tr('清除失败，请重试'), true);
+    cacheFeedback(tr('清除失败，请重试'), true);
   } finally { button.disabled = false; }
 });

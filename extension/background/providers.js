@@ -241,7 +241,7 @@
   }
 
   function aiConfig(config) {
-    if (!validText(config?.aiKey)) throw new Error('请先在「设置 → 翻译服务 → 管理连接」填写 API Key');
+    if (!validText(config?.aiKey)) throw new Error('请先在「设置 → 翻译服务 → 配置连接」填写 API Key');
     const url = Verso.serviceURL(config.aiBase);
     if (!url) throw new Error('请在「管理连接」检查 AI 服务地址，远程服务须使用 HTTPS');
     return { ...config, aiBase: url.href.replace(/\/+$/, ''), aiKey: config.aiKey.trim() };
