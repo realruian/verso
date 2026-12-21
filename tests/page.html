@@ -654,7 +654,7 @@
       paragraph.textContent === 'See the journey here.' && statusOfPage().mode === 'translating');
     deliver(jobs[0], [[0, '重复消息']]);
     release[0]();
-    await until(() => statusOfPage().mode === 'translated');
+    await until(() => statusOfPage().mode === 'translated' && link.textContent !== 'journey');
     deliver(jobs[0], [[0, '晚到']]);
     check('最终响应和重复回包不重绘已完成标题', heading.textContent === '暮色' &&
       statusOfPage().completed === 2 && !statusOfPage().failed);
@@ -674,12 +674,19 @@
     start(hold);
     await until(() => release.length);
     check('长段按片段请求', jobs[0].texts.length === 2);
+    // The status can settle before the next animation frame writes the DOM.
+    // Check that no incomplete paragraph becomes visible before the final write.
+    const writes = [];
+    const observer = new MutationObserver(() => writes.push(p.textContent));
+    observer.observe(p, { childList: true, subtree: true, characterData: true });
     deliver(jobs[0], [[0, '上半段。']]);
     await new Promise(requestAnimationFrame);
-    check('缺任一片段时保持整段原文', p.textContent === original && statusOfPage().completed === 0);
+    check('缺任一片段时保持整段原文', !writes.length && p.textContent === original && statusOfPage().completed === 0);
     release[0]();
-    await until(() => statusOfPage().mode === 'translated');
-    check('集齐后一次写入完整段落', p.textContent.includes('上半段。') && p.textContent.includes('译') &&
+    await until(() => statusOfPage().mode === 'translated' && writes.length);
+    observer.disconnect();
+    check('集齐后一次写入完整段落', writes.length === 1 && writes[0] === p.textContent &&
+      p.textContent.includes('上半段。') && p.textContent.includes('译') &&
       statusOfPage().completed === 1 && jobs.length === 1);
     mode('original');
     check('长段可恢复', p.textContent === original);
@@ -702,7 +709,8 @@
     start('ja');
     deliver(jobs[0], [[0, '旧语言'], [1, '迟到']]);
     release.forEach(resolve => resolve());
-    await until(() => statusOfPage().mode === 'translated');
+    await until(() => statusOfPage().mode === 'translated' && a.textContent !== 'Edited paragraph' &&
+      b.textContent !== 'Second paragraph');
     check('切换目标语言后旧译文不能覆盖新批次', [a, b].every(p => p.textContent.includes('訳')) &&
       statusOfPage().completed === 2 && !statusOfPage().failed);
     mode('original');
@@ -729,7 +737,7 @@
     near.scrollIntoView({ block: 'center' });
     await new Promise(requestAnimationFrame);
     release[1]();
-    await until(() => statusOfPage().mode === 'translated');
+    await until(() => statusOfPage().mode === 'translated' && near.textContent !== 'Upcoming paragraph');
     check('来回滚动只提级一次，不撤销重发', promotions.length === 1 && jobs.length === 2 &&
       !cancellations.length && near.textContent.includes('译'));
   }
