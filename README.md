@@ -22,7 +22,7 @@ Verso 把网页译成 **17 种语言**。读文章时，可以逐段对照原文
 
 **[2.7.0](https://github.com/realruian/verso/releases/tag/v2.7.0)** 优先翻译标题和导语，可按用途查看 Token 用量，也能为指定的公开网站保存 24 小时译文。跨会话缓存默认关闭。本版包含 [2.6.3](https://github.com/realruian/verso/releases/tag/v2.6.3) 的嵌入页重试和字幕调度修复，扩展权限保持不变。
 
-![同一篇文章在双语对照、仅译文和原文之间切换](docs/assets/page.gif)
+![Verso 在游记《晨光初现》中切换双语对照、仅译文和原文三种阅读模式](docs/assets/page.webp)
 
 ## 核心特性
 
@@ -98,7 +98,9 @@ Verso = 保留
 
 **中文字幕**　在 YouTube 播放器中点击 Verso 图标，或在弹窗中开启「中文字幕」。旧版使用 Google 字幕的用户需要主动重新开启。Verso 根据播放倍速预译字幕，暂停时只补译当前句，跳转后优先处理新位置。控制栏出现时，字幕随之上移。
 
-![播放进度变化时，中文字幕与视频同步显示](docs/assets/captions.gif)
+![从太空俯瞰地球，Verso 的中文字幕显示在 YouTube 播放器控制栏上方](docs/assets/captions.webp)
+
+截图取自 NASA 纪录片 [《Down to Earth: The Astronaut’s Perspective》07:52](https://www.youtube.com/watch?v=DIkqs9_FK28&t=472s)。Verso 在播放时将英文字幕译成中文。
 
 <details>
 <summary>字幕来源与兼容范围</summary>
@@ -153,6 +155,8 @@ Verso = 保留
 
 ## 开发与许可
 
-Verso 基于 Manifest V3 和原生 JavaScript。[贡献指南](.github/CONTRIBUTING.md)介绍项目结构、测试与打包流程。动图使用原创示例内容与预设译文，界面截图使用示例配置。
+Verso 基于 Manifest V3 和原生 JavaScript。[贡献指南](.github/CONTRIBUTING.md)介绍项目结构、测试与打包流程。
+
+网页演示使用原创游记、AI 生成的湖景和预设译文。扩展界面采用示例配置。
 
 [MIT 许可](LICENSE) · [品牌使用说明](docs/BRAND.md) · [第三方声明](docs/THIRD_PARTY_NOTICES.md) · [安全反馈](.github/SECURITY.md)

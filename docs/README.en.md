@@ -22,7 +22,7 @@ Pages and captions share one AI connection. New installations default to **DeepS
 
 **[2.7.0](https://github.com/realruian/verso/releases/tag/v2.7.0)** prioritizes the headline and opening paragraph, shows token usage by purpose and lets you reuse translations on selected public sites for 24 hours. Disk caching is off by default. This release includes the [2.6.3](https://github.com/realruian/verso/releases/tag/v2.6.3) fixes for embedded pages and caption scheduling. Extension permissions are unchanged.
 
-![Switching between bilingual, translation-only and original views of an article](assets/page.gif)
+![Verso switches between bilingual, translation-only and original views of the travel story “At first light”](assets/page.webp)
 
 ## Key features
 
@@ -98,7 +98,9 @@ Verso = KEEP
 
 **Chinese captions.** Click the Verso icon in the YouTube player or turn on **Chinese captions** in the popup. If you previously used Google captions, turn them back on manually. Verso preloads captions at your playback speed, translates only the current line while paused and prioritizes the new position after a seek. Captions move up when the player controls appear.
 
-![Chinese captions following the playback position](assets/captions.gif)
+![Earth seen from orbit, with Chinese captions from Verso above the YouTube player controls](assets/captions.webp)
+
+Screenshot from NASA’s [Down to Earth: The Astronaut’s Perspective at 07:52](https://www.youtube.com/watch?v=DIkqs9_FK28&t=472s). Verso translated the English captions into Chinese during playback.
 
 <details>
 <summary>Caption sources and compatibility</summary>
@@ -153,6 +155,8 @@ Exported settings include preferences and custom terms but exclude the API endpo
 
 ## Development and licensing
 
-Verso uses Manifest V3 and plain JavaScript. The [contributing guide](../.github/CONTRIBUTING.md) covers repository structure, testing and packaging. Animated demos use original sample content and prepared translations. Interface screenshots use example settings.
+Verso uses Manifest V3 and plain JavaScript. The [contributing guide](../.github/CONTRIBUTING.md) covers repository structure, testing and packaging.
+
+The web page demo uses an original travel story, an AI-generated lake scene and prepared translations. The extension UI uses example settings.
 
 [MIT license](../LICENSE) · [Brand guidelines](BRAND.md) · [Third-party notices](THIRD_PARTY_NOTICES.md) · [Security](../.github/SECURITY.md)
