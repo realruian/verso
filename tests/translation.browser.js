@@ -91,13 +91,22 @@ async function check(context, { worker }) {
   assert.equal((await attempts()).length, 5);
   console.log('ZIP: draft model test, save, quota in both views and manual recovery passed');
 
+  await service.setViewportSize({ width: 320, height: 540 });
+  await service.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
   await service.locator('#manage').click();
   await service.locator('#ai-base').fill('https://aihubmix.com/other');
   assert.equal(await service.locator('#ai-key').inputValue(), 'fixture');
   await service.locator('#reveal').click();
-  await service.locator('#ai-base').fill('https://other.invalid/v1');
+  await service.locator('#ai-base').fill('https://other.invalid/v1/' + 'long'.repeat(20));
   assert.equal(await service.locator('#ai-key').inputValue(), '');
   assert.equal(await service.locator('#ai-key').getAttribute('type'), 'password');
+  assert.ok(await service.locator('#connection').evaluate(dialog => dialog.scrollWidth <= dialog.clientWidth + 1),
+    'The full service destination should wrap inside a narrow dialog');
+  await service.locator('#save-connection').scrollIntoViewIfNeeded();
+  assert.ok(await service.locator('#save-connection').evaluate(button => {
+    const rect = button.getBoundingClientRect();
+    return rect.left >= 0 && rect.top >= 0 && rect.right <= innerWidth && rect.bottom <= innerHeight;
+  }));
   await service.keyboard.press('Escape');
   assert.equal(await worker.evaluate(async () => (await chrome.storage.local.get('aiKey')).aiKey), 'fixture');
 

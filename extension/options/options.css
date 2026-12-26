@@ -105,7 +105,7 @@ dialog .hint { font-size: 12px; }
 }
 .provider [data-icon] { border-radius: var(--radius-control); width: 32px; height: 32px; border: 1px solid var(--hairline); }
 .provider [data-icon] svg { width: 21px; height: 21px; }
-#provider-name { overflow-wrap: anywhere; }
+#provider-name, #destination, #old-access { overflow-wrap: anywhere; }
 .arc-btn--secondary { border-color: var(--border-strong); }
 .shortcut {
   display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 8px;
