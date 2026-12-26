@@ -2,7 +2,6 @@
 <html lang="zh-CN">
 <meta charset="utf-8">
 <title>Verso 布局回归</title>
-<!-- 在仓库根目录用本地 HTTP 服务打开 tests/layout.html。只在 iframe 内模拟扩展 API。 -->
 <pre id="log"></pre>
 <iframe title="待测界面" height="1500" style="border:0"></iframe>
 <script>
@@ -45,15 +44,39 @@
       },
       commands: { getAll: async () => [{ name: 'toggle-translation', shortcut: 'Ctrl+Shift+W' }] },
       tabs: { query: async () => [{ id: 1, url: 'https://www.youtube.com/watch?v=fixture' }] },
+      scripting: {
+        async executeScript({ files }) {
+          const docs = [{ frameId: 0, documentId: 'main' }, { frameId: 2, documentId: 'embedded' }];
+          if (files) return docs;
+          docs[0].result = { total: 12340, sourceChars: 1234500, nearby: 456, nearbyChars: 45678, embeds: 2 };
+          docs[1].result = { total: 5, sourceChars: 67, nearby: 0, nearbyChars: 0, embeds: 0 };
+          return docs;
+        }
+      },
       runtime: {
+        getManifest: () => ({ version: '1.2.3' }),
         getURL: path => new URL('../' + path, document.baseURI).href,
         onMessage: { addListener: fn => { window.progress = state => fn({ type: 'VERSO_TAB_PROGRESS', tabId: 1, state }, {}); } },
-        sendMessage: async ({ type }) => type === 'VERSO_GET_STATE' ? { mode: 'idle', captions: false }
+        sendMessage: async ({ type, site }) => type === 'VERSO_FORGET_CAPTION_SITE'
+          ? window.configure({ captionSites: Object.fromEntries(Object.entries(values.captionSites).filter(([key]) => key !== site)) }).then(() => ({ ok: true }))
+          : type === 'VERSO_CLEAR_CACHE' ? window.configure({ cachePending: false }).then(() => ({ ok: true }))
+          : type === 'VERSO_DIAGNOSTICS' ? {
+            protected: true, page: 1, partial: 2, service: {
+              probe: 'ok', recent: 'limited', failures: { limited: 1234, network: 3 },
+              until: Date.now() + 50000, captions: Date.now() + 90000, testUntil: Date.now() + 120000
+            }
+          }
+          : type === 'VERSO_POPUP_SETTINGS' ? { configured: connected, aiModel: 'deepseek-flash', display: 'bilingual', scope: 'lazy', target: 'zh-CN', uiLanguage: language }
+          : type === 'VERSO_GET_STATE' ? { mode: 'idle', captions: false }
           : type === 'VERSO_TEST_AI' ? { error: '401' } : { ok: true }
       }
     };
   }
   const next = () => new Promise(requestAnimationFrame);
+  async function until(ready) {
+    const end = performance.now() + 1500;
+    while (!ready() && performance.now() < end) await next();
+  }
   async function load(name, lang, width) {
     frame.width = width;
     const url = new URL('../extension/' + name + '/' + name + '.html', location.href);
@@ -96,6 +119,27 @@
     check(prefix + '选项沿用单列细分隔线', [pageOptions, doc.querySelector('#subtitle-row')].every(section =>
       getComputedStyle(section).borderLeftWidth === '0px' && getComputedStyle(section).borderRightWidth === '0px') &&
       getComputedStyle(pageOptions.querySelector('.row + .row')).borderTopWidth === '1px');
+    const usage = doc.querySelector('#usage'), refresh = doc.querySelector('#usage-refresh');
+    const summary = doc.querySelector('#usage-summary'), scope = doc.querySelector('#usage-scope');
+    check(prefix + '用量预估默认折叠，不预先展示数字', !usage.open && !summary.textContent);
+    usage.querySelector('summary').click();
+    await until(() => refresh.getAttribute('aria-disabled') === 'false');
+    const usageTitle = usage.querySelector('summary').getBoundingClientRect();
+    check(prefix + '展开用量可读到总量、附近范围和未计入内容，长数字不挤出弹窗',
+      summary.innerText.includes('12,345') && summary.innerText.includes('1,234,567') &&
+      scope.innerText.includes('456') && scope.innerText.includes('45,678') &&
+      scope.innerText.includes(lang === 'en' ? '1 accessible embedded page' : '1 个可访问的嵌入页') &&
+      scope.innerText.includes(lang === 'en' ? 'Some content was not counted' : '部分内容未计入') &&
+      usageTitle.left >= 0 && usageTitle.right <= width && doc.body.scrollWidth <= width &&
+      [usage.querySelector('.usage-body'), summary, scope, doc.querySelector('#usage-note'), refresh].every(fits));
+    refresh.focus();
+    refresh.click();
+    await until(() => refresh.getAttribute('aria-disabled') === 'false');
+    check(prefix + '更新统计后焦点不丢失', doc.activeElement === refresh && refresh.checkVisibility() &&
+      refresh.getAttribute('aria-disabled') === 'false' && summary.innerText.includes('12,345'));
+    usage.querySelector('summary').click();
+    await next();
+    check(prefix + '收起用量预估后控件位置还原', !usage.open && before === layout());
     caption.click();
     await next();
     check(prefix + '开启字幕后布局稳定', caption.checked && before === layout() && hint.textContent === expectedHint);
@@ -104,12 +148,29 @@
     check(prefix + '关闭字幕后布局稳定', !caption.checked && before === layout());
     for (const mode of ['translating', 'translated', 'original']) {
       frame.contentWindow.progress({ mode, total: 40, completed: 20, scope: 'full', captions: false,
-        target: lang === 'en' ? 'zh-TW' : 'id' });
+        sourceChars: 12345, queued: 16, target: lang === 'en' ? 'zh-TW' : 'id' });
       check(prefix + mode + ' 布局稳定，快捷键和语言完整显示', layout() === before &&
         ['#key', '#target', '#host'].every(id => fits(doc.querySelector(id))));
+      if (mode === 'translating') {
+        usage.querySelector('summary').click();
+        const progress = doc.querySelector('#usage-progress');
+        await until(() => progress.checkVisibility() && progress.innerText.includes('16'));
+        check(prefix + '翻译中展开用量时完成、排队和处理中数量完整可读，隐藏重新统计入口',
+          refresh.hidden && /20.*16.*4/s.test(progress.innerText) && fits(progress) && doc.body.scrollWidth <= width);
+        usage.querySelector('summary').click();
+        await next();
+      }
     }
     const controls = () => boxes(doc, '#primary,#captions,#engine,#display');
     const normal = controls();
+    const remaining = doc.querySelector('#scope-count'), lazy = doc.querySelector('#lazy');
+    frame.contentWindow.progress({ mode: 'translated', scope: 'lazy', completion: 'visible',
+      total: 10000000, completed: 1, deferred: 9999999, captions: false });
+    check(prefix + '长页计数与滚动开关完整显示，原有控件位置稳定', layout() === before && !remaining.hidden &&
+      remaining.textContent.includes('9,999,999') && fits(remaining) && fits(doc.querySelector('#scope-title')) &&
+      remaining.getBoundingClientRect().right < lazy.getBoundingClientRect().left && doc.body.scrollWidth <= width);
+    check(prefix + '滚动开关有稳定名称和可访问的用量提示', lazy.getAttribute('aria-labelledby') === 'scope-title' &&
+      /增加用量|increase usage/.test(doc.getElementById(lazy.getAttribute('aria-describedby')).textContent));
     frame.contentWindow.progress({ mode: 'error', error: '401', failed: 1, captions: false });
     check(prefix + '错误和处理入口不推移现有控件', normal === controls() && !doc.querySelector('#resolve').hidden &&
       /401/.test(doc.querySelector('#status').textContent));
@@ -119,6 +180,16 @@
     frame.contentWindow.progress({ mode: 'error', error: 'timeout', failed: 1024, captions: false });
     check(prefix + '长重试文案不截断、不移动', normal === controls() && doc.querySelector('#resolve').hidden &&
       doc.querySelector('#action').textContent.includes('1024') && fits(doc.querySelector('#primary')));
+    const restore = doc.querySelector('#restore-original'), primary = doc.querySelector('#primary');
+    frame.contentWindow.progress({ mode: 'error', errorCode: 'limited', retryAt: Date.now() + 29000, failed: 2,
+      completed: 48, canRestore: true, captions: false });
+    check(prefix + '限流倒计时不推移控件，仍可恢复原文', normal === controls() && primary.disabled &&
+      /29/.test(primary.textContent) && fits(primary) && !restore.hidden && !restore.disabled && fits(restore));
+    frame.contentWindow.progress({ mode: 'error', errorCode: 'timeout', failed: 1, completed: 1, captions: false });
+    check(prefix + '部分失败可单独重试或恢复原文', !primary.disabled && !restore.hidden &&
+      !doc.querySelector('#resolve').checkVisibility() && normal === controls() && doc.body.scrollWidth <= width);
+    frame.contentWindow.progress({ mode: 'stale', completed: 10, canRestore: false, captions: false });
+    check(prefix + '原文已经显示时不重复提供恢复操作', restore.hidden && !primary.disabled && normal === controls());
     check(prefix + '主按钮、设置、选择框、模型和滚动开关的点击区域', ['#primary', '#engine', '#settings', '#target', '#display', '.switch-row'].every(id => {
       const rect = doc.querySelector(id).getBoundingClientRect();
       return rect.width >= 44 && rect.height >= 44;
@@ -136,6 +207,31 @@
     check(prefix + '工具栏底色开关位置稳定', general() === before && doc.querySelector('#tone-choice').hidden);
     check(prefix + '显示保存反馈时标题位置稳定', doc.querySelector('#saved').classList.contains('on') &&
       doc.querySelector('#saved').textContent === (lang === 'en' ? 'Saved' : '已保存') && doc.body.scrollWidth <= width);
+    const captionPanel = doc.querySelector('#caption-sites'), remembered = doc.querySelector('#caption-site-list');
+    const site = 'https://' + 'a'.repeat(54) + '.video.example:8443';
+    await frame.contentWindow.configure({ captionSites: {
+      [site]: { enabled: true, embeds: ['https://embedded.example', 'https://embedded.example:8443'] },
+      'https://news.example': { enabled: false }
+    } });
+    check(prefix + '字幕网站默认折叠，仅展示开启数', !captionPanel.open && !remembered.children.length &&
+      /1.*2/.test(doc.querySelector('#caption-site-count').textContent));
+    captionPanel.querySelector('summary').click();
+    for (let i = 0; i < 20 && !remembered.children.length; i++) await next();
+    const forget = remembered.querySelector('button');
+    check(prefix + '字幕网站和嵌入播放器精确到端口，窄屏不横向溢出', remembered.children.length === 2 &&
+      forget.getAttribute('aria-label').includes(site) && remembered.textContent.includes('https://embedded.example:8443') &&
+      remembered.scrollWidth <= remembered.clientWidth && doc.body.scrollWidth <= width);
+    forget.focus();
+    forget.click();
+    await next();
+    check(prefix + '忘记后焦点移到相邻记录，更新结果不溢出', remembered.children.length === 1 &&
+      doc.activeElement === remembered.querySelector('button') && doc.querySelector('#caption-site-result').textContent.includes(site) &&
+      captionPanel.scrollWidth <= captionPanel.clientWidth && doc.body.scrollWidth <= width);
+    remembered.querySelector('button').click();
+    await next();
+    check(prefix + '忘记最后一项后焦点回到摘要', !remembered.children.length &&
+      doc.activeElement === captionPanel.querySelector('summary') && !doc.querySelector('#caption-site-help').hidden);
+    captionPanel.open = false;
     doc.querySelector('#general').hidden = true;
     doc.querySelector('#services').hidden = false;
     const details = doc.querySelector('#usage-details');
@@ -148,6 +244,23 @@
     await next();
     check(prefix + '首次配置聚焦密钥', doc.activeElement.id === 'ai-key');
     doc.querySelector('#cancel-connection').click();
+    const model = doc.querySelector('#model-options'), custom = doc.querySelector('#ai-custom');
+    const previousModel = model.value;
+    model.value = '__custom__';
+    model.dispatchEvent(new Event('change', { bubbles: true }));
+    custom.value = 'gpt-custom';
+    custom.dispatchEvent(new Event('input'));
+    custom.dispatchEvent(new Event('change'));
+    await next();
+    const modelFeedback = doc.querySelector('#model-feedback');
+    check(prefix + '不兼容模型就地说明当前仍在用的模型，桌面和窄屏均可还原', modelFeedback.checkVisibility() &&
+      modelFeedback.innerText.includes('DeepSeek Flash') && custom.getAttribute('aria-invalid') === 'true' &&
+      doc.querySelector('#restore-model').checkVisibility() && !doc.querySelector('#retry-model').checkVisibility() &&
+      modelFeedback.scrollWidth <= modelFeedback.clientWidth && doc.body.scrollWidth <= width);
+    doc.querySelector('#restore-model').click();
+    await next();
+    check(prefix + '还原后回到保存的模型，移除草稿并恢复键盘焦点', model.value === previousModel &&
+      !modelFeedback.checkVisibility() && !custom.checkVisibility() && doc.activeElement === model);
     details.open = true;
     await next();
     check(prefix + '会话用量分开显示官方与兼容服务，展开不溢出',
@@ -169,6 +282,44 @@
     await frame.contentWindow.configure({ aiKey: 'mock', aiBase: 'https://aihubmix.com/v1' });
     check(prefix + '已配置连接后测速可用', !doc.querySelector('#speed-content').hidden &&
       doc.querySelector('#manage').classList.contains('arc-btn--secondary'));
+    const diagnostics = doc.querySelector('#diagnostics'), previewReport = doc.querySelector('#diagnostics-preview');
+    const report = doc.querySelector('#diagnostics-text'), waits = doc.querySelector('#diagnostics-wait');
+    const host = 'd'.repeat(55) + '.example', customModel = 'test/' + 'custom'.repeat(20);
+    await frame.contentWindow.configure({ aiBase: 'https://' + host, aiModel: customModel });
+    check(prefix + '本机诊断和报告默认收起', !diagnostics.open && !report.checkVisibility() && !report.value);
+    diagnostics.querySelector('summary').click();
+    await until(() => waits.checkVisibility() && waits.textContent.includes('\n'));
+    check(prefix + '展开本机诊断时三种等待时间和历史失败完整显示，操作入口可见',
+      waits.innerText.split('\n').length === 3 && doc.querySelector('#diagnostics-failures').innerText.includes('1,234') &&
+      [diagnostics, waits, doc.querySelector('#diagnostics-action'), previewReport].every(el =>
+        el.checkVisibility() && el.scrollWidth <= el.clientWidth + 1) && doc.body.scrollWidth <= width);
+    const reveal = doc.querySelector('#diagnostics-reveal'), openConnection = doc.querySelector('#diagnostics-action');
+    check(prefix + '自定义地址和模型默认隐藏，展开诊断时只展示通用标签',
+      reveal.checkVisibility() && !diagnostics.innerText.includes(host) && !diagnostics.innerText.includes(customModel));
+    reveal.click();
+    await until(() => diagnostics.innerText.includes(host));
+    check(prefix + '本机长域名和模型换行展示，窄屏无横向滚动',
+      diagnostics.innerText.includes(host) && diagnostics.innerText.includes(customModel) &&
+      diagnostics.scrollWidth <= diagnostics.clientWidth + 1 && doc.body.scrollWidth <= width);
+    openConnection.focus();
+    openConnection.click();
+    await until(() => doc.querySelector('#connection').open);
+    doc.querySelector('#cancel-connection').click();
+    check(prefix + '从诊断打开管理连接后取消，焦点回到诊断操作', doc.activeElement === openConnection);
+    previewReport.click();
+    await next();
+    check(prefix + '诊断报告预览获得焦点，报告不含本机服务地址，窄屏可阅读和复制',
+      doc.activeElement === report && report.readOnly && previewReport.getAttribute('aria-expanded') === 'true' &&
+      report.value.includes(lang === 'en' ? 'Redacted diagnostic report' : '脱敏诊断报告') &&
+      !report.value.includes(host) && !report.value.includes(customModel) && !report.value.includes('mock') &&
+      doc.querySelector('#diagnostics-copy').checkVisibility() &&
+      report.scrollWidth <= report.clientWidth + 1 && diagnostics.scrollWidth <= diagnostics.clientWidth + 1 &&
+      doc.body.scrollWidth <= width);
+    diagnostics.querySelector('summary').click();
+    await until(() => !report.value);
+    check(prefix + '收起诊断后清空报告和本机详情', !report.value && previewReport.getAttribute('aria-expanded') === 'false' &&
+      !diagnostics.textContent.includes(host) && !diagnostics.textContent.includes(customModel));
+    await frame.contentWindow.configure({ aiBase: 'https://aihubmix.com/v1', aiModel: previousModel });
     cache.open = true;
     const sites = doc.querySelector('#cache-sites');
     sites.value = 'Docs.example.com\nnews.example.com';
@@ -178,6 +329,12 @@
     check(prefix + '就地显示缓存状态、保存结果，无横向溢出', doc.querySelector('#cache-state').textContent.includes('2') &&
       doc.querySelector('#cache-result').innerText === (lang === 'en' ? 'Saved' : '已保存') &&
       cache.scrollWidth <= cache.clientWidth && doc.body.scrollWidth <= width);
+    sites.value = 'News.example.com\n Docs.example.com \ndocs.example.com';
+    sites.dispatchEvent(new Event('input'));
+    doc.querySelector('#save-sites').click();
+    check(prefix + '域名相同不清空缓存，反馈留在原处', sites.value === 'docs.example.com\nnews.example.com' &&
+      /已保留缓存|Cache kept/.test(doc.querySelector('#cache-result').textContent) &&
+      doc.querySelector('#save-sites').disabled && cache.scrollWidth <= cache.clientWidth);
     cache.open = false;
     speedPanel.open = true;
     const speed = () => boxes(doc, '.speed-row button');
@@ -239,8 +396,90 @@
     await next();
     check(prefix + '浏览列表到底部不推移编辑区', list.scrollTop > 0 && expanded === termLayout() &&
       list.querySelector('div:last-child dd:last-child').getBoundingClientRect().bottom <= list.getBoundingClientRect().bottom + 1);
+    const query = doc.querySelector('#term-query'), matches = doc.querySelector('#term-matches');
+    const search = text => {
+      query.value = text;
+      query.dispatchEvent(new Event('input'));
+    };
+    query.focus();
+    search('Context Windows');
+    check(prefix + '搜索别名后回到首项，只有一个可见结果', matches.textContent === '1 / 200' && !list.scrollTop &&
+      doc.activeElement === query && list.innerText.includes('上下文窗口') && !list.innerText.includes('Prompt Engineering'));
+    search('图生视频');
+    check(prefix + '搜索译文，显示英文原词', list.innerText.includes('Image-to-Video') && matches.textContent === '1 / 200');
+    search('an imaginary entry');
+    check(prefix + '无结果有本地化提示，仍可在原处编辑', !list.checkVisibility() && doc.activeElement === query &&
+      matches.textContent === (lang === 'en' ? 'No matches' : '未找到词条') && doc.body.scrollWidth <= width);
+    search('');
+    check(prefix + '清除搜索后恢复全部词条，个人术语原样保留', !editor.value && list.querySelectorAll('dt').length === count &&
+      list.querySelectorAll('dt[hidden]').length === 0 && !matches.textContent);
     doc.querySelector('#recommended-terms summary').click();
     check(prefix + '收起词条后编辑区位置还原', termLayout() === box);
+    const glossary = Array.from({ length: 189 }, (_, i) => 'word' + (i === 122 ? 1 : i) + ' = ' + i).join('\n');
+    await frame.contentWindow.configure({ glossary });
+    const jump = doc.querySelector('#glossary-jump');
+    editor.scrollTop = editor.scrollHeight;
+    jump.focus();
+    jump.click();
+    await next();
+    const lineTop = parseFloat(getComputedStyle(editor).lineHeight) * 122 + parseFloat(getComputedStyle(editor).paddingTop);
+    check(prefix + '定位长词表重复行时，视口、焦点和选区一同到位', doc.activeElement === editor &&
+      editor.value.slice(editor.selectionStart, editor.selectionEnd) === 'word1 = 122' &&
+      editor.scrollTop <= lineTop && lineTop < editor.scrollTop + editor.clientHeight && doc.body.scrollWidth <= width);
+    editor.value = 'x'.repeat(513) + ' = y';
+    editor.dispatchEvent(new Event('input'));
+    editor.dispatchEvent(new Event('change'));
+    check(prefix + '超限显示未保存原因并收起旧定位入口', jump.hidden && editor.getAttribute('aria-invalid') === 'true' &&
+      /尚未保存|not been saved/.test(doc.querySelector('#glossary-status').innerText) && doc.body.scrollWidth <= width);
+    const edit = text => {
+      editor.value = text;
+      editor.dispatchEvent(new Event('input'));
+    };
+    edit(glossary);
+    check(prefix + '撤回超限草稿后恢复已保存版本的定位入口', jump.checkVisibility() &&
+      editor.getAttribute('aria-invalid') === 'false' && doc.querySelector('#copy-glossary').hidden);
+    const term = 'LongTerm'.repeat(32);
+    await frame.contentWindow.configure({ glossary: term + ' = 原词\nDraft = 原文' });
+    const draft = '# Local\n' + term + ' = 保留\nDraft = 草稿';
+    edit(draft);
+    await frame.contentWindow.configure({ glossary: term + ' = 新译法\nDraft = 初稿\nRemote = KEEP' });
+    const review = doc.querySelector('#glossary-review'), apply = doc.querySelector('#apply-glossary');
+    const preview = doc.querySelector('#glossary-preview');
+    const choice = (index, side) => review.querySelectorAll('fieldset')[index].querySelector('input[value="' + side + '"]');
+    const fitsTerms = () => doc.body.scrollWidth <= width && [review, ...review.querySelectorAll('fieldset, label, pre')]
+      .every(el => !el.checkVisibility() || el.scrollWidth <= el.clientWidth + 1);
+    check(prefix + '同词冲突逐条展示原值和两版草稿，长词换行不横向溢出', editor.value === draft &&
+      review.checkVisibility() && review.querySelectorAll('fieldset').length === 2 && review.innerText.includes('原词') &&
+      review.innerText.includes('新译法') && review.innerText.includes('草稿') && apply.disabled &&
+      doc.querySelector('#copy-glossary').checkVisibility() && doc.querySelector('#retry-glossary').hidden && fitsTerms());
+    choice(0, 'local').click();
+    check(prefix + '部分选择时不能保存', apply.disabled && !preview.checkVisibility());
+    choice(1, 'remote').click();
+    check(prefix + '选完后可预览完整术语表和两页独立修改',
+      preview.textContent === '# Local\n' + term + ' = 保留\nDraft = 初稿\nRemote = KEEP' &&
+      preview.checkVisibility() && !apply.disabled && fitsTerms());
+    await frame.contentWindow.configure({ glossary: term + ' = 新译法\nDraft = 修订\nRemote = KEEP' });
+    check(prefix + '另一页再次修改只重置变化的词条，暂停提交旧版预览',
+      choice(0, 'local').checked && !choice(1, 'remote').checked && apply.disabled && !preview.textContent &&
+      doc.querySelector('#glossary-status').innerText.includes(lang === 'en' ? 'Review' : '重新核对'));
+    choice(1, 'remote').click();
+    const merged = '# Local\n' + term + ' = 保留\nDraft = 修订\nRemote = KEEP';
+    apply.focus();
+    apply.click();
+    await until(() => review.hidden && doc.activeElement === editor);
+    check(prefix + '核对新版后保存合并结果，焦点回到编辑区', review.hidden && editor.value === merged &&
+      doc.querySelector('#glossary-status').hidden && doc.activeElement === editor && doc.body.scrollWidth <= width);
+    await frame.contentWindow.configure({ glossary: 'Draft = 初稿' });
+    edit('');
+    await frame.contentWindow.configure({ glossary: 'Draft = 更新' });
+    choice(0, 'local').click();
+    check(prefix + '删除最后一条时预览明确说明即将清空', !apply.disabled && preview.textContent === '' &&
+      doc.querySelector('#glossary-progress').innerText.includes(lang === 'en' ? 'clear your custom translations' : '将为空') &&
+      review.innerText.includes(lang === 'en' ? 'Delete this term' : '删除此条') && fitsTerms());
+    apply.focus();
+    apply.click();
+    await until(() => review.hidden && doc.activeElement === editor);
+    check(prefix + '确认空表后收起冲突，焦点回到空编辑区', review.hidden && !editor.value && doc.activeElement === editor);
   }
   (async () => {
     try {

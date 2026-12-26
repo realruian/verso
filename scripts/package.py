@@ -16,16 +16,17 @@ from check import EXTENSION, ROOT, check
 RUNTIME = """
 manifest.json
 _locales/en/messages.json _locales/zh_CN/messages.json
-background/background.js background/cache.js background/providers.js background/validation.js background/transport.js background/toolbar.js
-content/content.js content/segments.js content/video-tracks.js content/youtube.js
+background/background.js background/captions.js background/cache.js background/providers.js background/validation.js background/transport.js background/toolbar.js
+content/content.js content/segments.js content/video-tracks.js content/video-player.js content/video-probe.js content/video-visit.js content/youtube-switch.js content/youtube.js shared/inline.js
 offscreen/scheme.html offscreen/scheme.js
 options/options.css options/options.html options/options.js options/appearance-options.js
-options/options-i18n.js options/config.js options/speed.js
+options/options-i18n.js options/config.js options/speed.js options/caption-sites.js
+options/glossary-merge.js options/diagnostics.js
 popup/popup.css popup/popup.html popup/popup.js
 shared/app.css shared/appearance.js shared/glossary.js shared/languages.js shared/preferences.js shared/theme.js shared/ui-icons.js
 icons/icon-16.png icons/icon-32.png icons/icon-48.png icons/icon-128.png
 icons/radial-16.png icons/radial-24.png icons/radial-32.png icons/radial-48.png
-icons/icon.svg icons/mark.svg icons/wordmark.svg icons/verso-tab-three.png
+icons/mark.svg icons/wordmark.svg icons/verso-tab-three.png
 vendor/arc/components.css vendor/arc/foundation.css vendor/arc/LICENSE.txt vendor/arc/NOTICE.md
 vendor/hugeicons/LICENSE.md vendor/hugeicons/README.md
 """.split()
@@ -34,6 +35,12 @@ DOCUMENTS = ("LICENSE", "docs/BRAND.md", "docs/PRIVACY.md", "docs/THIRD_PARTY_NO
 
 def build(tag):
     check()
+    files = {p.relative_to(EXTENSION).as_posix() for p in EXTENSION.rglob("*")
+             if p.is_file() and p.name not in {".DS_Store", "Thumbs.db"}
+             and "_metadata" not in p.relative_to(EXTENSION).parts}
+    unlisted = sorted(files.difference(RUNTIME))
+    if unlisted:
+        raise SystemExit(f"Extension files missing from RUNTIME: {unlisted!r}")
     manifest = json.loads((EXTENSION / "manifest.json").read_bytes())
     version = manifest.get("version")
     number = r"(?:0|[1-9][0-9]{0,4})"

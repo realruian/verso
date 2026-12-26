@@ -1,4 +1,3 @@
-// Style the browser's picker without replacing select semantics or keyboard navigation.
 VersoIcon.mount();
 // Translate only extension-owned markup. Never walk a host page or re-create controls.
 Verso.localize = doc => {
@@ -18,8 +17,7 @@ Verso.localize = doc => {
   doc.title = translate(doc.title);
 };
 const supportsPicker = CSS.supports('(appearance: base-select) and selector(select::picker(select))');
-function serviceIcon(value, currentModel) {
-  const id = value === 'ai' ? currentModel || '' : value;
+function serviceIcon(id) {
   if (id.startsWith('deepseek-')) return 'deepseek';
   if (id.startsWith('gpt-')) return 'gpt';
   if (id.startsWith('claude-')) return 'claude';
@@ -27,11 +25,11 @@ function serviceIcon(value, currentModel) {
   return 'ai';
 }
 
-function updateServiceIcons(modelId) {
+function updateServiceIcons() {
   for (const select of document.querySelectorAll('.choice select')) {
     const slot = select.previousElementSibling;
     if (slot?.classList.contains('service-icon')) {
-      const name = serviceIcon(select.value, modelId);
+      const name = serviceIcon(select.value);
       if (slot.dataset.current !== name) {
         slot.dataset.current = name;
         slot.replaceChildren(VersoIcon(name, 17));
@@ -39,7 +37,7 @@ function updateServiceIcons(modelId) {
     }
     if (!supportsPicker) continue;
     for (const option of select.options) {
-      const glyph = slot ? serviceIcon(option.value, modelId) : '';
+      const glyph = slot ? serviceIcon(option.value) : '';
       if (option.dataset.glyph === glyph && option.childElementCount) continue;
       const title = document.createElement('span');
       title.textContent = option.textContent;
@@ -56,7 +54,8 @@ const settingsNav = document.querySelector('nav');
 if (settingsNav) {
   const sections = [...settingsNav.querySelectorAll('a')];
   function navigate() {
-    const active = sections.find(link => link.hash === location.hash) || sections[0];
+    const diagnosis = location.hash === '#diagnostics' && document.querySelector('#services #diagnostics');
+    const active = sections.find(link => link.hash === (diagnosis ? '#services' : location.hash)) || sections[0];
     for (const link of sections) {
       document.querySelector(link.hash).hidden = link !== active;
       if (link === active) link.setAttribute('aria-current', 'page');
@@ -64,6 +63,15 @@ if (settingsNav) {
     }
     document.querySelector('#heading').textContent = active.textContent;
     document.title = active.textContent + (Verso.locale() === 'en' ? ' · Verso Settings' : ' · Verso 设置');
+    if (diagnosis) {
+      // Treat this as an action. A second click must reopen the panel even
+      // when the user has since collapsed it without leaving settings.
+      history.replaceState(history.state, '', '#services');
+      diagnosis.open = true;
+      diagnosis.querySelector('summary').focus({ preventScroll: true });
+      diagnosis.scrollIntoView({ block: 'nearest' });
+      return;
+    }
     window.scrollTo(0, 0);
   }
   addEventListener('hashchange', navigate);

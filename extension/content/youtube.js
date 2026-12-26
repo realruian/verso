@@ -1,15 +1,14 @@
-// YouTube 顶层播放器。优先读取已有字幕轨，直播或轨道迟到时回退到读屏。
 globalThis.VersoYouTubeCaptions = function ({
-  send, toast, subtitleTarget, escapeHTML, decodeHTML, reducedMotion, mountHost
+  send, toast, subtitleTarget, escapeHTML, decodeHTML, reducedMotion, mountHost, changed
 }) {
   const isYouTube = () => /(^|\.)youtube\.com$/.test(location.hostname);
-  const MAX_CUES = 16;          // 限制密集对话的预译量
+  const MAX_CUES = 16;
   const REFILL_MS = 6000;
-  const LOOKAHEAD_MS = 32000;   // 常速每两秒一句，补满 16 句，减少连续播放时的请求次数
+  const LOOKAHEAD_MS = 32000;
   const FONT = '"YouTube Noto", Roboto, Arial, Helvetica, Verdana, sans-serif';
   const CJK = '"PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
   const TAG = /^[[(（【♪].*[\])）】♪]$/;           // [Music]、(Laughter) 这类声音标注，单独成句
-  const END = /[.?!。？！…][”"')\]]*$/;             // 句末
+  const END = /[.?!。？！…][”"')\]]*$/;
   const SPEAKER = /^(?:>>|[-–—]\s|(?:[A-Z][\p{L}'’-]{1,20}(?: [A-Z][\p{L}'’-]{1,20}){0,2}|Speaker \d{1,2})[:：](?:\s|$)|[\p{Script=Han}]{1,6}[:：])/u;
   const endsSentence = text => END.test(text) && !/\b(?:Mr|Mrs|Ms|Dr|Prof|e\.g|i\.e)\.$/i.test(text);
   const width = text => text.length + (text.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu)?.length || 0);
@@ -18,7 +17,7 @@ globalThis.VersoYouTubeCaptions = function ({
   const compactEnd = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]$/u;
   const compactStart = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}、。，！？]/u;
   const joinLine = (left, right) => left + (compactEnd.test(left) && compactStart.test(right) ? '' : ' ') + right;
-  const trackUrls = new Map();   // 视频 ID -> 播放器请求过的字幕轨地址
+  const trackUrls = new Map();
   const own = new Set();         // 自己下载字幕产生的请求，不当作播放器换轨
   let offsets = {};              // 控制栏显示 / 隐藏时，原生字幕离播放器底部的距离
   let enabled = false;
@@ -40,10 +39,34 @@ globalThis.VersoYouTubeCaptions = function ({
   let warned = false;
   let blockedUntil = 0; // Shared by track and live text, not cleared by a seek.
   let captionError = false;
-  let live = null;               // 退回模式：读屏幕上的字幕
-  let resources = null;          // 监听页面资源请求（字幕轨地址）
-  let look = null;               // 从原生字幕取到的样式
-  let host, wrap, line, lastBottom, hideSheet, timer = 0;
+  let status = 'off', failure = 'failed', elapsed = 0, position, sawText = false;
+  function report(code) {
+    if (status === code) return;
+    status = code;
+    changed?.(code);
+  }
+  function progress(video, text, nativeChinese, hasLine) {
+    const delta = video.currentTime - position;
+    if (!video.paused && !video.seeking && delta > 0 && delta <= (video.playbackRate || 1)) elapsed += delta;
+    position = video.currentTime;
+    if (text || track || live.last) sawText = true;
+    if (text) return report('active');
+    if (captionError || Date.now() < blockedUntil) return report(failure);
+    if (live.last && /\p{Script=Han}/u.test(live.last) &&
+        (nativeChinese || !/\p{L}/u.test(live.last.replace(/\p{Script=Han}/gu, '')))) return report('native');
+    if (live.last && !/\p{L}/u.test(live.last) && !track) return report('ready');
+    if (hasLine || live.pending.size) return report('translating');
+    if (sawText) return report('ready');
+    if (video.paused) return report('waiting');
+    if (elapsed >= 8 && !loading) return report(attempted || nativeChinese ? 'unreadable' : 'empty');
+    report('detecting');
+  }
+  let live = null;
+  let resources = null;
+  let look = null;
+  let host, wrap, line, lastBottom, hideSheet, timer = 0, interval = 0;
+  const wakeEvents = ['visibilitychange', 'yt-navigate-finish', 'playing', 'enterpictureinpicture', 'leavepictureinpicture', 'fullscreenchange'];
+  let suspended = false;
 
   const CSS = `
     :host { all: initial; }
@@ -64,7 +87,6 @@ globalThis.VersoYouTubeCaptions = function ({
     host: 'youtube.com'
   });
 
-  // 记下播放器请求的字幕轨地址；当前视频换了字幕轨（在播放器里改了语言）就重新载入
   function remember(entries) {
     for (const entry of entries) {
       if (!entry.name.includes('/api/timedtext') || own.delete(entry.name)) continue;
@@ -111,6 +133,28 @@ globalThis.VersoYouTubeCaptions = function ({
     }
   }
 
+  async function captionBody(response) {
+    const limit = 8 * 1024 * 1024;
+    if (!response.body?.getReader) {
+      const body = await response.text();
+      if (body.length > limit) throw new Error('字幕过长');
+      return body;
+    }
+    const reader = response.body.getReader(), decoder = new TextDecoder();
+    let size = 0, body = '';
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) return body + decoder.decode();
+        if ((size += value.byteLength) > limit) {
+          reader.cancel().catch(() => {});
+          throw new Error('字幕过长');
+        }
+        body += decoder.decode(value, { stream: true });
+      }
+    } finally { reader.releaseLock(); }
+  }
+
   async function download(url, signal) {
     const address = new URL(url.href);
     address.searchParams.set('fmt', 'json3');
@@ -118,9 +162,17 @@ globalThis.VersoYouTubeCaptions = function ({
     own.add(address.href);
     if (own.size > 24) own.delete(own.values().next().value);
     const response = await fetch(address.href, { credentials: 'same-origin', signal });
-    const body = response.ok ? await response.text() : '';
+    const body = response.ok ? await captionBody(response) : '';
     const data = body ? JSON.parse(body) : null;
-    if (!Array.isArray(data?.events)) throw new Error('字幕为空');
+    if (!Array.isArray(data?.events) || data.events.length > 100000) throw new Error('字幕为空');
+    const time = value => Number.isFinite(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER;
+    for (const event of data.events) {
+      if (!event?.segs) continue;
+      if (!Array.isArray(event.segs) || !time(event.tStartMs) || !time(event.dDurationMs ?? 0) ||
+          event.segs.some(seg => typeof seg?.utf8 !== 'string' || !time(seg.tOffsetMs ?? 0))) {
+        throw new Error('字幕格式错误');
+      }
+    }
     const cues = address.searchParams.get('kind') === 'asr' ? fromWords(data.events) : fromLines(data.events);
     if (!cues.length) throw new Error('字幕为空');
     return build(cues);
@@ -205,10 +257,9 @@ globalThis.VersoYouTubeCaptions = function ({
     return found;
   }
 
-  // 简体中文不用逗号和句号，改为一个空格；繁体中文只去掉句末的
   function polish(text) {
     let value = text.replace(/\s+/g, ' ').trim();
-    if (language === 'zh-CN') value = value.replace(/[，。]+/gu, ' ').replace(/(^|\s)呃+(?=\s|$)/gu, ' '); // “呃”是口头语，不上字幕
+    if (language === 'zh-CN') value = value.replace(/[，。]+/gu, ' ').replace(/(^|\s)呃+(?=\s|$)/gu, ' ');
     return value.replace(/[\s，。、]+$/u, '').replace(/ {2,}/g, ' ').trim();
   }
 
@@ -238,6 +289,7 @@ globalThis.VersoYouTubeCaptions = function ({
   }
 
   function defer(error) {
+    failure = Verso.captionFailure(error);
     const delay = Verso.captionDelay(error);
     if (delay) blockedUntil = Math.max(blockedUntil, Date.now() + delay);
     notify(error.message);
@@ -247,6 +299,7 @@ globalThis.VersoYouTubeCaptions = function ({
   function notify(error, notice) {
     if (!visible || (!error && Date.now() < blockedUntil)) return;
     if (error) {
+      if (Date.now() >= blockedUntil) failure = 'failed';
       if (!captionError) toast.show(error, 'error');
       captionError = true;
     } else {
@@ -284,7 +337,8 @@ globalThis.VersoYouTubeCaptions = function ({
             cue.retryAt = Date.now() + 1000;
           }
         });
-        if (part.some(cue => cue.tr)) notify('', response.notice);
+        if (response.failure) throw Verso.captionError(response.failure);
+        if (part.every(cue => cue.tr)) notify('', response.notice);
         else if (part.every(cue => cue.tr === '')) notify('翻译服务未返回完整译文，请重试');
       })
       .catch((error) => {
@@ -294,6 +348,7 @@ globalThis.VersoYouTubeCaptions = function ({
         const delay = defer(error);
         current.prefetchAfter = now + (delay || 5000);
         for (const cue of part) {
+          if (cue.tr) continue;
           if (cue.retried && !delay) cue.tr = '';
           else {
             cue.backoff = delay || Math.min((cue.backoff || 2500) * 2, 60000);
@@ -308,7 +363,6 @@ globalThis.VersoYouTubeCaptions = function ({
       });
   }
 
-  // ----- 退回模式：读取播放器正在显示的字幕 -----
   function startLive(cache = new Map()) {
     live = { cache, pending: new Map(), last: '', changedAt: 0, nextRequest: 0, latest: null };
   }
@@ -329,7 +383,7 @@ globalThis.VersoYouTubeCaptions = function ({
       const context = videoContext();
       if (state.previous) context.previous = state.previous;
       const response = await send({ type: 'VERSO_TRANSLATE_TEXTS', requestId, target: language, engine, kind: 'subtitle', context, texts: [escapeHTML(text)] });
-      if (live !== state) return;
+      if (live !== state || state.pending.get(key) !== requestId) return;
       if (response?.error) throw Verso.captionError(response);
       const tr = polish(decodeHTML(response?.translations?.[0] || ''));
       if (!tr) {
@@ -344,21 +398,17 @@ globalThis.VersoYouTubeCaptions = function ({
       state.cache.set(key, tr);
       if (!state.latest || requestedAt > state.latest.requestedAt) state.latest = { text, tr, requestedAt };
       while (state.cache.size > 400) state.cache.delete(state.cache.keys().next().value);
-      // 回包时重新核对播放器和当前字幕，省去下一轮 100 ms 轮询等待。
       if (state.key === key) tick(false);
     } catch (error) {
-      if (live !== state || aiStale) return;
+      if (live !== state || aiStale || state.pending.get(key) !== requestId) return;
       state.backoff = defer(error) || Math.min((state.backoff || 1500) * 2, 60000);
       state.nextRequest = Date.now() + state.backoff;
     } finally {
-      state.pending.delete(key);
+      if (state.pending.get(key) === requestId) state.pending.delete(key);
     }
   }
 
-  // 滚动字幕即使连续更新也定期取样，避免永远等不到停顿。只沿用仍在画面里的前半句。
-  function liveText(playerEl, request = true, nativeChinese = false) {
-    const { text, rollup } = readCaptions(playerEl);
-    const now = Date.now();
+  function observeLive(text, rollup, now) {
     if (aiStale && !track && text && text !== live.last) {
       startLive();
       aiStale = false;
@@ -372,6 +422,13 @@ globalThis.VersoYouTubeCaptions = function ({
       live.empty = live.retryAt = 0;
     }
     live.seenAt = now;
+  }
+
+  // 滚动字幕即使连续更新也定期取样，避免永远等不到停顿。只沿用仍在画面里的前半句。
+  function liveText(playerEl, request = true, nativeChinese = false) {
+    const { text, rollup } = readCaptions(playerEl);
+    const now = Date.now();
+    observeLive(text, rollup, now);
     if (!text || (nativeChinese && /\p{Script=Han}/u.test(text)) || !/\p{L}/u.test(text.replace(/\p{Script=Han}/gu, ''))) return '';
     if (live.cache.has(live.key)) return live.cache.get(live.key);
     if (request && !aiStale && now >= blockedUntil && live.empty < 2 && now >= live.retryAt && now >= live.nextRequest && live.pending.size < 2 && !live.pending.has(live.key) &&
@@ -386,7 +443,6 @@ globalThis.VersoYouTubeCaptions = function ({
     return text.includes(recent.text) || (tail.length >= 12 && text.includes(tail)) ? recent.tr : '';
   }
 
-  // ----- 显示 -----
   function hideNative(on) {
     try {
       if (!on && !hideSheet) return;
@@ -428,7 +484,6 @@ globalThis.VersoYouTubeCaptions = function ({
     return true;
   }
 
-  // 字体、字号、颜色、底色、位置跟随原生字幕（含用户在 YouTube 里改过的字幕样式）
   function follow(playerEl) {
     const height = playerEl.clientHeight || 360;
     const segment = playerEl.querySelector('.ytp-caption-segment');
@@ -458,7 +513,6 @@ globalThis.VersoYouTubeCaptions = function ({
       wrap.style.setProperty('--shadow', look.shadow);
     }
     const bottom = Math.min(height * .8, offsets[controls] ?? Math.round(height * 0.02) + (controls ? 61 : 0));
-    // Follow the player controls without recomputing layout on every frame.
     if (bottom !== lastBottom) {
       wrap.style.transition = reducedMotion?.matches || lastBottom === undefined ? 'none'
         : bottom > lastBottom ? 'translate 200ms cubic-bezier(.22,1,.36,1)' : 'translate 140ms ease-out';
@@ -468,15 +522,25 @@ globalThis.VersoYouTubeCaptions = function ({
   }
 
   function render(text) {
-    hideNative(Boolean(text));
-    if (!line) return;
+    if (!line) return hideNative(false);
     if (line.textContent !== text) line.textContent = text;
     if (wrap.hidden !== !text) wrap.hidden = !text;
+    hideNative(Boolean(text));
+  }
+
+  function cancelLive(state, keep) {
+    for (const [key, requestId] of state.pending) {
+      if (key === keep) continue;
+      state.pending.delete(key);
+      send({ type: 'VERSO_CANCEL', kind: 'subtitle', requestId }).catch(() => {});
+    }
   }
 
   function seeked() {
-    for (const requestId of live.pending.values()) send({ type: 'VERSO_CANCEL', kind: 'subtitle', requestId }).catch(() => {});
+    cancelLive(live);
+    const { backoff, nextRequest } = live;
     startLive(live.cache);
+    if (backoff) Object.assign(live, { backoff, nextRequest });
     tick(true, true);
   }
 
@@ -484,6 +548,10 @@ globalThis.VersoYouTubeCaptions = function ({
   // displayed cue at the exact pause position without discarding pending captions.
   function paused() {
     if (watchedVideo?.paused) tick();
+  }
+
+  function seeking() {
+    if (watchedVideo?.seeking) tick(false);
   }
 
   // 读屏模式下，播放器可能先发 pause 再改字幕。仅在暂停时观察字幕容器，
@@ -502,17 +570,59 @@ globalThis.VersoYouTubeCaptions = function ({
   function watchVideo(video) {
     if (watchedVideo === video) return;
     watchPausedBox(null);
+    watchedVideo?.removeEventListener?.('seeking', seeking);
     watchedVideo?.removeEventListener?.('seeked', seeked);
     watchedVideo?.removeEventListener?.('pause', paused);
     watchedVideo = video;
+    watchedVideo?.addEventListener?.('seeking', seeking);
     watchedVideo?.addEventListener?.('seeked', seeked);
     watchedVideo?.addEventListener?.('pause', paused);
   }
 
   function tick(prefetch = true, seek = false) {
+    try { update(prefetch, seek); }
+    catch {
+      hideNative(false);
+      host?.remove();
+      host = wrap = line = null;
+      if (visible) report('failed');
+    }
+  }
+
+  function poll(ms) {
+    if (interval === ms) return;
+    if (timer) clearInterval(timer);
+    interval = ms;
+    timer = ms ? setInterval(tick, ms) : 0;
+  }
+
+  function wake(event) {
+    if (event.type === 'playing' && !videoId()) return;
+    tick();
+  }
+
+  function presentation() {
+    const surface = document.pictureInPictureElement || document.fullscreenElement;
+    if (!surface) return false;
+    const video = player()?.querySelector('video');
+    if (surface === video) return 'native';
+    return video && surface.contains?.(video) && 'player';
+  }
+
+  function update(prefetch, seek) {
     if (!visible) return;
-    if (document.hidden) return render('');
+    const external = document.hidden && presentation();
+    if (document.hidden && !external) {
+      suspended = true;
+      poll(0);
+      watchPausedBox(null);
+      position = undefined;
+      return render('');
+    }
     const id = videoId();
+    // Navigation and playback events wake the player immediately. Keep a slow
+    // route check on non-video pages for SPA transitions that emit neither.
+    poll(id ? 100 : 1000);
     const url = trackUrls.get(id);
     const key = url ? trackKey(url) : '';
     if (id !== activeId || (activeKey && key !== activeKey)) {
@@ -530,13 +640,40 @@ globalThis.VersoYouTubeCaptions = function ({
     const playerEl = id ? player() : null;
     const video = playerEl?.querySelector('video');
     watchVideo(video);
-    if (!video || video.seeking || playerEl.classList.contains('ad-showing')) return render('');
-    mount(playerEl);
-    captionsOn(playerEl);
+    if (!video || video.seeking || playerEl.classList.contains('ad-showing')) {
+      position = undefined;
+      report('waiting');
+      return render('');
+    }
+    // A standalone video surface cannot display sibling DOM captions. Keep
+    // its timeline in sync without enabling CC, fetching or paying for text.
+    const nativeOnly = external === 'native';
+    if (nativeOnly) {
+      suspended = true;
+      prefetch = false;
+    } else if (suspended) {
+      suspended = false;
+      if (live.pending.size) {
+        const { text, rollup } = readCaptions(playerEl);
+        if (text !== live.last) {
+          // The first of two pending lines may be visible again. Compute the
+          // same context key as normal playback before releasing either slot.
+          const previous = live;
+          observeLive(text, rollup, Date.now());
+          cancelLive(previous, previous === live ? live.key : undefined);
+          live.latest = null;
+          if (!live.backoff) live.nextRequest = 0;
+        }
+      }
+    }
+    if (!nativeOnly) {
+      mount(playerEl);
+      captionsOn(playerEl);
+    }
 
     // 原生中文轨无需整轨翻译，若其中有完整外语字幕，仍可通过读屏补译。
     const nativeChinese = /^zh\b/i.test(url?.searchParams.get('tlang') || url?.searchParams.get('lang') || '');
-    if (url && !nativeChinese && !track && !loading && attempted !== url &&
+    if (!nativeOnly && url && !nativeChinese && !track && !loading && attempted !== url &&
       !url.searchParams.has('seq') && !url.searchParams.has('sq')) load(url);
     let text = '';
     let source = 'live';
@@ -570,15 +707,25 @@ globalThis.VersoYouTubeCaptions = function ({
         else if (key || cue.tr !== undefined) text = liveText(playerEl, false);
       }
     }
+    if (nativeOnly) {
+      watchPausedBox(null);
+      return render('');
+    }
     watchPausedBox(source === 'live' && video.paused ? playerEl.querySelector('.ytp-caption-window-container') : null);
     if (source === 'live') text = liveText(playerEl, prefetch && (!loading || !video.paused), nativeChinese);
     if (host.dataset.source !== source) host.dataset.source = source;
     if (text) follow(playerEl);
     render(text);
+    progress(video, text, nativeChinese, source === 'track' || !!live.last);
   }
 
   function reset(sourceChanged = false) {
     generation += 1;
+    if (sourceChanged) {
+      elapsed = 0;
+      position = undefined;
+      sawText = false;
+    }
     if (track?.jobs.size || live?.pending.size) send({ type: 'VERSO_CANCEL', kind: 'subtitle' }).catch(() => {});
     language = subtitleTarget();
     aiStale = false;
@@ -598,10 +745,12 @@ globalThis.VersoYouTubeCaptions = function ({
     if (!enabled || visible) return;
     visible = true;
     if (!resources) {
-      resources = new PerformanceObserver((list) => remember(list.getEntries()));
-      try { resources.observe({ type: 'resource', buffered: true }); } catch {}
+      try {
+        resources = new PerformanceObserver((list) => remember(list.getEntries()));
+        resources.observe({ type: 'resource', buffered: true });
+      } catch { resources = null; } // Live captions do not rely on resource timing.
     }
-    timer = setInterval(tick, 100);
+    for (const name of wakeEvents) document.addEventListener(name, wake, true);
     tick();
   }
 
@@ -609,9 +758,11 @@ globalThis.VersoYouTubeCaptions = function ({
   function pause() {
     if (!visible) return;
     visible = false;
+    suspended = false;
+    report('off');
     watchVideo(null);
-    clearInterval(timer);
-    timer = 0;
+    poll(0);
+    for (const name of wakeEvents) document.removeEventListener(name, wake, true);
     render('');
     host?.remove();
     host = wrap = line = null;
@@ -631,6 +782,7 @@ globalThis.VersoYouTubeCaptions = function ({
   return {
     player,
     isVisible: () => visible,
+    status: () => status,
     start(options = {}) {
       if (!isYouTube() || window !== top) return;
       const nextEngine = options.subtitleEngine || engine;

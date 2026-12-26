@@ -25,8 +25,22 @@ function corpus() {
     }
     assert.equal(count, 100, category);
   }
-  for (const group of groups) assert.ok(group.rows.length > 0 && group.rows.length <= 10, group.title);
+  for (const group of groups) assert.ok(group.title.trim() && [5, 10].includes(group.rows.length), group.title);
   return groups;
+}
+
+const mixedCases = new Map([
+  ['请在 GitHub 上选择 New issue。', { input: 'New issue', response: '新建议题' }],
+  ['在 VS Code 里打开这个文件。', null]
+]);
+
+function expectedBatch({ category, title, rows }) {
+  const mixed = category === 'mixed' && title === 'Inline markup and mixed languages';
+  return rows.flatMap(({ source, reference }) => {
+    if (!mixed || !mixedCases.has(source)) return [{ input: source, response: reference }];
+    const fixture = mixedCases.get(source);
+    return fixture ? [fixture] : [];
+  });
 }
 
 // Multiset character bigram overlap. Keep duplicates, ignore markup and punctuation.
@@ -79,6 +93,7 @@ function summarize(batches) {
     ? batches.reduce((n, b) => n + b[key], 0) : null]));
   return {
     samples: rows.length,
+    failedBatches: batches.filter(b => b.error).length,
     missing: rows.filter(r => r.missing).length,
     echo: rows.filter(r => r.echo).length,
     bigramF1: +(rows.reduce((n, r) => n + r.f1, 0) / rows.length).toFixed(4),
@@ -103,7 +118,7 @@ function provider(config, fetch) {
   };
   context.self = context;
   vm.createContext(context);
-  for (const name of ['shared/languages.js', 'shared/glossary.js', 'background/validation.js', 'background/transport.js', 'background/providers.js']) {
+  for (const name of ['shared/languages.js', 'shared/glossary.js', 'shared/inline.js', 'background/validation.js', 'background/transport.js', 'background/providers.js']) {
     const file = path.join(__dirname, '../../extension', name);
     vm.runInContext(fs.readFileSync(file, 'utf8'), context, { filename: name });
   }
@@ -132,27 +147,16 @@ async function evaluate(settings, request, { profile = false, maxRequests = Infi
     usage.sourceBytes += Buffer.byteLength(messages[1].content);
     if (!live) {
       const texts = JSON.parse(messages[1].content);
-      const rows = group.rows.slice();
-      const values = texts.map(text => {
-        const full = rows.findIndex(r => r.source === text);
-        if (full >= 0) return rows.splice(full, 1)[0].reference;
-        // 混排操作可能只提交标签。核对左右原文后，仅模拟标签的译文，整句仍由扩展拼回并校验。
-        for (const [i, row] of rows.entries()) {
-          const parts = row.reference.match(/^([^「]+)「([^」]+)」(.*)$/u);
-          if (parts && row.source === parts[1] + ' ' + text + parts[3]) {
-            rows.splice(i, 1);
-            return parts[2];
-          }
-        }
-        assert.fail('Unexpected input in ' + group.title);
-      });
+      const expected = expectedBatch(group);
+      assert.deepEqual(texts, expected.map(row => row.input), group.title);
+      const values = expected.map(row => row.response);
       return { ok: true, json: async () => ({ choices: [{ message: { content: JSON.stringify(values) } }] }) };
     }
     if (new URL(url).origin !== base.origin || init.redirect !== 'error') throw new Error('Unexpected destination');
     let response, body;
     try {
       response = await request(url, init);
-      if (response.status === 401 || response.status === 403) stop = 'Provider refused access. Check the endpoint and credentials.';
+      if ([401, 402, 403].includes(response.status)) stop = 'Provider refused access. Check the endpoint and credentials.';
       if (!response.ok) return response;
       body = await response.json();
       return { ok: true, json: async () => body };
@@ -180,6 +184,7 @@ async function evaluate(settings, request, { profile = false, maxRequests = Infi
     try {
       const result = await engine.translate(rows.map(r => r.source), 'zh-CN', { title }, { kind, engine: 'ai' });
       values = result.translations;
+      if (result.failure || values.some(value => !value?.trim())) error = 'Incomplete translation';
     } catch (e) {
       if (!live) throw e;
       error = e.message;
@@ -215,22 +220,33 @@ function compare(before, after) {
 }
 
 async function main(args) {
+  if (args.length === 1 && args[0] === '--help') {
+    return {
+      offline: 'node tests/evaluation/run.js [--profile]',
+      compare: 'node tests/evaluation/run.js --compare before.json after.json',
+      live: 'node tests/evaluation/run.js --live --max-requests N [--strict]',
+      environment: ['VERSO_API_BASE', 'VERSO_API_KEY', 'VERSO_MODEL'],
+      warning: '--live sends the corpus to the configured service and may incur charges.'
+    };
+  }
   if (!args.length) return evaluate();
   if (args.length === 1 && args[0] === '--profile') return evaluate(null, null, { profile: true });
   if (args.length === 3 && args[0] === '--compare') return compare(...args.slice(1).map(file => JSON.parse(fs.readFileSync(file, 'utf8'))));
-  if (args[0] !== '--live' || !(args.length === 1 || (args.length === 3 && args[1] === '--max-requests' && /^\d+$/.test(args[2])))) {
-    throw new Error('Use no arguments, --profile, --live [--max-requests N] or --compare before.json after.json');
+  if (args.at(-1) === '--strict') args = args.slice(0, -1);
+  if (args[0] !== '--live' || args.length !== 3 || args[1] !== '--max-requests' || !/^\d+$/.test(args[2])) {
+    throw new Error('Use no arguments, --profile, --live --max-requests N [--strict] or --compare before.json after.json');
   }
   const { VERSO_API_BASE: aiBase, VERSO_API_KEY: aiKey, VERSO_MODEL: aiModel } = process.env;
   if (!aiBase || !aiKey || !aiModel) throw new Error('Set VERSO_API_BASE, VERSO_API_KEY and VERSO_MODEL.');
-  const maxRequests = args.length === 3 ? Number(args[2]) : Infinity;
-  if (args.length === 3 && !Number.isSafeInteger(maxRequests)) throw new Error('Invalid request limit.');
+  const maxRequests = Number(args[2]);
+  if (!Number.isSafeInteger(maxRequests) || maxRequests < 1) throw new Error('Invalid request limit.');
   return evaluate({ aiBase, aiKey, aiModel }, fetch, { maxRequests });
 }
 
-module.exports = { corpus, score, summarize, evaluate, compare };
+module.exports = { corpus, expectedBatch, score, summarize, evaluate, compare, provider };
 if (require.main === module) main(process.argv.slice(2)).then(report => {
   console.log(JSON.stringify(report, null, 2));
+  if (process.argv.includes('--strict') && report.overall?.failedBatches) process.exitCode = 1;
 }).catch(error => {
   console.error(error.message);
   process.exitCode = 1;

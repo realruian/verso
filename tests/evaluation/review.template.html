@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Verso · 译文盲评</title>
+<link rel="icon" href="%%mark%%">
+<style>
+*{box-sizing:border-box}html{--bg:#fbfbfc;--paper:#fff;--ink:#1e2024;--muted:#62666e;--rule:#dddfe4;--focus:#0562bd;--pale:#eaf3ff;--surface:#edeff2;--warn:#a73e07;background:var(--bg);color:var(--ink);font:16px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC",system-ui,sans-serif}
+@media(prefers-color-scheme:dark){html{--bg:#19191c;--paper:#242528;--ink:#fafafa;--muted:#b5b5bc;--rule:#414248;--focus:#8cbdff;--pale:#202e44;--surface:#2e2f34;--warn:#ffb27b}header img{filter:invert(1)}}
+body{margin:auto;max-width:1096px;padding:0 clamp(16px,4vw,50px) 40px;font-variant-numeric:tabular-nums}header,nav,.between,.tools,.actions,footer,.brand,.progress,.pair,.reasons{display:flex;align-items:center;gap:12px}
+header,.between,footer{justify-content:space-between}header{padding:24px 0;border-bottom:1px solid var(--rule)}.brand{gap:6px;flex:none}.brand img{width:auto;height:31px}.brand img+img{height:22px}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(28px,3.9vw,44px);letter-spacing:-.034em;line-height:1.22;font-weight:610;margin:12px 0}h2{font-size:21px;letter-spacing:-.015em}p,code,summary,button{overflow-wrap:anywhere}
+h3,label,summary,.small,.kicker{font-size:14px;font-weight:510}.small,footer,.desc,summary{color:var(--muted)}.kicker{color:var(--focus);font-weight:600}.desc{font-size:15px;line-height:1.75;max-width:48em}
+button,select,::file-selector-button{background:var(--paper);font:inherit;color:inherit;border:1px solid var(--rule);padding:9px 15px;min-height:42px;border-radius:10px;cursor:pointer;line-height:1.45;font-size:14px;touch-action:manipulation}
+button:hover:not(:disabled),.item:hover,select:hover{border-color:var(--focus);color:var(--focus)}
+button[aria-pressed="true"],button[aria-current="true"]{background:var(--pale);color:var(--focus);font-weight:570;border-color:var(--focus)}
+button.main{background:var(--ink);border-color:var(--ink);color:var(--bg)}button.main:hover:not(:disabled){color:var(--bg);opacity:.87}
+button:disabled{opacity:.46;cursor:default}:focus-visible{outline:3px solid var(--focus);outline-offset:3px}button.simple{color:var(--focus);border-color:transparent;background:none;padding-inline:4px}button.simple:hover{text-decoration:underline;text-underline-offset:5px}
+[hidden]{display:none!important}nav{gap:4px;border-radius:13px;background:var(--surface);padding:4px}nav button{border:0;background:transparent;min-height:34px;padding:7px 14px;color:var(--muted)}nav button[aria-pressed="true"]{color:var(--ink);background:var(--paper);box-shadow:0 1px 3px #0001}
+article{margin:38px 0;scroll-margin:16px}.sample{display:grid;grid-template-columns:175px minmax(0,1fr);gap:clamp(24px,5vw,65px);padding-top:25px;border-top:1px solid var(--rule)}
+#groups{display:grid;align-self:start;gap:7px}
+.item{background:transparent;display:flex;align-items:center;justify-content:space-between;border:1px solid transparent;gap:7px;font-size:15px;padding-inline:12px;text-align:left;min-height:46px}
+.item span{font-size:12px;opacity:.84}.item[aria-current="true"]{border-color:transparent}
+#position{font-size:14px;white-space:nowrap;color:var(--muted)}.toolbar{margin-bottom:19px;flex-wrap:wrap}.tools{gap:10px}select{max-width:100%;min-width:0}
+#current{scroll-margin-top:24px}#topic{font-size:14px;letter-spacing:.006em;color:var(--focus);margin:14px 0 9px}
+#source{font:530 clamp(23px,3vw,34px)/1.38 -apple-system,BlinkMacSystemFont,"PingFang SC",system-ui,sans-serif;letter-spacing:-.02em;user-select:text;white-space:pre-wrap;text-align:start}
+#focus{margin:15px 0 17px;color:var(--muted);font-size:15px}
+details{border-block-start:1px solid var(--rule)}summary{padding-block:15px;cursor:pointer;text-underline-offset:4px}summary:hover{color:var(--focus)}details p{margin-bottom:15px}.ref{font-size:20px}.context{font-size:15px}
+footer{font-size:13px;padding:20px 0;border-top:1px solid var(--rule);flex-wrap:wrap}
+#loadPane>p{margin-top:10px}.loadGrid,#candidates,.stats{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:22px 0}
+.file,.candidate{min-width:0;border:1px solid var(--rule);border-radius:14px;background:var(--paper);padding:18px}
+input[type=file]{display:block;color:var(--muted);margin-top:10px;width:100%;font:inherit}::file-selector-button{margin-right:10px}
+code{font-size:.9em}#error{color:var(--warn)}.actions,.pair,.reasons{flex-wrap:wrap}.pair{gap:8px}.pair button{flex:auto}#progressLabel,.num{color:var(--focus);font-weight:550}
+.progress{border-top:1px solid var(--rule);padding-top:18px;margin-bottom:22px;justify-content:space-between;flex-wrap:wrap}
+#compare{border-top:1px solid var(--rule);padding-top:19px}.candidate p{font-size:19px;white-space:pre-wrap;line-height:1.64}.candidate h3,.reasons{margin-bottom:10px}.candidate h3{color:var(--muted)}#compare .pair{margin-top:12px}.actions{margin-top:19px}
+.reasons{gap:9px 18px;margin-top:19px}input[type=checkbox]{accent-color:var(--focus);vertical-align:middle}#error:empty{display:none}
+.stats{grid-template-columns:repeat(4,1fr);padding:20px 0;border-block:1px solid var(--rule)}.stats>div{display:grid;gap:5px}.stats b{font-size:36px;line-height:1.2;font-weight:540}.stats span{font-size:14px;color:var(--muted)}
+#finished{margin-top:0}#summary{margin-top:12px}.alert{color:var(--warn);font-size:14px}#confirm{margin:18px 0}#reset{font-size:13px}.missing{color:var(--warn)}button,select,input{max-width:100%}
+@media(max-width:740px){.sample{grid-template-columns:minmax(0,1fr);gap:16px}#groups{grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}.item{font-size:14px;padding-inline:9px;min-height:40px}.loadGrid,#candidates{grid-template-columns:minmax(0,1fr);gap:12px}.stats{grid-template-columns:1fr 1fr;gap:15px}.stats b{font-size:29px}header{padding-block:15px;flex-wrap:wrap;gap:12px}.toolbar{margin-bottom:12px}article{margin:25px 0}.brand img{height:25px}.brand img+img{height:18px}nav button{font-size:13px;padding-inline:10px}}
+@media(max-width:446px){.item{justify-content:center;padding-inline:3px;font-size:13px}.item span{display:none}.toolbar .tools{width:100%;justify-content:space-between}#position{order:-1}.pair button{width:44%;font-size:14px;padding:10px 4px}.actions{gap:6px}.candidate{padding:14px}.reasons{gap:8px 12px}}
+
+body[data-mode="blind"] header{padding-block:18px}
+body[data-mode="blind"] #intro{display:none}
+body[data-mode="blind"] .sample{margin:0 0 25px;padding-top:19px}
+body[data-mode="blind"] #source{font-size:clamp(21px,2.65vw,29px);line-height:1.36}
+body[data-mode="blind"] #focus{margin:11px 0 13px}
+body[data-mode="blind"] .progress{margin:0;padding:13px 0;border:0}
+body[data-mode="blind"] #compare{padding-top:0}
+body[data-mode="blind"] #candidates{margin:16px 0}
+body[data-mode="blind"] #note{max-width:22em}
+body[data-mode="blind"] .toolbar{margin:0 0 12px}
+body[data-mode="blind"] #topic{margin-top:0}
+body[data-mode="blind"] .reasons{gap:6px 14px;margin-top:14px}
+body[data-mode="blind"] .actions{margin-top:15px}
+#blindInfo{display:none}
+body[data-mode="blind"] #blindInfo{display:block}
+#confirm{padding:10px 16px;background:var(--surface);border-radius:12px}
+#current:focus{outline:0}
+@media(max-width:530px){#blindInfo{font-size:13px}body[data-mode="blind"] header{padding-bottom:12px}body[data-mode="blind"] .progress{padding-block:9px}
+body[data-mode="blind"] .sample{padding-top:10px}
+body[data-mode="blind"] .candidate{padding:12px 14px}
+body[data-mode="blind"] .reasons label{padding-block:5px}}
+</style>
+<header><div class="brand"><img src="%%mark%%" alt=""><img src="%%word%%" alt="Verso"></div>
+<span class="small" id="blindInfo">两版各有 15 条放在 A 位，顺序随机。揭晓前可修改判断。</span><nav aria-label="查看方式"><button id="read" aria-pressed="true">看样本</button><button id="import" aria-pressed="false">盲评两版</button></nav></header>
+<main>
+<article id="intro">
+<p class="kicker">译文复核　/　30 条样本</p>
+<h1 id="heading">哪些细节容易译错？</h1>
+<p class="desc" id="description">从 600 条本地语料中挑出六类样本。先看原文和检查点，再按需展开上下文与参考译文。已有两份译文时，可切换到盲评。</p>
+<div id="embedded" class="actions" hidden><button class="main" id="tryPair">盲评本轮的 30 条译文</button><span class="small">两版结果已内置，无需上传文件。</span></div>
+</article>
+<article id="loadPane" hidden>
+<h2>选两份本机文件</h2>
+<p class="desc">可用项目评测脚本生成的两份 JSON 报告，也可以分别填写两份下方的样本模板。文件仅在当前页面读取。无需密钥，也不会调用翻译服务。</p>
+<div class="loadGrid"><label class="file">基线版<input id="baseline" type="file" accept=".json,application/json"></label><label class="file">候选版<input id="candidate" type="file" accept=".json,application/json"></label></div>
+<div class="actions"><button id="start" class="main">开始盲评</button><button class="simple" id="template">下载样本模板</button></div>
+<p role="alert" id="error"></p>
+<p class="desc">模板只填写每行的 <code>translation</code>，保留原文、编号和上下文。确实漏译可填空字符串 <code>""</code>。页面会校验两份文件，随机平衡左右位置。30 条评完后才能揭晓版本。刷新页面会清空本轮记录。</p>
+</article>
+<div id="confirm" hidden class="actions"><p class="alert">退出后会清空本轮译文和判断。</p><button id="discard">确认退出</button><button id="cancel">继续评阅</button></div>
+<article id="finished" hidden>
+<h2>本次判断</h2>
+<div class="stats" id="stats"></div><p id="summary" class="desc"></p>
+<div class="actions"><button id="save" class="main">导出匿名结果</button><button id="low">查看待改样本</button></div>
+<p class="desc">只导出样本编号、判断、问题标签和统计。小样本用于定位问题，不能代表全部网页。</p></article>
+<div id="progress" class="progress" hidden><strong id="progressLabel" role="status"></strong><div class="pair"><button class="main" id="reveal" disabled>揭晓版本</button></div></div>
+<article id="viewer" class="sample">
+<div id="groups" role="group" aria-label="语料类别"></div>
+<div>
+<div class="between toolbar"><div class="tools"><button id="back" aria-label="上一条样本">上一条</button><select aria-label="选择样本" id="picker"></select><button id="forward" aria-label="下一条样本">下一条</button></div><span id="position"></span></div>
+<div id="current" aria-live="polite" aria-atomic="true"><p id="topic"></p><p id="source" dir="auto"></p><p id="focus"></p></div>
+<details id="context"><summary>查看同组上下文</summary><p class="context" id="before" dir="auto"></p><p class="context" id="after" dir="auto"></p></details>
+<section id="compare" hidden>
+<div id="candidates"><div class="candidate"><h3 id="leftTitle">译文 A</h3><p id="left" dir="auto"></p></div><div class="candidate"><h3 id="rightTitle">译文 B</h3><p id="right" dir="auto"></p></div></div>
+<h2 id="choice">哪份译文更好？</h2>
+<div class="pair" id="ratings" role="group" aria-label="判断译文"><button data-vote="a">A 更好</button><button data-vote="b">B 更好</button><button data-vote="equal">两份都可以</button><button data-vote="neither">都要改</button></div>
+<div class="reasons" id="reasons" role="group" aria-label="问题标签"><span class="small">问题标签（可选）</span></div>
+<p id="voteLog" class="desc" hidden></p><button id="nextLow" class="simple" hidden>下一条待改样本</button>
+<div id="nextLine" class="actions"><button id="advance" class="main">下一条未评</button><span class="small" id="note"></span></div>
+</section>
+<details id="reference"><summary>查看参考译文</summary><p class="ref" id="translation"></p><p id="required" class="desc"></p></details>
+</div></article>
+</main>
+<footer><span>Verso　·　本地评阅，关闭页面即清空</span><button id="download" class="simple">下载样本模板</button><button id="reset" class="simple" hidden>退出本轮</button></footer>
+<script type="application/json" id="samples">%%samples%%</script>
+<script type="application/json" id="pair">%%pair%%</script>
+<script>%%script%%</script>
+</html>

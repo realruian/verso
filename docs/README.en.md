@@ -20,7 +20,7 @@ Verso translates web pages into **17 languages**. Read a translation below each 
 
 Pages and captions share one AI connection. New installations default to **DeepSeek’s official API**. Bring your own key or use a compatible OpenAI Chat Completions endpoint. Translation and connection tests may incur charges.
 
-**[2.8.2](https://github.com/realruian/verso/releases/tag/v2.8.2)** adds a subtle shimmer to visible paragraphs after 180 ms of waiting. Translations appear as soon as they arrive. Low-contrast text stays still, as does all text when reduced motion is enabled. Verso also helps keep your place in scrollable reading panes. No new extension permissions are required.
+**[2.9.0](https://github.com/realruian/verso/releases/tag/v2.9.0)** brings Chinese captions to more web players. Check section and character counts locally before translating. Verso merges independent glossary edits across tabs and shows what went wrong when translation fails. No new extension permissions are required.
 
 ![Verso switches between bilingual, translation-only and original views of the travel story “At first light”](assets/page.webp)
 
@@ -29,7 +29,7 @@ Pages and captions share one AI connection. New installations default to **DeepS
 - **Context-aware translation.** For short labels, the model can use the page title, description and section context. In the [evaluation samples](../tests/evaluation/2.5.0.md), it translated `Resume` as 继续播放 in a media player, 继续下载 in a download manager and 简历 on a job application.
 - **Terminology.** The [built-in AI glossary for Simplified Chinese](../extension/shared/glossary.js) includes 200 entries across six categories and recognizes common plurals and spelling variants. Your own rules take priority and can keep product names unchanged.
 - **Reading and playback priority.** Verso prioritizes captions over page text. On long pages, it translates visible paragraphs first, preloads nearby text and picks up new comments as they appear.
-- **On-demand loading.** Regular pages load the translation script when you start translating. The YouTube player module loads only on YouTube.
+- **On-demand loading.** On most sites, open the popup to check for video or start a translation. YouTube loads the captions button in advance. If you choose to remember captions for another site, Verso can load player scripts there automatically with your permission.
 
 ## Quick start
 
@@ -40,7 +40,7 @@ Requires **Chrome 116 or later**.
 3. The **Services** tab opens automatically. Choose **Set up connection**, enter your API key and save. You can also choose **Set up translation** in the popup.
 4. On a web page, press <kbd>⌥ W</kbd> on macOS or <kbd>Alt + W</kbd> on Windows or Linux. Press it again to restore the original. You can also choose **Translate page** in the toolbar popup or use the page context menu.
 
-**Upgrading an existing installation.** You can upgrade directly to 2.8.2. Record any session counters you need, back up the existing folder and extract the new files into the same location. Reload Verso on the extensions page and refresh open tabs. If you use 2.5.x, [review the AI connection and billing changes](https://github.com/realruian/verso/releases/tag/v2.6.1). Version 2.6.0 removed Google Translate and cross-provider fallback.
+**Upgrading an existing installation.** You can upgrade directly to 2.9.0. Record any session counters you need, back up the existing folder and extract the new files into the same location. Reload Verso on the extensions page. Save your work before refreshing an older tab. If you use 2.5.x, [review the AI connection and billing changes](https://github.com/realruian/verso/releases/tag/v2.6.1). Version 2.6.0 removed Google Translate and cross-provider fallback.
 
 <details>
 <summary>Installation from source and keyboard shortcuts</summary>
@@ -49,6 +49,17 @@ Requires **Chrome 116 or later**.
 - **Shortcuts.** Find Verso at `chrome://extensions/shortcuts` to change the key combination.
 
 </details>
+
+## Using Verso 2.9.0
+
+- **Compare text.** Choose **Show original** even if only some sections succeeded. Switch back to see the translated sections. Failed sections wait for you to retry. If a rate limit applies, the button shows when you can try again.
+- **Long pages.** Before translating, expand **Translation scope and usage** in the popup for a local count of sections and source characters. **Translate as you scroll** also estimates how many sections are nearby. During translation, check completed and queued sections. Switching to the whole page can increase usage. Check your provider’s bill for actual charges.
+- **Translation settings.** The popup follows model and reading preferences changed in another window. A page already in translation keeps its current target language. If a model selection fails to save, Settings shows the active model and lets you retry or restore it.
+- **Changing services.** Changing the model, endpoint or key keeps the current translation on screen until you choose to translate again. Enabled captions can resume at the current playback position without carrying the previous line over to the new connection.
+- **Connection diagnostics.** Open **Settings → Services → Connection diagnostics** for locally recorded failures and retry times. Use **Show local details** to check a hidden service host or active model. Choose **Preview redacted report** and review it before copying. Running **Test connection** in **Manage connection** may incur charges.
+- **Glossary.** Expand **All terms** to search by term, variant, translation or category. Jump to the first duplicate or invalid custom entry. Edits to different terms can merge automatically. For each conflict, choose **This draft** or **Other tab**, check the preview and click **Save merged glossary**.
+- **After an update.** If Verso warns that a tab still has content from the previous session, save your work before choosing **I’ve saved my work. Reload**. Only that tab reloads. You can then translate it again.
+- **Video captions.** Open **Settings → General → Video captions → Remembered sites** to review switches and embedded players. Choose **Forget** to stop automatic captions for a site. You can remove its browser permissions separately in the extension manager.
 
 ## AI translation
 
@@ -98,7 +109,11 @@ Verso = KEEP
 
 **Keep translations between sessions.** Expand **Keep translations between sessions** in **Services → Advanced**. Enter one exact public hostname per line, such as `docs.example.com`. Click **Save sites**. The cache is off by default. It covers only top-level pages on standard HTTPS and excludes subdomains unless you list them separately. It can reuse up to 2,000 plain-text translations for 24 hours. Private windows, embedded pages and captions skip this cache. Avoid sites with sensitive information. Changing the list clears the disk cache. Save an empty list to turn it off.
 
-**Chinese captions.** Click the Verso icon in the YouTube player or turn on **Chinese captions** in the popup. If you previously used Google captions, turn them back on manually. Verso preloads captions at your playback speed, translates only the current line while paused and prioritizes the new position after a seek. Captions move up when the player controls appear.
+**Chinese captions.** Click the Verso icon in YouTube’s control bar. Your choice carries over to subsequent videos. If you previously used Google captions, turn them back on manually. Verso preloads captions at your playback speed, translates only the current line while paused and prioritizes the new position after a seek.
+
+**Other sites.** Open Verso from the browser toolbar once on the video page. Where possible, the Verso icon appears next to CC, settings or fullscreen in the player’s bottom bar. Use **Chinese captions** in the popup for native browser controls and custom players that cannot accept an inline button. There is no floating switch.
+
+**Remember captions on this site** saves your last choice, including off. Grant access when prompted. An embedded player on another site may need its own grant. Uncheck the option to forget this site. Automatic translation sends captions to your selected AI service and may incur charges.
 
 ![Earth seen from orbit, with Chinese captions from Verso above the YouTube player controls](assets/captions.webp)
 
@@ -107,13 +122,25 @@ Still from NASA’s [Down to Earth (07:52)](https://www.youtube.com/watch?v=DIkq
 <details>
 <summary>Caption sources and compatibility</summary>
 
-- Captions are off by default. Verso remembers your choice on YouTube. Other supported players require activation per page. Captions use Simplified Chinese unless the page target is Traditional Chinese.
-- Videos need an existing caption track or readable caption text in the player. Verso does not capture or transcribe audio.
+- Captions are off by default. On other sites the switch applies to the current page unless you opt in to remembering it. Captions use Simplified Chinese unless the page target is Traditional Chinese.
+- Verso looks for browser caption tracks and recognizable text layers in the player. It prioritizes the selected language and keeps existing Chinese captions. On some players you need to turn on CC first.
+- The popup distinguishes waiting for playback, detection, unreadable tracks, missing captions, restricted access and service errors. Late captions can still appear. Burned-in captions, image-based subtitles and inaccessible player internals may provide no readable text. Verso does not analyze video frames or transcribe audio.
 - Browser settings, the extension store and the built-in PDF viewer are unsupported. Some cross-origin embeds may be inaccessible.
 
 </details>
 
 ## Performance and evaluation
+
+### Offline checks in 2.9.0
+
+Run these commands from the repository root to check 600 samples offline and generate a blind review page with 30 examples. Choose a fresh output directory for the second command.
+
+```sh
+node tests/evaluation/run.js
+node tests/evaluation/review.js --build dist/review
+```
+
+Open the generated `译文盲评.html` and import two translations using the template. The page randomizes the sides. Rate all 30 pairs to reveal the versions and export your results. Reloading clears the current review. These checks run without a model and cannot assess meaning on their own.
 
 ### Versions 2.7.1 and 2.8.0
 
@@ -130,7 +157,7 @@ The biggest improvement came when only part of the page was cached. First visits
 
 With playback paused for 60 seconds, repeated simulated 401 or 403 responses led to 12 requests in 2.7.0 and one in each new version. Both new versions waited the full 30 seconds when instructed to do so by the simulated service.
 
-[Results and limitations](ACCEPTANCE-2.8.0.md) (in Chinese) · [Public samples](../tests/evaluation/README.md) · [Release checks](RELEASE_CHECKS.md) (in Chinese)
+[Results and limitations](ACCEPTANCE-2.8.0.md) (in Chinese) · [Public samples](../tests/evaluation/)
 
 <details>
 <summary>Performance in versions 2.6.3 and 2.7.0</summary>
@@ -148,7 +175,7 @@ We alternated between the two versions on the same device, translating into Simp
 
 The 9to5Mac test covered the titles and three selected paragraphs. Waiting for the first paragraph delayed the headline from 430.5 ms to 775 ms. In a text-only layout, finishing all three paragraphs took 246.5 ms longer. Neither version missed an item on the fixed corpus, but the 95th percentile for batch latency rose from 875 ms to 972 ms. These are small samples. Token savings do not directly predict cost savings.
 
-[Methods, translation checks and limitations](ACCEPTANCE-2.7.0.md) · [Public samples](../tests/evaluation/README.md) · [Release checks](RELEASE_CHECKS.md) (in Chinese)
+[Methods, translation checks and limitations](ACCEPTANCE-2.7.0.md) · [Public samples](../tests/evaluation/)
 </details>
 
 <details>
@@ -161,16 +188,6 @@ The 9to5Mac test covered the titles and three selected paragraphs. Waiting for t
 
 </details>
 
-<details>
-<summary>Implementation and offline tests</summary>
-
-- **System prompts.** [Separate prompts](../extension/background/providers.js) guide page and caption translation. Page requests use page metadata and can include a section category for short English controls. Caption requests use nearby dialogue for concise phrasing. Official DeepSeek requests use [non-thinking mode](https://api-docs.deepseek.com/guides/thinking_mode/).
-- **Translation checks.** Verso checks item counts, inline markup, URLs, placeholders, line breaks and common numeric formats locally. Failed items stay out of the cache. Retries preserve completed translations.
-- **Dynamic pages.** The [page script](../extension/content/content.js) updates context as you navigate between articles and rechecks text when a list reuses elements. Once scrolling stops, Verso cancels batches that have moved entirely outside the prefetch range.
-- **Request reuse.** Identical fragments share requests and a session cache when settings and context match. In an [offline test](../tests/providers.test.js), the simulated provider received only 10 distinct fragments from 32 across eight concurrent batches.
-
-</details>
-
 ## Data and privacy
 
 Your browser sends text directly to the selected provider. AI requests may include page context and matching glossary entries. Verso stores API keys locally and sends them only to the configured AI endpoint. Page fragments that fail validation can be retried once with the same provider. See [privacy and permissions](PRIVACY.md).
@@ -179,7 +196,7 @@ Exported settings include preferences and custom terms but exclude the API endpo
 
 ## Development and licensing
 
-Verso uses Manifest V3 and plain JavaScript. The [contributing guide](../.github/CONTRIBUTING.md) covers repository structure, testing and packaging.
+[Report a bug](https://github.com/realruian/verso/issues/new/choose) · [Tests and packaging](../.github/workflows/ci.yml)
 
 The web page demo uses an original travel story, an AI-generated lake scene and prepared translations. The extension UI uses example settings.
 

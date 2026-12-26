@@ -75,6 +75,34 @@ section h2 { font-size: 14px; color: var(--foreground); font-weight: 580; margin
 .hint a { color: var(--foreground); text-underline-offset: 3px; white-space: nowrap; }
 dialog .hint { font-size: 12px; }
 #ai-custom { width: min(60%, 300px); height: 32px; min-height: 0; text-align: right; }
+#model-feedback { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; padding-bottom: 12px; color: var(--quiet); }
+#model-status { flex: 1 1 220px; overflow-wrap: anywhere; font-size: 13px; }
+#diagnostics { overflow-wrap: anywhere; font-size: 13px; }
+#diagnostics[open] { padding-bottom: 14px; }
+#diagnostics summary { color: var(--foreground); font-weight: 500; }
+#diagnostics summary [data-icon] { color: var(--quiet); }
+#health { margin-inline-start: auto; text-align: end; font-weight: 400; }
+#health:not(.error), #diagnostics dt { color: var(--quiet); }
+#diagnostics .hint { margin-inline: 0; }
+#diagnostics-advice { margin-top: 0; color: var(--foreground); }
+#diagnostics-wait { white-space: pre-line; font-variant-numeric: tabular-nums; color: var(--foreground); }
+#diagnostics dl {
+  display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 16px;
+  margin: 12px 0 0; line-height: 1.55;
+}
+#diagnostics dd { margin: 0; text-align: end; }
+#diagnostics .actions { margin-top: 10px; flex-wrap: wrap; }
+#diagnostics button { min-height: 36px; }
+#diagnostics-reveal { display: block; margin-inline-start: auto; max-width: 100%; text-decoration: underline; text-underline-offset: 3px; }
+#diagnostics-report { border-top: 1px solid var(--hairline); margin-top: 14px; }
+#diagnostics-text { display: block; width: 100%; font: inherit; line-height: 1.6; margin-top: 10px; resize: vertical; }
+#diagnostics-feedback { flex: 1 1 140px; }
+@container (max-width: 320px) {
+  #diagnostics dl { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  #diagnostics dd { text-align: start; }
+  #diagnostics dd + dt { margin-top: 6px; }
+  #diagnostics .actions button { width: 100%; }
+}
 .provider [data-icon] { border-radius: var(--radius-control); width: 32px; height: 32px; border: 1px solid var(--hairline); }
 .provider [data-icon] svg { width: 21px; height: 21px; }
 #provider-name { overflow-wrap: anywhere; }
@@ -109,7 +137,20 @@ details summary:focus-visible { outline-offset: 1px !important; }
 .advanced details[open] { padding-bottom: 12px; }
 .advanced .hint { margin-inline: 0; }
 #speed-hint, #speed-setup, #cache-help { margin-top: 0; }
-#cache-state { margin-inline-start: auto; font-size: 13px; color: var(--quiet); font-weight: 400; flex: none; }
+#cache-state, #caption-site-count { margin-inline-start: auto; font-size: 13px; color: var(--quiet); font-weight: 400; flex: none; font-variant-numeric: tabular-nums; }
+#caption-site-help { margin-top: 0; }
+#caption-site-list, #caption-site-result { overflow-wrap: anywhere; }
+#caption-site-list .row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; border-top: 1px solid var(--hairline); }
+#caption-site-list .row:first-child { margin-top: 12px; }
+#caption-site-list .row:last-child { padding-bottom: 0; }
+#caption-site-list .row > span { font-size: 13px; font-weight: 500; }
+#caption-site-list small { grid-column: 1; line-height: 18px; }
+#caption-site-list button { grid-column: 2; grid-row: 1 / span 3; min-height: 36px; }
+@container (max-width: 375px) {
+  #caption-site-list .row > span, #caption-site-list small + small { grid-column: 1 / -1; }
+  #caption-site-list button { grid-row: 2; }
+}
+#caption-site-result:not(.error) { color: var(--foreground); }
 #cache-result:empty { margin: 0; }
 #cache-result.error { color: var(--danger); }
 #cache-result:not(.error) { color: var(--foreground); }
@@ -120,11 +161,37 @@ details[open] summary svg { transform: rotate(180deg); }
 :is(#usage-list, #purpose-list) .row:last-child { padding-bottom: 14px; }
 :is(#usage-list, #purpose-list) .row-text { font-size: 13px; }
 :is(#usage-list, #purpose-list) strong { white-space: nowrap; font-size: 13px; font-weight: 550; }
+.term-search { display: flex; align-items: center; gap: 12px; margin: 0 0 8px; }
+#term-query { min-width: 0; height: 36px; font-size: 13px; }
+#term-matches { flex: none; color: var(--quiet); font-size: 12px; font-variant-numeric: tabular-nums; }
+#term-matches:empty { display: none; }
+#glossary-status { overflow-wrap: anywhere; }
+#glossary-status.error, #glossary-progress.error { color: var(--danger); }
+#glossary-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+#glossary-jump { margin: 2px 0 0 -6px; text-decoration: underline; text-underline-offset: 3px; font-size: 13px; }
+#glossary-review { margin: 12px 0; font-size: 13px; overflow-wrap: anywhere; }
+#glossary-conflicts fieldset {
+  border: 0; padding: 0; margin: 0 0 16px; min-width: 0;
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 184px), 1fr)); gap: 8px;
+}
+#glossary-conflicts legend, #glossary-result-title { font-size: 14px; font-weight: 580; padding: 0; margin: 0 0 6px; }
+#glossary-conflicts small { display: block; color: var(--quiet); font-weight: 400; font-size: 13px; }
+#glossary-conflicts label, #glossary-preview {
+  min-width: 0; padding: 10px 12px; line-height: 1.6; background: var(--panel);
+  border: 1px solid var(--hairline); border-radius: var(--radius-panel);
+}
+#glossary-conflicts label { cursor: pointer; }
+#glossary-conflicts label:hover { background: var(--hover); }
+#glossary-conflicts label:has(:checked) { border-color: var(--focus-outline); }
+#glossary-conflicts input { margin: 0 6px 0 0; vertical-align: middle; accent-color: var(--focus-outline); }
+#glossary-conflicts span { display: block; white-space: pre-wrap; font-size: 14px; }
+#glossary-preview { margin: 0 0 12px; max-height: 15em; overflow: auto; white-space: pre-wrap; font-family: inherit; }
 #term-list {
   display: grid; gap: 18px 40px; padding: 0 0 14px; margin-bottom: 6px;
   max-height: clamp(240px, 42vh, 420px); overflow-y: auto; scrollbar-gutter: stable;
 }
 #term-list:focus-visible { outline: 2px solid var(--focus-outline); outline-offset: 2px; }
+#term-list:has(> :only-child) { grid-template-columns: 1fr; }
 @container (min-width: 640px) {
   #term-list { grid-template-columns: 1fr 1fr; }
   #term-list > div:nth-child(even) { border-left: 1px solid var(--hairline); margin-left: -20px; padding-left: 19px; }

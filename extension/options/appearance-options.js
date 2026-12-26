@@ -14,7 +14,8 @@
   let current;
   let tabColor;
 
-  optionsReady.then(() => {
+  optionsReady.then(ready => {
+  if (!ready) return;
     for (const [name, color] of presets) {
       const button = document.createElement('button');
       button.type = 'button';
@@ -39,7 +40,18 @@
     background.checked = toolbarBackground;
     tone.value = toolbarTone;
     $('#tone-choice').hidden = toolbarBackground;
-    const pixels = await VersoAppearance.draw(32, settings, dark);
+    let pixels;
+    try {
+      if (!preview) throw new Error();
+      pixels = await VersoAppearance.draw(32, settings, dark);
+    } catch {
+      if (settings === current) {
+        favicon.href = originalIcon;
+        tabColor = null;
+        feedback(tr('图标更新失败'), true);
+      }
+      return;
+    }
     if (settings !== current) return;
     preview.putImageData(pixels, 0, 0);
 

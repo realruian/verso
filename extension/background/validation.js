@@ -1,23 +1,28 @@
-// Verify structural and numeric invariants before caching or displaying a translation.
 (() => {
   // 多节点段落需要完整的编号才能把链接、强调和代码写回原位。允许调整语序。
-  function intact(source, translation) {
+  function visible(text) {
+    return !!text.replace(/<[^>]*>|&(?:nbsp|ensp|emsp|#(?:x0*(?:a0|20|200b)|0*(?:160|32|8203)));|[\s\u200b-\u200f\ufeff]/gi, '');
+  }
+  function intact(source, translation, target) {
+    if (!visible(translation)) return false;
     if (!source.startsWith('<a i=0')) return true;
     const count = source.match(/<a i=\d+/g).length;
-    const seen = new Set();
-    let open = false;
-    for (const [, id] of translation.matchAll(/<a\s+i\s*=\s*["']?(\d+)["']?[^>]*>|<\/a\s*>/gi)) {
-      if (id === undefined) {
-        if (!open) return false;
-        open = false;
-      } else {
-        const index = Number(id);
-        if (open || index >= count || seen.has(index)) return false;
-        seen.add(index);
-        open = true;
-      }
+    const before = VersoInline(source, count), after = VersoInline(translation, count);
+    if (!before || !after) return false;
+    // The renderer always restores a code node from its source. If the model
+    // moves a verb into that node it would disappear from the visible sentence.
+    // Reject that paragraph before publishing or caching, including old hits.
+    for (const [, index] of source.matchAll(/<a i=(\d+) class="notranslate">/g)) {
+      if (before.values[index].trim() !== after.values[index].trim()) return false;
     }
-    return !open && seen.size === count;
+    // A short instruction can retain every tag yet lose its only action.
+    // Reject only plain locations around one protected command. A verb in
+    // either neighbouring node is fine, including a reordered translation.
+    if (target.startsWith('zh') && count === 3 && /^<a i=0>\s*(?:please\s+)?(?:run|execute|type|enter|install|open|start|launch|save|copy|paste)\s*<\/a><a i=1 class="notranslate">/i.test(source)) {
+      const prose = (after.values[0] + after.values[2]).replace(/[\s\p{P}]/gu, '');
+      if (/^(?:请|請)?(?:先)?(?:在|于|於|到)?(?:本地|本机|本機|终端|終端|命令行|命令列|控制台|控制臺|浏览器|瀏覽器|服务器|伺服器)(?:上|中|里|裡|内|內)?$/.test(prose)) return false;
+    }
+    return before.values.every((value, i) => !/[\p{L}\p{N}]/u.test(value) || visible(after.values[i]));
   }
 
   // 标签编号、网址和变量里的数字不参与数量比较。允许换序，保留重复项。
@@ -37,7 +42,7 @@
     const name = month.toLowerCase().replace(/^sept$/, 'sep');
     const index = months.findIndex(item => item === name || item.slice(0, 3) === name);
     if (index < 0) return original;
-    return (year ? year + '-' : '') + (index + 1) + '-' + day;
+    return year ? year + '-' + (index + 1) + '-' + day : (index + 1) + '月' + day + '日';
   }
 
   function chineseNumber(token) {
@@ -56,12 +61,16 @@
         dates.push(y + '-' + Number(m) + '-' + Number(d));
         return [y, m, d].join(' ');
       })
+      .replace(/(\d{1,2})月(\d{1,2})(?:日|号)?(?!\d)/g, (original, month, day) => {
+        if (+month < 1 || +month > 12 || +day < 1 || +day > 31) return original;
+        dates.push(Number(month) + '-' + Number(day));
+        return month + ' ' + day;
+      })
       .replace(/(\d)\s*percent\b/gi, '$1%')
       .replace(/(\d)\.(?=\d{3}(?:\.\d{3})*,\d)/g, '$1')
       .replace(/(\d)[, ](?=\d{3}(?!\d))/g, '$1')
       .replace(/(\d),(?=\d)/g, '$1.');
     if (chinese) {
-      // 只在量词和百分比等上下文解析中文数字。
       plain = plain.replace(/百分之\s*([一二两兩三四五六七八九十]{1,3}|\d+(?:\.\d+)?)/g,
         (_, n) => chineseNumber(n) + '%')
         .replace(/第([一二三四五六七八九]?十[一二三四五六七八九]?|[一二三四五六七八九])(?=[章节節])/g,
@@ -85,18 +94,33 @@
   }
 
   function preserved(source, value, target) {
-    if (typeof value !== 'string' || !value.trim() || !intact(source, value)) return false;
-    if (!/[\d０-９{$%\r\n]|<br\b|https?:\/\//i.test(source)) return true;
+    if (typeof value !== 'string' || !value.trim() || !intact(source, value, target)) return false;
+    if (!/[\d０-９{$%\r\n]|<br\b|https?:\/\//i.test(source + value)) return true;
     const before = protectedParts(source);
     const after = protectedParts(value);
     if (before.parts.length !== after.parts.length || before.parts.some((part, i) => part !== after.parts[i])) return false;
-    if (!/[\d０-９]/.test(before.plain)) return true;
+    if (!/[\d０-９]/.test(before.plain + after.plain)) return true;
+    if (/(?:CNY|人民币|人民幣)/i.test(before.plain) && /(?:JPY|日元|日圓)/i.test(after.plain) ||
+        /(?:JPY|日元|日圓)/i.test(before.plain) && /(?:CNY|人民币|人民幣)/i.test(after.plain)) return false;
     const chinese = target.startsWith('zh');
     const actual = quantities(after.plain, chinese);
     const expected = quantities(before.plain, chinese);
+    // A month name may become numeric without adding a new quantity.
+    for (const [, month] of before.plain.matchAll(/\b([A-Z][a-z]+)\b/g)) {
+      const n = months.indexOf(month.toLowerCase()) + 1;
+      if (n && new RegExp('(?:^|\\D)' + n + '\\s*月').test(after.plain) && !expected.items.has(String(n))) {
+        expected.items.set(String(n), 1);
+      }
+    }
     if (actual.dates.length && expected.dates.some(d => !actual.dates.includes(d))) return false;
     for (const [key, count] of expected.items) {
       if ((actual.items.get(key) || 0) < count) return false;
+    }
+    // Only disallow additional explicit numbers. Chinese classifiers such as 一个
+    // may be inserted by a fluent translation even when there is no quantity.
+    if (/[0-9０-９]/.test(after.plain)) {
+      const explicit = quantities(after.plain.replace(/[一二两兩三四五六七八九十]+/g, ' '), chinese);
+      for (const [key, count] of explicit.items) if ((expected.items.get(key) || 0) < count) return false;
     }
     return true;
   }

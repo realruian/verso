@@ -1,5 +1,5 @@
-// Each row tests a single model without changing the selected model or saving timings.
-optionsReady.then(() => {
+optionsReady.then(ready => {
+  if (!ready) return;
   const list = $('#speed-list');
   const errors = $('#speed-errors');
   const rows = [];
@@ -49,11 +49,11 @@ optionsReady.then(() => {
     result.textContent = tr('测试中…');
     let config;
     try {
-      const { aiBase, aiKey } = await Verso.settings();
+      const { aiBase, aiKey } = await Verso.settings('connection');
       if (item.revision !== revision) return;
-      if (!aiKey?.trim()) throw new Error(tr('请在「配置连接」中填写 API Key'));
+      if (!aiKey?.trim()) throw new SettingsError(tr('请在「配置连接」中填写 API Key'));
       const url = Verso.serviceURL(aiBase);
-      if (!url) throw new Error(tr('请在「管理连接」中检查 API 地址。'));
+      if (!url) throw new SettingsError(tr('请在「管理连接」中检查 API 地址。'));
       await ensureAccess(url);
       if (item.revision !== revision) return;
       config = { aiBase, aiKey: aiKey.trim(), aiModel: id };
@@ -61,7 +61,7 @@ optionsReady.then(() => {
       if (item.revision === revision) result.textContent = ms + ' ms';
     } catch (error) {
       if (item.revision !== revision) return;
-      const message = error.message || tr('操作失败，请重试。');
+      const message = error instanceof SettingsError ? error.message : tr('操作失败，请重试。');
       // Keep each test target fixed. Longer explanations follow the list.
       result.title = config ? message.replaceAll(config.aiKey, '••••') : message;
       result.textContent = tr('失败');

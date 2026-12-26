@@ -1,0 +1,30 @@
+name: 问题反馈 · Bug report
+description: 公开复现步骤 · Public reproduction steps
+body:
+  - type: markdown
+    attributes:
+      value: "[安全问题请私下反馈 · Report sensitive issues privately](https://github.com/realruian/verso/security/policy)"
+  - type: input
+    id: versions
+    attributes:
+      label: 浏览器、系统和 Verso 版本 · Browser, OS and Verso versions
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 最短复现步骤（公开示例）· Steps using a public example
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望结果 · Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果 · Actual behavior
+    validations:
+      required: true

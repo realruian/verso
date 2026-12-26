@@ -4,6 +4,7 @@
 <style>body{max-width:760px;margin:2em auto;font:20px/1.6 system-ui}video{width:100%}section{min-height:100vh}</style>
 <h1>Reading an article with captions</h1>
 <p id="intro">The article explains how to switch between languages while watching a video.</p>
+<iframe src="frame.html" title="Example frame"></iframe>
 <video muted playsinline controls></video>
 <p translate="no">Keep this sentence unchanged.</p>
 <main></main>
@@ -27,7 +28,7 @@
   for (let i = 0; i < 120; i++) {
     track.addCue(new VTTCue(i * 6, i * 6 + 6, i % 2 ? 'The next train arrives in ten minutes.' : 'Welcome to the train station.'));
   }
-  video.play().catch(() => {});
+  window.playback = video.play().then(() => 'playing', error => error.name);
   for (let i = 1; i <= 30; i++) {
     const section = document.createElement('section');
     section.textContent = 'Chapter ' + i + ' describes the journey through the mountains and the villages along the railway.';

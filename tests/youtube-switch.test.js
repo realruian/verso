@@ -4,12 +4,17 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const { setImmediate: settle } = require('node:timers/promises');
 
-// 跟 youtube.test.js 一样只执行被测闭包。模拟控制栏的节点移动，不模拟浏览器排版。
 const source = fs.readFileSync(require.resolve('../extension/content/content.js'), 'utf8');
-const switchCode = source.match(/const youtubeSwitch = \(\(\) => \{[\s\S]*?\n  \}\)\(\);/)[0];
+const switchCode = fs.readFileSync(require.resolve('../extension/content/youtube-switch.js'), 'utf8');
 const icons = fs.readFileSync(require.resolve('../extension/shared/ui-icons.js'), 'utf8');
 const languages = fs.readFileSync(require.resolve('../extension/shared/languages.js'), 'utf8');
-const pageStrings = source.match(/const ui = Verso;[\s\S]*?ui\.addMessages\(\{[\s\S]*?\n  \}\);/)[0];
+
+// Node has no browser input device. Keep synthetic dispatch distinct from the
+// trusted click that Chromium produces for mouse and keyboard activation.
+class UserClick extends Event {
+  constructor() { super('click'); }
+  get isTrusted() { return true; }
+}
 
 class Element extends EventTarget {
   children = [];
@@ -40,11 +45,11 @@ class Element extends EventTarget {
 }
 
 function setup(settings = {}) {
-  const window = {}, timers = new Set(), listeners = new Set();
+  const window = {}, timers = new Set(), observers = new Set(), events = new Set(), listeners = new Set();
   let visible = false;
   const state = {
-    actions: [], writes: [], surfaces: [], timers, listeners,
-    tick() { for (const fn of timers) fn(); },
+    actions: [], writes: [], surfaces: [], timers, listeners, observers, events,
+    tick() { for (const fn of [...observers]) fn([{addedNodes: this.cc ? [{nodeType: 1, matches: () => true}] : []}]); },
     rebuild() {
       this.controls = new Element('div');
       this.cc = new Element('button');
@@ -53,16 +58,29 @@ function setup(settings = {}) {
   };
   const player = { querySelector: (selector) => selector === '.ytp-subtitles-button' ? state.cc : null };
   const context = vm.createContext({
+    Event, MutationObserver: class {
+      constructor(fn) { this.fn = fn; }
+      observe() { observers.add(this.fn); }
+      disconnect() { observers.delete(this.fn); }
+    },
     window, top: window, location: new URL('https://www.youtube.com/watch'), mode: 'idle', target: '',
     document: {
+      addEventListener(name) { events.add(name); },
+      removeEventListener(name) { events.delete(name); },
       createElement: name => new Element(name), createElementNS: (_, name) => new Element(name),
       documentElement: { hasAttribute: attr => attr === 'dark' && state.dark },
       querySelector: selector => selector.includes('[theater]') && state.theater
     },
     async send(message) {
+      if (message.type === 'VERSO_GET_PREFERENCES') return settings;
+      if (message.type === 'VERSO_SAVE_SUBTITLE') {
+        state.writes.push(message.enabled);
+        if (state.fail) throw new Error('storage');
+        return { ok: true, active: message.enabled, persisted: true };
+      }
       if (message.type === 'VERSO_TOOLBAR_SURFACE') state.surfaces.push(message.dark);
     },
-    setInterval(fn) { timers.add(fn); return fn; }, clearInterval(fn) { timers.delete(fn); },
+    setTimeout(fn) { timers.add(fn); return fn; }, clearTimeout(fn) { timers.delete(fn); },
     chrome: { runtime: { id: 'verso' }, storage: {
       local: { get: async () => settings, set: async ({ subtitleOn }) => state.writes.push(subtitleOn) },
       onChanged: { addListener: fn => listeners.add(fn), removeListener: fn => listeners.delete(fn) }
@@ -81,11 +99,12 @@ function setup(settings = {}) {
     }
   });
   vm.runInContext(icons, context);
-  vm.runInContext(languages + '\n' + pageStrings, context);
+  vm.runInContext(languages + '\n' + switchCode, context);
   state.localize = value => { context.Verso.setLocale(value); state.api.render(); };
   const mark = context.VersoIcon.mark;
   context.VersoIcon.mark = (...args) => (state.logo = mark(...args));
-  state.api = vm.runInContext(switchCode + '\nyoutubeSwitch', context);
+  state.api = context.VersoYouTubeSwitch({ ...context, ui: context.Verso, shutdown: () => context.shutdown() });
+  state.changed = state.api.onSettings;
   context.shutdown = () => state.api.destroy();
   state.invalidate = () => { delete context.chrome.runtime.id; };
   return state;
@@ -101,7 +120,8 @@ test('全新安装不启动字幕，主动开启后沿用偏好，清除偏好�
   assert.equal(button.getAttribute('aria-pressed'), 'false');
   assert.deepEqual(p.actions, []);
   assert.deepEqual(p.writes, []);
-  button.dispatchEvent(new Event('click'));
+  button.dispatchEvent(new UserClick());
+  await settle();
   assert.deepEqual(p.actions, ['ai']);
   assert.deepEqual(p.writes, [true]);
   p.api.destroy();
@@ -110,7 +130,7 @@ test('全新安装不启动字幕，主动开启后沿用偏好，清除偏好�
   next.rebuild();
   await settle();
   assert.deepEqual(next.actions, ['ai']);
-  for (const fn of next.listeners) fn({ subtitleOn: { oldValue: true } }, 'local');
+  next.changed({ subtitleOn: { oldValue: true } }, 'local');
   next.api.resume();
   assert.deepEqual(next.actions, ['ai', 'hide']);
   assert.equal(next.controls.children[0].getAttribute('aria-pressed'), 'false');
@@ -124,19 +144,38 @@ test('切换界面语言更新已有 YouTube 按钮，不改变字幕开关和�
   const [button] = p.controls.children;
   p.localize('en');
   assert.equal(button.getAttribute('aria-label'), 'Verso Chinese captions');
-  assert.equal(button.title, 'Verso · Chinese captions on');
+  assert.equal(button.title, 'Verso · Looking for captions…');
   p.localize('zh-CN');
-  assert.equal(button.title, 'Verso · 中文字幕已开启');
+  assert.equal(button.title, 'Verso · 正在检测字幕…');
   assert.equal(button.getAttribute('aria-pressed'), 'true');
   assert.deepEqual(p.actions, ['ai']);
   assert.deepEqual(p.writes, []);
   p.api.destroy();
 });
 
+test('自动触发的点击和已卸载的按钮不能改变持久字幕偏好', async () => {
+  for (const enabled of [false, true]) {
+    const p = setup({ subtitleOn: enabled, subtitleEngine: 'ai' });
+    p.rebuild();
+    await settle();
+    const [button] = p.controls.children;
+    button.dispatchEvent(new Event('click'));
+    await settle();
+    assert.deepEqual(p.writes, []);
+    assert.equal(button.getAttribute('aria-pressed'), String(enabled));
+    p.api.destroy();
+    button.dispatchEvent(new UserClick());
+    await settle();
+    assert.deepEqual(p.writes, []);
+    assert.deepEqual(p.actions, enabled ? ['ai'] : []);
+  }
+});
+
 test('扩展重载后隐藏旧版残留的播放器按钮，失联的脚本不再抢占 CC 位置', async () => {
   const p = setup({ subtitleOn: false });
   p.rebuild();
   const old = new Element('button');
+  old.className = 'ytp-button';
   old.setAttribute('aria-label', 'Verso 中文字幕');
   p.controls.insertBefore(old, p.cc);
   await settle();
@@ -147,7 +186,7 @@ test('扩展重载后隐藏旧版残留的播放器按钮，失联的脚本不�
   assert.ok(visible[0].contains(p.logo));
   p.invalidate();
   p.tick();
-  assert.equal(p.timers.size, 0);
+  assert.equal(p.observers.size + p.events.size + p.timers.size, 0);
   assert.equal(p.listeners.size, 0);
   assert.equal(visible[0].isConnected, false);
 });
@@ -164,7 +203,7 @@ test('工具栏只在剧场模式、页面明暗或设置发生变化时同步�
   p.dark = true;
   p.tick();
   assert.deepEqual(p.surfaces, [false, true, false, true]);
-  for (const fn of p.listeners) fn({ toolbarBackground: { newValue: true } }, 'local');
+  p.changed({ toolbarBackground: { newValue: true } }, 'local');
   p.dark = false;
   p.tick();
   p.theater = true;
@@ -189,10 +228,12 @@ test('Verso 标志按钮紧邻原生 CC，点击同步视觉状态、aria、字�
   assert.match(p.logo.children[0].getAttribute('href'), /^data:image\/png;base64,iVBOR/);
   assert.equal(p.logo.getAttribute('aria-hidden'), 'true');
   assert.equal(Number(p.logo.style.opacity), 0.4);
-  button.dispatchEvent(new Event('click'));
+  button.dispatchEvent(new UserClick());
+  await settle();
   assert.equal(button.getAttribute('aria-pressed'), 'true');
   assert.equal(Number(p.logo.style.opacity), 1);
-  button.dispatchEvent(new Event('click'));
+  button.dispatchEvent(new UserClick());
+  await settle();
   assert.equal(button.getAttribute('aria-pressed'), 'false');
   assert.equal(Number(p.logo.style.opacity), 0.4);
   assert.deepEqual(p.actions, ['ai', 'hide']);
@@ -207,7 +248,7 @@ test('CC 迟到或控制栏重建时只挂载一个开关，跟随外部设置�
   p.tick();
   assert.equal(p.controls.children[0].getAttribute('aria-pressed'), 'true');
   assert.equal(Number(p.logo.style.opacity), 1);
-  for (const fn of p.listeners) fn({ subtitleOn: { newValue: false } }, 'local');
+  p.changed({ subtitleOn: { newValue: false } }, 'local');
   p.rebuild();
   p.tick();
   p.tick();
@@ -221,7 +262,7 @@ test('CC 迟到或控制栏重建时只挂载一个开关，跟随外部设置�
   p.api.destroy();
   p.tick();
   assert.deepEqual(p.controls.children, [p.cc]);
-  assert.equal(p.timers.size, 0);
+  assert.equal(p.observers.size + p.events.size + p.timers.size, 0);
   assert.equal(p.listeners.size, 0);
 });
 
@@ -234,7 +275,7 @@ test('在读取首选项完成前销毁，迟到的设置不能重新开启字�
   await settle();
   assert.deepEqual(p.actions, []);
   assert.deepEqual(p.controls.children, [p.cc]);
-  assert.equal(p.timers.size, 0);
+  assert.equal(p.observers.size + p.events.size + p.timers.size, 0);
   assert.equal(p.listeners.size, 0);
 });
 
@@ -250,7 +291,8 @@ test('显示原文同步按钮但保留字幕偏好，单击即可重新开启',
   assert.equal(button.getAttribute('aria-pressed'), 'true');
   p.api.pause();
   assert.deepEqual(p.writes, []);
-  button.dispatchEvent(new Event('click'));
+  button.dispatchEvent(new UserClick());
+  await settle();
   assert.equal(button.getAttribute('aria-pressed'), 'true');
   assert.deepEqual(p.actions, ['ai', 'pause', 'ai', 'pause', 'ai']);
   assert.deepEqual(p.writes, [true]);
@@ -275,7 +317,7 @@ test('首选项读取期间从另一页启用字幕并切换引擎，只使用�
   let resolve;
   const p = setup(new Promise(done => { resolve = done; }));
   p.rebuild();
-  for (const fn of p.listeners) fn({
+  p.changed({
     subtitleOn: { newValue: true }, subtitleEngine: { newValue: 'ai' },
     toolbarBackground: { newValue: false }
   }, 'local');
@@ -289,12 +331,13 @@ test('首选项读取期间从另一页启用字幕并切换引擎，只使用�
 });
 
 test('普通视频站翻译网页不启动字幕，仅在本页主动开启后随译文恢复', async () => {
-  // 模拟空的嵌入式视频页，经过实际消息入口及模式切换，记录字幕模块发给后台的请求。
   const requests = [];
   let receive;
   vm.runInNewContext(languages + '\n' + fs.readFileSync(require.resolve('../extension/content/segments.js'), 'utf8') + '\n' + source, {
     window: {}, top: {}, location: new URL('https://video.example/'),
-    document: { title: 'Video', documentElement: {}, querySelector() {} },
+    document: {
+      addEventListener(name) { events.add(name); },
+      removeEventListener(name) { events.delete(name); }, title: 'Video', documentElement: {}, querySelector() {} },
     MutationObserver: class { observe() {} takeRecords() { return []; } },
     IntersectionObserver: class {}, addEventListener() {}, setTimeout() {}, clearTimeout() {},
     VersoAppearance: { normalize: () => ({}) },
@@ -354,16 +397,56 @@ test('跨标签只改动一个字幕字段时，按完整的开关和服务偏�
   const p = setup({ subtitleOn: false, subtitleEngine: 'google' });
   p.rebuild();
   await settle();
-  const update = changes => { for (const fn of p.listeners) fn(changes, 'local'); };
+  const update = changes => { p.changed(changes, 'local'); };
   update({ subtitleOn: { newValue: true } });
   assert.deepEqual(p.actions, []);
   update({ subtitleEngine: { newValue: 'ai' } });
   assert.deepEqual(p.actions, ['ai']);
   update({ subtitleEngine: { oldValue: 'ai' } });
   assert.deepEqual(p.actions, ['ai', 'hide']);
-  p.api.set(true);
+  await p.api.set(true);
   update({ subtitleEngine: { newValue: 'ai' } });
   assert.deepEqual(p.actions, ['ai', 'hide', 'ai']);
   assert.deepEqual(p.writes, [true]);
   p.api.destroy();
+});
+
+test('字幕开启等写入确认，关闭写失败仍立即停发，之后可重试', async () => {
+  const p = setup();
+  p.rebuild();
+  await settle();
+  const opening = p.api.set(true);
+  assert.deepEqual(p.actions, []);
+  assert.equal((await opening).active, true);
+  p.fail = true;
+  const closing = p.api.set(false);
+  assert.deepEqual(p.actions, ['ai', 'hide']);
+  assert.equal((await closing).persisted, false);
+  assert.equal((await p.api.set(true)).active, false);
+  assert.deepEqual(p.actions, ['ai', 'hide']);
+  p.fail = false;
+  await Promise.all([p.api.set(true), p.api.set(false)]);
+  assert.deepEqual(p.actions, ['ai', 'hide']);
+  p.api.destroy();
+});
+
+test('已有开关紧邻 CC 时接管后来插入的残留按钮，保留无关同名控件', async () => {
+  const p = setup();
+  p.rebuild();
+  await settle();
+  const [current] = p.controls.children;
+  const other = new Element('button'), old = new Element('button');
+  other.setAttribute('aria-label', 'Verso 中文字幕');
+  old.setAttribute('data-verso-captions', '');
+  p.controls.insertBefore(other, current);
+  for (const before of [current, p.cc]) {
+    p.controls.insertBefore(old, before);
+    p.tick();
+    assert.equal(old.style.display, 'none');
+    assert.equal(old.disabled, true);
+    assert.equal(other.style.display, undefined);
+    assert.deepEqual(p.controls.children.filter(n => !n.disabled), [other, current, p.cc]);
+  }
+  current.dispatchEvent(new Event('verso-retire'));
+  assert.equal(p.observers.size + p.events.size + p.listeners.size, 0);
 });

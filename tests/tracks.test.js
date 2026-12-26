@@ -171,6 +171,52 @@ test('仅 video 全屏时临时启用原生显示，退出全屏及视频回收�
   assert.equal(player.parentElement.node, undefined);
 });
 
+test('画中画切到后台只继续外放的播放器，拖动后更新原生字幕，退出即恢复轨道并停发', async () => {
+  const main = track([cue('A'), cue('B', 40), cue('C', 80)], 'hidden');
+  const other = track([cue('D'), cue('E', 40)], 'showing');
+  const first = video(main), second = video(other);
+  const { module, document, calls, polling, scan } = setup([first, second]);
+  await flush();
+  assert.deepEqual(calls, [['A'], ['D']]);
+  first.checkVisibility = () => false;
+  document.pictureInPictureElement = first;
+  document.dispatchEvent(new Event('enterpictureinpicture'));
+  assert.equal(main.mode, 'showing');
+  assert.equal(main.cues[0].text, '译A');
+  assert.equal(first.parentElement.node, undefined);
+  document.hidden = true;
+  document.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(polling(), true);
+  for (const player of [first, second]) {
+    player.currentTime = 40.5;
+    player.paused = true;
+    const tr = player.textTracks[0];
+    tr.activeCues = [tr.cues[1]];
+    player.dispatchEvent(new Event('seeked'));
+  }
+  scan(500);
+  await flush();
+  assert.deepEqual(calls, [['A'], ['D'], ['B']]);
+  assert.equal(main.cues[1].text, '译B');
+  assert.equal(other.cues[1].text, 'E');
+  document.pictureInPictureElement = null;
+  const leave = new Event('leavepictureinpicture');
+  Object.defineProperty(leave, 'target', { value: first });
+  document.dispatchEvent(leave);
+  assert.equal(main.mode, 'hidden');
+  assert.equal(main.cues[1].text, 'B');
+  assert.equal(polling(), false);
+  first.currentTime = 80.5;
+  main.activeCues = [main.cues[2]];
+  first.dispatchEvent(new Event('seeked'));
+  assert.equal(calls.length, 3);
+  module.hide();
+  document.pictureInPictureElement = first;
+  document.dispatchEvent(new Event('enterpictureinpicture'));
+  assert.equal(polling(), false);
+  assert.equal(calls.length, 3);
+});
+
 test('服务失效时 hidden 轨保留当前原文，停用时恢复并清理', async () => {
   const native = track([cue('A')], 'disabled');
   const player = video(native);
@@ -240,11 +286,25 @@ test('切换字幕服务清除旧降级提示，忽略迟到的旧请求，切�
   const setVideo = vm.runInNewContext(binding + '\nsetVideo', {
     youtubePage: false, location: { hostname: 'video.example' }, subtitleTarget: () => 'zh-CN',
     VersoVideoTracks(hooks) { io = hooks; return { hide() {}, start() {} }; },
-    escapeHTML: value => value, decodeHTML: value => value, send: request => send(request),
+    escapeHTML: value => value, decodeHTML: value => value, send: request => send(request), notify: request => send(request),
     toast: { show: text => messages.push(text), clearCaption: reset => { if (reset) messages.push('清除'); } }
   });
   setVideo(true, 'ai');
   messages.length = 0;
+  const sent = [], cancelled = Promise.withResolvers();
+  send = request => {
+    sent.push(request);
+    return request.type === 'VERSO_CANCEL' ? Promise.resolve({ ok: true }) : cancelled.promise;
+  };
+  const job = { requestId: 17 };
+  const retired = io.translate(['Leaving this clip'], [''], job);
+  job.cancelled = true;
+  io.cancel(job.requestId);
+  assert.deepEqual(sent.map(({type, kind, requestId}) => [type, kind, requestId]),
+    [['VERSO_TRANSLATE_TEXTS', 'subtitle', 17], ['VERSO_CANCEL', 'subtitle', 17]]);
+  cancelled.resolve({ translations: ['旧位置'], notice: '过期提示' });
+  await retired;
+  assert.deepEqual(messages, []);
   send = async () => ({ translations: ['译文'], notice: '临时改用 Google' });
   await io.translate(['First']);
   await io.translate(['Next']);
@@ -309,13 +369,110 @@ test('只有字幕容器时保留未译原文，新句出现后清掉旧译文�
   assert.equal(caption.style.opacity, '0');
   assert.equal(player.parentElement.node.line.textContent, '译Hi there');
   caption.innerText = 'Next line';
-  scan();
+  scan(500);
   assert.equal(player.parentElement.node, undefined);
   assert.equal(caption.style.opacity, '.9');
   await flush();
   assert.equal(player.parentElement.node.line.textContent, '译Next line');
   module.hide();
   assert.equal(caption.style.opacity, '.9');
+});
+
+test('暂停跳转后字幕层稍晚换句，不重发旧句或把它当成落点的上文', async () => {
+  for (const inFlight of [false, true]) {
+    const player = video(), hold = Promise.withResolvers(), calls = [], cancelled = [];
+    const box = { innerText: 'Good morning.', style: { opacity: '.8' }, isConnected: true, checkVisibility: () => true };
+    player.closest = () => ({ querySelector: () => box });
+    const { module, scan, warnings } = setup([player], {
+      translate([line], [previous]) {
+        calls.push([line, previous]);
+        if (inFlight && line === 'Hello!') return hold.promise;
+        return ['译' + line];
+      },
+      cancel: id => cancelled.push(id)
+    });
+    await flush();
+    box.innerText = 'Hello!';
+    scan(600);
+    await flush();
+    player.paused = true;
+    player.seeking = true;
+    player.dispatchEvent(new Event('seeking'));
+    scan(500);
+    player.currentTime = 111;
+    player.seeking = false;
+    player.dispatchEvent(new Event('seeked'));
+    await flush();
+    assert.deepEqual(calls, [['Good morning.', ''], ['Hello!', 'Good morning.']]);
+    assert.equal(box.style.opacity, '.8');
+    assert.equal(player.parentElement.node, undefined);
+    box.innerText = 'A different topic.';
+    scan(40);
+    if (inFlight) hold.reject(Object.assign(new Error('late failure'), { status: 403 }));
+    await flush();
+    assert.deepEqual(cancelled, inFlight ? [2] : []);
+    assert.deepEqual(warnings, []);
+    assert.deepEqual(calls.slice(2), [['A different topic.', '']]);
+    assert.equal(player.parentElement.node.line.textContent, '译A different topic.');
+    module.hide();
+    assert.equal(box.style.opacity, '.8');
+  }
+});
+
+test('拖动后字幕层仍显示同一句，复用带上文的在途请求，关闭后迟到的译文不再显示', async () => {
+  for (const close of [false, true]) {
+    const player = video(), hold = Promise.withResolvers(), calls = [], cancelled = [];
+    const box = { innerText: 'More coffee?', style: { opacity: '1' }, isConnected: true, checkVisibility: () => true };
+    player.closest = () => ({ querySelector: () => box });
+    const { module, scan } = setup([player], {
+      translate([line], [previous]) {
+        calls.push([line, previous]);
+        return line === 'I am good.' ? hold.promise : ['还要咖啡吗？'];
+      },
+      cancel: id => cancelled.push(id)
+    });
+    await flush();
+    box.innerText = 'I am good.';
+    scan(500);
+    player.paused = true;
+    player.currentTime = 1.5;
+    player.dispatchEvent(new Event('seeked'));
+    if (close) module.hide();
+    else scan(500);
+    hold.resolve(['不用了']);
+    await flush();
+    assert.deepEqual(cancelled, []);
+    assert.deepEqual(calls, [['More coffee?', ''], ['I am good.', 'More coffee?']]);
+    assert.equal(player.parentElement.node?.line.textContent, close ? undefined : '不用了');
+    assert.equal(box.style.opacity, close ? '1' : '0');
+    module.hide();
+  }
+});
+
+test('字幕层与原生轨并存，原生轨确认同句时无需等待，暂停跳到新句直接复用预译', async () => {
+  const cues = [cue('First'), cue('Second', 3)];
+  const native = track(cues, 'hidden'), player = video(native);
+  const box = { innerText: 'First', style: { opacity: '1' }, isConnected: true, checkVisibility: () => true };
+  player.closest = () => ({ querySelector: () => box });
+  const { module, scan, calls } = setup([player]);
+  await flush();
+  player.paused = true;
+  player.currentTime = 1.4;
+  player.dispatchEvent(new Event('seeked'));
+  assert.equal(player.parentElement.node.line.textContent, '译First');
+  player.currentTime = 3.1;
+  player.dispatchEvent(new Event('seeked'));
+  assert.equal(player.parentElement.node, undefined);
+  native.activeCues = [cues[1]];
+  native.dispatchEvent(new Event('cuechange'));
+  assert.equal(player.parentElement.node, undefined);
+  box.innerText = 'Second';
+  scan(30);
+  assert.equal(player.parentElement.node.line.textContent, '译Second');
+  assert.deepEqual(calls, [['First', 'Second']]);
+  module.hide();
+  assert.equal(native.mode, 'hidden');
+  assert.equal(box.style.opacity, '1');
 });
 
 test('原生字幕暂停和跳转只翻当前句，停在空白处不发送后续字幕，恢复播放后再预取', async () => {
@@ -358,6 +515,171 @@ test('原生轨按可观看时间预取，倍速扩展窗口但不提前发送�
     assert.deepEqual(calls, [rate === 1 ? ['Now', 'Soon'] : ['Now', 'Soon', 'Later']]);
     module.hide();
   }
+});
+
+test('连续快进后暂停，旧批次不占落点名额，同页另一个播放器仍可完成', async () => {
+  const cues = Array.from({ length: 180 }, (_, i) => cue('Line ' + i, i));
+  const tr = track(cues), player = video(tr);
+  const other = track([cue('Another video')]);
+  const pending = [], cancelled = [];
+  const { module, warnings, scan } = setup([player, video(other)], {
+    translate(texts, previous, job) {
+      const task = Promise.withResolvers();
+      pending.push({ ...task, texts: [...texts], job });
+      return task.promise;
+    },
+    cancel: id => cancelled.push(id)
+  });
+  assert.equal(pending.length, 2);
+  for (const i of [50, 100]) {
+    player.currentTime = i + .1;
+    player.paused = i === 100;
+    tr.activeCues = [cues[i]];
+    player.dispatchEvent(new Event('seeked'));
+  }
+  assert.equal(pending.length, 4);
+  assert.deepEqual(pending[3].texts, ['Line 100']);
+  assert.deepEqual(cancelled, [pending[0].job.requestId, pending[2].job.requestId]);
+  assert.equal(new Set(pending.map(task => task.job.requestId)).size, 4);
+  assert.ok(pending[0].job.cancelled && pending[2].job.cancelled);
+  pending[0].reject(Object.assign(new Error('Old failure'), { status: 403 }));
+  pending[2].resolve(['Old result']);
+  pending[1].resolve(['另一部影片']);
+  pending[3].resolve(['落点']);
+  await flush();
+  assert.equal(cues[100].text, '落点');
+  assert.equal(other.cues[0].text, '另一部影片');
+  assert.equal(module.status(player), 'active');
+  assert.deepEqual(warnings, []);
+  scan(1000);
+  assert.equal(pending.length, 4);
+  module.hide();
+  assert.equal(cues[100].text, 'Line 100');
+  assert.equal(other.cues[0].text, 'Another video');
+});
+
+test('拖动到已在途的同一批字幕不重发，拖动中立即撤下旧译层', async () => {
+  const cues = [cue('One'), cue('Two', 2), cue('Three', 4)];
+  const tr = track(cues, 'hidden'), player = video(tr);
+  const hold = Promise.withResolvers(), calls = [], cancelled = [];
+  const { module } = setup([player], {
+    translate(texts) { calls.push([...texts]); return hold.promise; },
+    cancel: id => cancelled.push(id)
+  });
+  player.paused = true;
+  player.currentTime = 2.1;
+  tr.activeCues = [cues[1]];
+  player.dispatchEvent(new Event('seeked'));
+  hold.resolve(['一', '二', '三']);
+  await flush();
+  assert.deepEqual(calls, [['One', 'Two', 'Three']]);
+  assert.deepEqual(cancelled, []);
+  assert.equal(player.parentElement.node.line.textContent, '二');
+  player.seeking = true;
+  player.dispatchEvent(new Event('seeking'));
+  assert.equal(player.parentElement.node, undefined);
+  player.seeking = false;
+  player.currentTime = 4.1;
+  tr.activeCues = [cues[2]];
+  player.dispatchEvent(new Event('seeked'));
+  assert.equal(player.parentElement.node.line.textContent, '三');
+  assert.equal(calls.length, 1);
+  module.hide();
+});
+
+test('快速跳回同一字幕，过期回包不能清掉新请求，换源或移除时取消对应任务', async () => {
+  const cues = [cue('Back here'), cue('Far away', 70)];
+  const tr = track(cues), player = video(tr);
+  const videos = [player], pending = [], cancelled = [];
+  const { module, scan, warnings } = setup(videos, {
+    translate(texts, previous, job) {
+      const task = Promise.withResolvers();
+      pending.push({ ...task, job });
+      return task.promise;
+    },
+    cancel: id => cancelled.push(id)
+  });
+  for (const index of [1, 0]) {
+    player.currentTime = cues[index].startTime + .1;
+    tr.activeCues = [cues[index]];
+    player.dispatchEvent(new Event('seeked'));
+  }
+  assert.equal(pending.length, 3);
+  pending[0].resolve(['已过期']);
+  await flush();
+  scan(500);
+  assert.equal(cues[0].text, 'Back here');
+  assert.equal(pending.length, 3);
+  player.currentSrc = 'new-clip';
+  scan(500);
+  assert.equal(pending.length, 4);
+  videos.pop();
+  scan(500);
+  assert.deepEqual(cancelled, pending.map(task => task.job.requestId));
+  pending[1].reject(new Error('too late'));
+  pending[2].resolve(['不应写入']);
+  pending[3].resolve(['已离场']);
+  await flush();
+  assert.deepEqual(warnings, []);
+  assert.equal(cues[0].text, 'Back here');
+  module.hide();
+});
+
+test('移除轨道时立即取消对应请求，旧错误在移除事件之前或之后返回都不影响新轨', async () => {
+  for (const early of [true, false]) {
+    const previous = track([cue('Previous')]);
+    const next = track([cue('Next')]);
+    const player = video(previous);
+    const list = new EventTarget();
+    player.textTracks.addEventListener = list.addEventListener.bind(list);
+    player.textTracks.removeEventListener = list.removeEventListener.bind(list);
+    const pending = Promise.withResolvers();
+    const cancelled = [];
+    let calls = 0;
+    const { module, warnings } = setup([player], {
+      translate: () => ++calls === 1 ? pending.promise : ['新轨'],
+      cancel: id => cancelled.push(id)
+    });
+    player.textTracks[0] = next;
+    const fail = () => pending.reject(Object.assign(Error('Retired'), { status: 401 }));
+    if (early) { fail(); await flush(); }
+    list.dispatchEvent(Object.assign(new Event('removetrack'), { track: previous }));
+    if (!early) fail();
+    await flush();
+    assert.deepEqual(warnings, []);
+    assert.deepEqual(cancelled, early ? [] : [1]);
+    assert.equal(calls, 2);
+    assert.equal(next.cues[0].text, '新轨');
+    module.hide();
+    assert.equal(next.cues[0].text, 'Next');
+  }
+});
+
+test('切至后台期间拖动不发请求，回到前台立即为落点腾出位置', async () => {
+  const cues = Array.from({length: 120}, (_, i) => cue('Line ' + i, i));
+  const tr = track(cues), player = video(tr);
+  const calls = [], cancelled = [];
+  const { module, document } = setup([player], {
+    translate(texts) {
+      calls.push([...texts]);
+      return calls.length === 1 ? new Promise(() => {}) : ['新落点'];
+    },
+    cancel: id => cancelled.push(id)
+  });
+  document.hidden = true;
+  document.dispatchEvent(new Event('visibilitychange'));
+  player.currentTime = 90.2;
+  player.paused = true;
+  tr.activeCues = [cues[90]];
+  player.dispatchEvent(new Event('seeked'));
+  assert.equal(calls.length, 1);
+  document.hidden = false;
+  document.dispatchEvent(new Event('visibilitychange'));
+  await flush();
+  assert.deepEqual(calls[1], ['Line 90']);
+  assert.equal(cancelled.length, 1);
+  assert.equal(cues[90].text, '新落点');
+  module.hide();
 });
 
 test('相同英文按上句分开翻译和缓存，回跳命中且关闭后恢复原始台词', async () => {
@@ -473,5 +795,173 @@ test('时钟与 activeCues 在换句时短暂错位，沿用原有上下文，�
     assert.equal(cues[3].text, '我很好');
     p.module.hide();
     assert.deepEqual(cues.map(c => c.text), lines);
+  }
+});
+
+test('可读轨与已显示译文分开报告，暂停、跳转和片头无对白不冒充翻译成功', async () => {
+  const player = video();
+  const changes = [];
+  const pending = Promise.withResolvers();
+  const engine = setup([player], { changed: code => changes.push(code), translate: () => pending.promise });
+  const state = () => engine.module.status(player);
+  assert.equal(state(), 'detecting');
+  player.played = { length: 1 };
+  player.paused = true;
+  engine.scan(60000);
+  assert.equal(state(), 'waiting');
+  player.paused = false;
+  player.currentTime = 90;
+  engine.scan();
+  assert.equal(state(), 'detecting');
+  for (let i = 0; i < 16; i++) { player.currentTime += .5; engine.scan(500); }
+  assert.equal(state(), 'empty');
+  const tr = track([], 'showing', 'es');
+  player.textTracks.push(tr);
+  engine.scan();
+  tr.cues = [cue('Muy buenos días.', 100)];
+  engine.scan();
+  assert.equal(state(), 'ready');
+  tr.activeCues = tr.cues;
+  tr.dispatchEvent(new Event('cuechange'));
+  assert.equal(state(), 'translating');
+  assert.ok(!changes.includes('active'));
+  assert.equal(tr.cues[0].text, 'Muy buenos días.');
+  pending.resolve(['早上好']);
+  await flush();
+  assert.equal(state(), 'active');
+  assert.equal(tr.cues[0].text, '早上好');
+  engine.module.hide();
+  assert.equal(state(), 'off');
+  assert.equal(tr.cues[0].text, 'Muy buenos días.');
+});
+
+test('可读的已选外语优先，隐藏中文和正在显示的中文分别提示，不发送中文', async () => {
+  const player = video(track([cue('Unselected')], 'hidden'), track([cue('閉店')], 'showing', 'ja'));
+  const hidden = video(track([cue('中文')], 'disabled', 'zh-Hant'));
+  const visible = video(track([cue('已有中文')], 'showing', 'zh'), track([cue('Hello')], 'disabled'));
+  const { calls, module } = setup([player, hidden, visible]);
+  await flush();
+  assert.deepEqual(calls, [['閉店']]);
+  assert.equal(module.status(player), 'active');
+  assert.equal(module.status(hidden), 'chineseTrack');
+  assert.equal(module.status(visible), 'native');
+  visible.textTracks[0].activeCues = [];
+  module.scan();
+  assert.equal(module.status(visible), 'ready');
+  visible.textTracks[0].cues = [];
+  module.scan();
+  assert.equal(module.status(visible), 'detecting');
+  assert.equal(hidden.textTracks[0].mode, 'disabled');
+  module.hide();
+});
+
+test('损坏的轨报告不可读，活跃的其他语言可接管。无 src 的占位轨会恢复开关', async () => {
+  const broken = track([], 'disabled');
+  const placeholder = track([], 'disabled', 'ko');
+  const one = video(broken), two = video(placeholder);
+  const element = (track, src) => ({ track, readyState: 3, getAttribute: () => src });
+  one.querySelectorAll = () => [element(broken, 'failed.vtt')];
+  two.querySelectorAll = () => [element(placeholder, null)];
+  const { calls, module, scan } = setup([one, two]);
+  assert.equal(module.status(one), 'unreadable');
+  assert.equal(placeholder.mode, 'showing');
+  assert.equal(module.status(two), 'detecting');
+  one.textTracks.push(track([cue('Bonjour')], 'hidden', 'fr'));
+  placeholder.cues = placeholder.activeCues = [cue('안녕하세요')];
+  scan(500);
+  await flush();
+  assert.deepEqual(calls, [['Bonjour'], ['안녕하세요']]);
+  assert.equal(module.status(one), 'active');
+  assert.equal(module.status(two), 'active');
+  module.hide();
+  assert.equal(broken.mode, 'disabled');
+  assert.equal(placeholder.mode, 'disabled');
+  assert.equal(placeholder.cues[0].text, '안녕하세요');
+});
+
+test('只翻译实际显示的字幕，逐词变化限速，旧译文及时让位给新的原文', async () => {
+  const tr = track([cue('Different language')], 'disabled');
+  const player = video(tr);
+  const box = { isConnected: true, innerText: 'Merci', style: { opacity: '.75' }, checkVisibility: () => true };
+  player.closest = () => ({ querySelector: () => box });
+  const { scan, calls, module } = setup([player]);
+  await flush();
+  assert.equal(tr.mode, 'disabled');
+  for (const word of [' pour', ' cette', ' belle']) {
+    box.innerText += word;
+    scan(80);
+    await flush();
+    assert.equal(box.style.opacity, '.75');
+    assert.equal(module.status(player), 'translating');
+  }
+  box.innerText += ' journée.';
+  scan(200);
+  await flush();
+  assert.deepEqual(calls, [['Merci'], ['Merci pour cette belle journée.']]);
+  assert.equal(box.style.opacity, '0');
+  module.hide();
+  assert.equal(box.style.opacity, '.75');
+});
+
+test('同一 video 更换 MediaStream 后迟到的回复不写入新节目', async () => {
+  const player = video(track([cue('First programme')]));
+  player.srcObject = {};
+  const old = Promise.withResolvers();
+  let count = 0;
+  const { scan, module } = setup([player], { translate: async () => ++count === 1 ? old.promise : ['新节目'] });
+  player.srcObject = {};
+  const next = player.textTracks[0].cues[0];
+  next.text = 'Second programme';
+  scan(500);
+  await flush();
+  old.resolve(['旧节目']);
+  await flush();
+  assert.equal(next.text, '新节目');
+  module.hide();
+  assert.equal(next.text, 'Second programme');
+});
+
+test('切换节目后、下一轮扫描前收到旧节目错误，不能停发新节目的字幕', async () => {
+  for (const mediaStream of [true, false]) {
+    const player = video(track([cue('Previous source')]));
+    const previous = Promise.withResolvers();
+    let count = 0;
+    const { scan, module, warnings } = setup([player], {
+      translate: async () => ++count === 1 ? previous.promise : ['新节目']
+    });
+    if (mediaStream) player.srcObject = {};
+    else player.currentSrc = 'new-clip';
+    const active = player.textTracks[0].cues[0];
+    active.text = 'New source';
+    previous.reject(Object.assign(new Error('Old request'), { status: 403 }));
+    await flush();
+    scan(500);
+    await flush();
+    assert.deepEqual(warnings, []);
+    assert.equal(active.text, '新节目');
+    assert.equal(module.status(player), 'active');
+    module.hide();
+    assert.equal(active.text, 'New source');
+  }
+});
+
+test('拒绝服务、限流和普通失败各有状态，原文回退不计为中文生效', async () => {
+  for (const [status, code] of [[401, 'services'], [429, 'limited'], [503, 'failed']]) {
+    const player = video(track([cue('Keep this visible')], 'hidden'));
+    let error = true;
+    const { module } = setup([player], {
+      async translate() {
+        if (error) throw Object.assign(new Error('failure'), { status });
+        return ['保留原文'];
+      }
+    });
+    await flush();
+    assert.equal(module.status(player), code);
+    assert.equal(player.parentElement.node.line.textContent, 'Keep this visible');
+    error = false;
+    module.connectionChanged();
+    await flush();
+    assert.equal(module.status(player), 'active');
+    module.hide();
   }
 });

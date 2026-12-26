@@ -1,10 +1,14 @@
-// Extension pages share a live palette. The browser action is updated independently in toolbar.js.
 globalThis.VersoTheme = (() => {
   const { keys, normalize, luminance } = VersoAppearance;
   const media = matchMedia('(prefers-color-scheme: dark)');
   const root = document.documentElement;
   const listeners = new Set();
   const values = {};
+  function publish(fn, settings) {
+    try {
+      Promise.resolve(fn(settings, media.matches)).catch(() => { root.dataset.previewError = 'true'; });
+    } catch { root.dataset.previewError = 'true'; }
+  }
   function render() {
     if (media.matches) root.dataset.theme = 'dark';
     else delete root.dataset.theme;
@@ -24,7 +28,7 @@ globalThis.VersoTheme = (() => {
     root.style.setProperty('--on-edge', blendWithPanel ? 'var(--track-edge)' : 'transparent');
     const lowContrast = media.matches ? y < .24 : y > .24;
     root.style.setProperty('--focus-outline', lowContrast ? 'var(--foreground)' : color);
-    for (const update of listeners) update(settings, media.matches);
+    for (const update of listeners) publish(update, settings);
   }
 
   media.addEventListener('change', render);
@@ -37,11 +41,11 @@ globalThis.VersoTheme = (() => {
   chrome.storage.local.get(keys).then(stored => {
     for (const key of keys) if (!(key in values)) values[key] = stored[key];
     render();
-  }).catch(() => {});
+  }).catch(() => { root.dataset.previewError = 'true'; });
   return {
     subscribe(fn) {
       listeners.add(fn);
-      fn(normalize(values), media.matches);
+      publish(fn, normalize(values));
     }
   };
 })();

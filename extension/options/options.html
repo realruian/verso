@@ -97,6 +97,21 @@
         <p class="hint">网页和字幕共用所选 AI 模型，翻译可能收费。<a href="#services">管理翻译服务</a></p>
       </section>
       <section>
+        <h2>视频字幕</h2>
+        <div class="rows advanced">
+          <details id="caption-sites">
+            <summary>
+              <span>已记住的网站</span>
+              <span id="caption-site-count"></span>
+              <span data-icon="down"></span>
+            </summary>
+            <p class="hint" id="caption-site-help">在有视频的网页打开 Verso，勾选「记住本站的字幕开关」。YouTube 使用独立开关。</p>
+            <div id="caption-site-list"></div>
+            <p class="hint" id="caption-site-result" role="status" hidden></p>
+          </details>
+        </div>
+      </section>
+      <section>
         <h2>快捷键</h2>
         <div class="rows">
           <button class="row shortcut" type="button" id="change-shortcut" title="在浏览器中修改快捷键">
@@ -138,16 +153,52 @@
             <label for="model-options">翻译模型</label>
             <div class="choice">
               <span class="service-icon"></span>
-              <select id="model-options"></select>
+              <select id="model-options" aria-describedby="model-status"></select>
               <span data-icon="down"></span>
             </div>
           </div>
           <div class="row" id="custom-row" hidden>
             <label for="ai-custom">模型 ID</label>
-            <input id="ai-custom" class="arc-input" type="text" spellcheck="false" placeholder="输入服务商提供的模型 ID">
+            <input id="ai-custom" class="arc-input" type="text" spellcheck="false" placeholder="输入服务商提供的模型 ID" aria-describedby="model-status">
           </div>
+          <div id="model-feedback" hidden>
+            <span id="model-status" role="status"></span>
+            <button id="retry-model" class="arc-btn arc-btn--sm arc-btn--secondary" type="button" hidden>重试保存</button>
+            <button id="restore-model" class="arc-btn arc-btn--sm arc-btn--ghost" type="button" hidden>还原已保存的模型</button>
+          </div>
+          <details id="diagnostics">
+            <summary>
+              <span>连接诊断</span>
+              <span id="health" role="status">正在读取…</span>
+              <span data-icon="down"></span>
+            </summary>
+            <p id="diagnostics-advice" class="hint"></p>
+            <p id="diagnostics-wait" class="hint" hidden></p>
+            <dl>
+              <dt>服务域名</dt><dd dir="ltr" id="diagnostics-host"></dd>
+              <dt>生效模型</dt><dd dir="ltr" id="diagnostics-model"></dd>
+            </dl>
+            <button id="diagnostics-reveal" type="button" class="arc-btn arc-btn--sm arc-btn--ghost" aria-controls="diagnostics-host diagnostics-model" hidden>显示本机详情</button>
+            <p class="hint" id="diagnostics-probe" hidden></p>
+            <p class="hint" id="diagnostics-failures" hidden></p>
+            <p class="hint" id="diagnostics-issues" hidden></p>
+            <p class="hint" id="diagnostics-note">诊断仅读取本机记录。在「管理连接」中测试连接可能收费。</p>
+            <div class="actions">
+              <button id="diagnostics-action" class="arc-btn arc-btn--sm arc-btn--secondary" type="button" aria-describedby="diagnostics-note">管理连接</button>
+              <button id="diagnostics-preview" class="arc-btn arc-btn--sm arc-btn--secondary" type="button" aria-expanded="false" aria-controls="diagnostics-report">预览脱敏报告</button>
+            </div>
+            <div id="diagnostics-report" hidden>
+              <p class="hint" id="diagnostics-privacy">报告不含服务地址、网址、模型名、密钥、网页原文、个人术语、字幕或服务原始响应。</p>
+              <textarea class="arc-input" id="diagnostics-text" aria-label="脱敏报告预览" aria-describedby="diagnostics-privacy" rows="5" readonly spellcheck="false"></textarea>
+              <div class="actions">
+                <button id="diagnostics-copy" class="arc-btn arc-btn--sm arc-btn--secondary" type="button">复制报告</button>
+                <span id="diagnostics-feedback" role="status"></span>
+              </div>
+            </div>
+          </details>
         </div>
         <p class="hint">网页和字幕共用所选 AI 模型，翻译可能收费。</p>
+        <p class="hint" id="old-access" hidden><span></span> <button type="button" class="arc-btn arc-btn--sm arc-btn--ghost" id="revoke-access">撤回旧站授权</button></p>
         <p class="hint">使用 AI 翻译时，服务商还会收到页面标题、域名、简介和匹配的术语。</p>
       </section>
       <section id="session-usage">
@@ -213,12 +264,33 @@
         </label>
         <details id="recommended-terms">
           <summary><span id="term-count"></span><span data-icon="down"></span></summary>
+          <div class="term-search">
+            <input type="search" id="term-query" class="arc-input" autocomplete="off" spellcheck="false"
+                   placeholder="搜索原文、译文或分类" aria-label="搜索推荐译法" aria-controls="term-list">
+            <span id="term-matches" role="status"></span>
+          </div>
           <div id="term-list" role="region" aria-labelledby="term-count" tabindex="0"></div>
         </details>
       </section>
       <section>
         <h2><label for="glossary">自定义译法</label></h2>
-        <textarea class="arc-input" id="glossary" rows="9" aria-describedby="format" spellcheck="false" placeholder="Release Notes = 版本说明&#10;Verso = 保留"></textarea>
+        <textarea class="arc-input" id="glossary" rows="9" aria-describedby="format glossary-status" spellcheck="false" placeholder="Release Notes = 版本说明&#10;Verso = 保留"></textarea>
+        <p class="hint" id="glossary-status" role="status" hidden></p>
+        <div id="glossary-actions">
+          <button class="arc-btn arc-btn--sm arc-btn--ghost" id="glossary-jump" type="button" hidden></button>
+          <button class="arc-btn arc-btn--sm arc-btn--secondary" id="retry-glossary" type="button" hidden>重试保存</button>
+          <button class="arc-btn arc-btn--sm arc-btn--ghost" id="copy-glossary" type="button" hidden>复制草稿</button>
+          <button class="arc-btn arc-btn--sm arc-btn--ghost" id="restore-glossary" type="button" hidden>还原已保存的术语表</button>
+        </div>
+        <div id="glossary-review" hidden>
+          <div id="glossary-conflicts"></div>
+          <p id="glossary-progress" class="hint" role="status"></p>
+          <div id="glossary-result" hidden>
+            <h3 id="glossary-result-title">合并预览</h3>
+            <pre id="glossary-preview" aria-labelledby="glossary-result-title" tabindex="0" dir="auto"></pre>
+          </div>
+          <button class="arc-btn arc-btn--sm arc-btn--primary" id="apply-glossary" type="button" disabled>保存合并结果</button>
+        </div>
         <p class="hint" id="format">仅用于 AI 翻译。每行填写一条「原文 = 译文」，无需翻译的词写成「原文 = 保留」。</p>
       </section>
     </div>
@@ -237,6 +309,7 @@
       </button>
     </div>
     <p class="hint">密钥保存在本机。测试连接或使用 AI 翻译时，密钥会发送至上方地址。测试可能收费。</p>
+    <p id="destination" class="hint" role="status"></p>
     <div class="connection-feedback">
       <p class="error" id="remove-warning" role="alert" hidden></p>
       <p class="conn" id="test-result" role="status"></p>
@@ -261,7 +334,10 @@
   <script src="options-i18n.js"></script>
   <script src="../shared/ui-icons.js"></script>
   <script src="../shared/preferences.js"></script>
+  <script src="glossary-merge.js"></script>
   <script src="options.js"></script>
+  <script src="diagnostics.js"></script>
+  <script src="caption-sites.js"></script>
   <script src="appearance-options.js"></script>
   <script src="config.js"></script>
   <script src="speed.js"></script>

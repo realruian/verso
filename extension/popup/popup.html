@@ -32,6 +32,7 @@
     <button class="arc-btn primary" id="primary" type="button" aria-labelledby="action" aria-describedby="key status">
       <span id="action">翻译此页</span><kbd id="key" class="key"></kbd>
     </button>
+    <button class="arc-btn" id="refresh-selection" type="button" hidden>重译选中段落</button>
     <section id="page-options" class="rows" aria-label="网页">
       <button type="button" class="row model-link" id="engine" title="打开翻译服务">
         <span class="row-title feature-label"><span data-icon="web"></span><span id="model-label"></span></span>
@@ -44,19 +45,41 @@
           <span data-icon="down"></span>
         </div>
       </div>
-      <label class="row switch-row">
-        <span class="row-title">随滚动翻译</span>
-        <span class="arc-switch"><input type="checkbox" role="switch" id="lazy"><span class="arc-switch-track"><span class="arc-switch-thumb"></span></span></span>
+      <label class="row switch-row" id="scope-row">
+        <span class="row-title" id="scope-title">随滚动翻译</span>
+        <small id="scope-count" hidden aria-hidden="true"></small>
+        <span class="arc-switch"><input type="checkbox" role="switch" id="lazy" aria-labelledby="scope-title" aria-describedby="scope-hint"><span class="arc-switch-track"><span class="arc-switch-thumb"></span></span></span>
       </label>
+      <span id="scope-hint" hidden></span>
+      <details id="usage">
+        <summary><span>翻译范围与用量</span><span data-icon="down"></span></summary>
+        <div class="usage-body">
+          <p id="usage-summary" role="status" aria-atomic="true"></p>
+          <p id="usage-progress" hidden></p>
+          <p id="usage-scope" hidden></p>
+          <p id="usage-note" hidden></p>
+          <button class="resolve" id="usage-refresh" type="button" hidden>更新统计</button>
+        </div>
+      </details>
     </section>
     <section class="row video" id="subtitle-row" hidden aria-label="视频">
       <label class="row-title feature-label" for="captions"><span data-icon="captions"></span>中文字幕</label>
       <span class="arc-switch"><input type="checkbox" role="switch" id="captions" aria-describedby="caption-hint"><span class="arc-switch-track"><span class="arc-switch-thumb"></span></span></span>
-      <small id="caption-hint">播放时，将视频已有的字幕译成中文。</small>
+      <small id="caption-hint" role="status" aria-live="polite">播放时，将视频已有的字幕译成中文。</small>
+      <button id="caption-service" type="button" class="resolve" hidden></button>
+      <button id="access-player" type="button" class="resolve" hidden></button>
+      <label id="remember-row" hidden>
+        <input type="checkbox" id="remember-captions" aria-describedby="remember-hint">
+        <span>记住本站的字幕开关</span>
+      </label>
+      <small id="remember-hint" hidden>下次沿用开关状态。翻译时会向所选 AI 服务发送字幕，可能收费。</small>
     </section>
     <div class="feedback" id="feedback" hidden>
       <p class="status" role="status" aria-atomic="true" id="status"></p>
-      <button class="resolve" id="resolve" type="button" hidden></button>
+      <div class="recovery">
+        <button class="resolve" id="resolve" type="button" hidden></button>
+        <button class="resolve" id="restore-original" type="button" hidden>显示原文</button>
+      </div>
     </div>
   </main>
   <script src="../shared/languages.js"></script>

@@ -9,6 +9,7 @@ const root = path.resolve(__dirname, '..');
 const manifest = require('../extension/manifest.json');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'verso-browser-'));
 const unpacked = path.join(temp, 'extension');
+const archive = path.join(root, 'dist', 'Verso-' + manifest.version + '.zip');
 const origin = 'https://aihubmix.com'; // An existing manifest host permission, fulfilled locally.
 const fixture = origin + '/tests/live.html';
 
@@ -31,6 +32,7 @@ async function installation(context, page) {
     };
   });
   await page.goto(fixture);
+  assert.equal(await page.evaluate(() => window.playback), 'playing', 'Native video playback failed');
   const popup = await context.newPage();
   await page.bringToFront();
   await popup.goto(base + '/' + manifest.action.default_popup);
@@ -44,20 +46,38 @@ async function installation(context, page) {
   const original = await intro.innerText();
   await popup.locator('#primary').evaluate(button => button.click());
   await page.waitForFunction(() => document.querySelector('#intro').innerText.startsWith('译文'));
-  assert.equal(await page.locator('[translate=no]').innerText(), 'Keep this sentence unchanged.');
-  const last = page.locator('section:last-child');
-  assert.match(await last.innerText(), /^Chapter 30/);
-  await last.scrollIntoViewIfNeeded();
-  await page.waitForFunction(() => document.querySelector('section:last-child').innerText.startsWith('译文'));
-  await send('VERSO_SET_MODE', { mode: 'original' });
-  assert.equal(await intro.innerText(), original);
-  assert.match(await last.innerText(), /^Chapter 30/);
-  await send('VERSO_SET_MODE', { mode: 'translated' });
+  await page.waitForFunction(() => document.querySelector('iframe').contentDocument?.querySelector('p')?.textContent.startsWith('译文'));
+  assert.equal(await page.frameLocator('iframe').locator('p').innerText(), '译文 Independent frame text.');
+  assert.match(await page.locator('section:last-child').innerText(), /^Chapter 30/);
+  const chapters = [1, 30, 15, 1];
+  for (const n of chapters) {
+    const section = page.locator('section').nth(n - 1);
+    await section.scrollIntoViewIfNeeded();
+    await page.waitForFunction(n => document.querySelectorAll('section')[n - 1].innerText.startsWith('译文'), n);
+    assert.match(await section.innerText(), new RegExp('^译文 Chapter ' + n + ' '));
+  }
+  for (let i = 0; i < 2; i++) {
+    await send('VERSO_SET_MODE', { mode: 'original' });
+    assert.equal(await intro.innerText(), original);
+    assert.doesNotMatch(await page.locator('main').innerText(), /译文/);
+    await send('VERSO_SET_MODE', { mode: 'translated' });
+    await page.waitForFunction(() => document.querySelector('#intro').innerText.startsWith('译文'));
+    assert.equal(await intro.innerText(), '译文 ' + original);
+    assert.equal(await page.locator('[translate=no]').innerText(), 'Keep this sentence unchanged.');
+  }
   await page.evaluate(() => scrollTo(0, 0));
+  const cues = () => page.evaluate(() => Array.from(document.querySelector('video').textTracks[0].cues, cue => cue.text));
+  const originals = await cues();
   await send('VERSO_SUBTITLES', { enabled: true, subtitleEngine: 'ai', target: 'zh-CN' });
+  const active = () => document.querySelector('video').textTracks[0].activeCues[0]?.text;
   await page.waitForFunction(() => document.querySelector('video').textTracks[0].activeCues[0]?.text.startsWith('译文'));
+  const first = await page.evaluate(active);
+  await page.waitForFunction(first => {
+    const next = document.querySelector('video').textTracks[0].activeCues[0]?.text;
+    return next?.startsWith('译文') && next !== first;
+  }, first);
   await send('VERSO_SUBTITLES', { enabled: false });
-  assert.match(await page.evaluate(() => document.querySelector('video').textTracks[0].activeCues[0].text), /^(Welcome|The next)/);
+  assert.deepEqual(await cues(), originals);
   assert.equal((await send('VERSO_STATUS')).failed, 0);
   await page.evaluate(() => {
     const paragraph = document.createElement('p');
@@ -75,7 +95,7 @@ async function installation(context, page) {
   };
   const error = await waitForState('error');
   assert.equal(error.failed, 1);
-  assert.match(error.message, /超时/);
+  assert.equal(error.errorCode, 'timeout');
   assert.equal(await page.locator('#delayed').innerText(), 'A temporarily unavailable paragraph.');
   const retry = await context.newPage();
   await page.bringToFront();
@@ -89,10 +109,12 @@ async function installation(context, page) {
 }
 
 async function check() {
-  execFileSync('unzip', ['-q', path.join(root, 'dist', 'Verso-' + manifest.version + '.zip'), '-d', unpacked]);
+  execFileSync('unzip', ['-q', archive, '-d', unpacked]);
   const context = await chromium.launchPersistentContext('', {
-    channel: 'chromium', headless: true, viewport: { width: 1280, height: 800 },
-    args: ['--disable-extensions-except=' + unpacked, '--load-extension=' + unpacked]
+    channel: 'chromium', headless: true, offline: true, viewport: { width: 1280, height: 800 },
+    args: ['--disable-extensions-except=' + unpacked, '--load-extension=' + unpacked,
+      '--disable-background-networking', '--disable-component-update', '--proxy-server=127.0.0.1:9',
+      '--proxy-bypass-list=<-loopback>', '--host-resolver-rules=MAP * ~NOTFOUND']
   });
   try {
     context.setDefaultTimeout(12000);
@@ -117,27 +139,61 @@ async function check() {
     await context.route('**/*', route => {
       const url = new URL(route.request().url());
       if (url.protocol === 'chrome-extension:') return route.continue();
-      const file = path.resolve(root, '.' + url.pathname);
-      if (url.origin !== origin || !['tests', 'extension'].some(dir => file.startsWith(path.join(root, dir) + path.sep))) return route.abort();
+      if (url.href === 'https://www.youtube.com/watch?v=fixture') {
+        const html = fs.readFileSync(path.join(root, 'tests/players.html'), 'utf8').replace('location.search.slice(1)', "'youtube'");
+        return route.fulfill({ contentType: 'text/html', body: html });
+      }
+      if (['player.aihubmix.com', 'blocked.example'].includes(url.hostname) && url.pathname === '/tests/players.html') {
+        return route.fulfill({ path: path.join(root, 'tests/players.html') });
+      }
+      const [, dir, ...parts] = url.pathname.split('/');
+      if (url.origin !== origin || !['tests', 'extension'].includes(dir)) return route.abort();
+      const folder = dir === 'extension' ? unpacked : path.join(root, 'tests');
+      const file = path.resolve(folder, ...parts);
+      if (!file.startsWith(folder + path.sep)) return route.abort();
       return route.fulfill({ path: file });
     });
     await installation(context, page);
-    for (const file of ['layout.html', 'page.html?suite']) {
+    await require('../tests/captions.browser.js')(context, page, origin, installed);
+    if (process.argv.includes('--captions-only')) return;
+    async function scenario(file, colorScheme, reducedMotion) {
+      await page.emulateMedia({ colorScheme, reducedMotion });
       await page.goto(origin + '/tests/' + file);
-      const layout = file === 'layout.html';
-      await page.waitForFunction(layout => layout ? !!window.report : !!window.suiteReport, layout, { timeout: 150000 });
-      const reports = await page.evaluate(layout => layout ? [window.report] : window.suiteReport.cases, layout);
+      const suite = file.endsWith('?suite');
+      await page.waitForFunction(suite => suite ? !!window.suiteReport : !!window.report, suite, { timeout: 150000 });
+      const reports = await page.evaluate(suite => suite ? window.suiteReport.cases : [window.report], suite);
       assert.ok(reports.length);
+      const failed = reports.filter(r => r.error || r.results.some(check => !check.ok));
+      if (failed.length) console.error(failed.map(r => [r.name, r.stack, r.results.filter(check => !check.ok)]));
       for (const report of reports) {
-        assert.ok(!report.error, report.name + ': ' + report.error);
+        assert.ok(!report.error, (report.name || file) + ': ' + report.error + ' ' + (report.stack || ''));
         assert.ok(report.results.length);
-        assert.deepEqual(report.results.filter(r => !r.ok), [], report.name);
+        assert.deepEqual(report.results.filter(r => !r.ok), [], report.name || file);
       }
-      console.log(file, reports.reduce((n, r) => n + r.results.length, 0), 'checks passed');
+      console.log(file, colorScheme, reducedMotion, reports.reduce((n, r) => n + r.results.length, 0), 'checks passed');
     }
+    for (const scheme of ['light', 'dark']) {
+      for (const motion of ['no-preference', 'reduce']) await scenario('layout.html', scheme, motion);
+    }
+    await scenario('page.html?suite', 'light', 'no-preference');
+    for (const name of ['contrast', 'feedback']) await scenario('page.html?' + name, 'dark', 'reduce');
   } finally {
     await context.close();
   }
+
+  // Keep account, quota, navigation and permission fixtures isolated. Tests
+  // use the just-built ZIP, never the developer's installed browser or API.
+  const run = (name, ...args) => execFileSync(process.execPath, [
+    path.join(root, 'tests', name + '.browser.js'), ...args
+  ], { stdio: 'inherit', env: { ...process.env, VERSO_HEADED: '0' } });
+  for (const test of ['usage', 'glossary', 'diagnostics', 'player-lifecycle']) run(test, archive);
+  run('review');
+  // CI also covers the same-version reload even without an older artifact.
+  const from = process.argv.indexOf('--upgrade-from');
+  if (from >= 0 && !process.argv[from + 1]) throw Error('Expected a local ZIP after --upgrade-from.');
+  const previous = from >= 0 ? path.resolve(process.argv[from + 1]) : archive;
+  run('recovery', previous, archive);
+  run('upgrade', previous, archive);
 }
 check().finally(() => fs.rmSync(temp, { recursive: true, force: true })).catch(err => {
   console.error(err);

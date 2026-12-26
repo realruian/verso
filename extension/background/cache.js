@@ -4,31 +4,48 @@
   const limit = 2000, lifetime = 24 * 60 * 60 * 1000;
   let dbPromise, generation = 0;
 
+  let clearing = Promise.resolve(), disabled = false;
+  const degraded = () => self.VersoTransport?.diagnose('disk');
   function database() {
     if (dbPromise) return dbPromise;
     dbPromise = new Promise((resolve, reject) => {
       const request = indexedDB.open('verso-translations', 1);
+      let expired = false;
+      function fail() {
+        clearTimeout(timer);
+        expired = true;
+        reject(new Error('缓存打开失败'));
+      }
+      const timer = setTimeout(fail, 3000);
+      request.onblocked = fail;
       request.onupgradeneeded = () => {
         request.result.createObjectStore('translations').createIndex('expires', 'expires');
       };
       request.onsuccess = () => {
         const db = request.result;
-        db.onversionchange = () => db.close();
-        db.onclose = () => { dbPromise = null; };
+        clearTimeout(timer);
+        if (expired) return db.close();
+        const current = dbPromise;
+        db.onclose = () => { if (dbPromise === current) dbPromise = null; };
+        db.onversionchange = () => { db.onclose(); db.close(); };
         resolve(db);
       };
-      request.onerror = () => reject(request.error);
+      request.onerror = fail;
     }).catch(error => { dbPromise = null; throw error; });
     return dbPromise;
   }
 
   async function transaction(mode, work, epoch = generation) {
     const db = await database();
-    if (epoch !== generation) return;
+    if (epoch !== null && (disabled || epoch !== generation)) return;
     return new Promise((resolve, reject) => {
       const tx = db.transaction('translations', mode);
-      tx.oncomplete = () => resolve();
-      tx.onabort = () => reject(tx.error);
+      const timer = setTimeout(() => {
+        try { tx.abort(); } catch { /* already finished */ }
+        reject(new Error('缓存清理超时'));
+      }, 3500);
+      tx.oncomplete = () => { clearTimeout(timer); resolve(); };
+      tx.onabort = () => { clearTimeout(timer); reject(tx.error); };
       work(tx.objectStore('translations'));
     });
   }
@@ -51,7 +68,7 @@
   }
 
   function reader(site, sites) {
-    if (!site || typeof sites !== 'string' || !sites.split('\n').includes(site)) return;
+    if (disabled || !site || typeof sites !== 'string' || !sites.split('\n').includes(site)) return;
     const epoch = generation;
     return {
       async read(keys) {
@@ -69,10 +86,10 @@
                 };
               }
             }, epoch),
-            new Promise(resolve => { timer = setTimeout(resolve, 150); })
+            new Promise(resolve => { timer = setTimeout(() => { degraded(); resolve(); }, 150); })
           ]);
           return epoch === generation ? { ...hits } : {};
-        } catch { return {}; }
+        } catch { degraded(); return {}; }
         finally { clearTimeout(timer); }
       },
       async write(values) {
@@ -80,24 +97,42 @@
           const expires = Date.now() + lifetime;
           for (const [key, value] of Object.entries(values)) {
             if (value.length <= 1600) store.put({ expires, value }, key);
+            else self.VersoTransport?.diagnose('oversize');
           }
           prune(store);
-        }, epoch).catch(() => {});
+        }, epoch).catch(degraded);
       }
     };
   }
 
+  // The options page stores the marker with the new allowlist in one write.
+  // A failed transaction leaves the marker intact across worker restarts.
   function clear() {
-    generation++; // A late response from before Clear must never repopulate the cache.
-    return transaction('readwrite', store => store.clear());
+    disabled = true;
+    const epoch = ++generation;
+    const task = clearing.then(async () => {
+      await chrome.storage.local.set({ cachePending: true });
+      await transaction('readwrite', store => store.clear(), null);
+      if (epoch === generation) {
+        await chrome.storage.local.set({ cachePending: false });
+        if (epoch === generation) disabled = false;
+      }
+    });
+    clearing = task.catch(degraded);
+    return task;
   }
 
   self.VersoCache = { reader, clear };
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === 'local' && changes.cacheSites) clear().catch(() => {});
+    if (area !== 'local') return;
+    if (changes.cachePending?.newValue) disabled = true;
+    if (changes.cacheSites && !changes.cachePending?.newValue) return clear();
   });
-  chrome.runtime.onStartup.addListener(async () => {
-    const { cacheSites } = await chrome.storage.local.get('cacheSites');
-    if (cacheSites) await transaction('readwrite', prune).catch(() => {});
-  });
+  async function recover(pruneExpired) {
+    const { cacheSites, cachePending } = await chrome.storage.local.get(['cacheSites', 'cachePending']);
+    if (cachePending && !generation) await clear();
+    else if (pruneExpired && cacheSites) await transaction('readwrite', prune);
+  }
+  recover(false).catch(degraded);
+  chrome.runtime.onStartup.addListener(() => recover(true).catch(degraded));
 })();

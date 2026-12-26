@@ -39,3 +39,13 @@ test('弹窗、设置页和离屏文档的脚本、样式和字体引用可解�
     }
   }
 });
+
+test('自定义模型 ID 为 ai 时使用通用图标，模型预设的品牌图标不变', () => {
+  const source = fs.readFileSync(asset('shared/preferences.js'), 'utf8');
+  const context = { Verso: {}, VersoIcon: { mount() {} }, CSS: { supports: () => false },
+    document: { querySelector: () => null, querySelectorAll: () => [] } };
+  require('node:vm').runInNewContext(source, context);
+  assert.equal(context.serviceIcon('ai'), 'ai');
+  assert.equal(context.serviceIcon('deepseek-flash'), 'deepseek');
+  assert.equal(context.serviceIcon('__custom__'), 'settings');
+});

@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<title>Verso player checks</title>
+<style>body{margin:24px;background:#eee;color:#102033;font:16px system-ui} iframe{width:720px;height:440px;border:0}h1{font-size:22px}</style>
+<body><h1>Player checks</h1><main></main>
+<script>
+const kind = location.search.slice(1);
+const main = document.querySelector('main');
+const css = '.clip{position:relative;width:640px;height:360px;color:white;background:#213146}' +
+  'video{display:block;width:100%;height:100%;object-fit:cover}' +
+  '.tools{display:flex;align-items:center;justify-content:flex-end;position:absolute;bottom:0;left:0;right:0;height:42px;background:#102030}' +
+  '.tools button{background:none;font:14px system-ui;color:white;min-width:40px;border:0;padding:0 6px;height:38px}' +
+  '.tools button:first-child{margin-right:auto}.tools button:hover{background:#345}' +
+  '.subtitles,.k9,.chat,.comments,.title{position:absolute;font:20px system-ui;left:10%;width:80%;bottom:20%;text-align:center}' +
+  '.chat,.comments,.title{bottom:32%}.clip:fullscreen{width:100%;height:100%}';
+function addPlayer(name, parent = main) {
+  const root = name === 'shadow' ? parent.appendChild(document.createElement('test-media')).attachShadow({mode:'open'}) : parent;
+  const style = document.createElement('style');
+  style.textContent = css;
+  root.append(style);
+  const player = document.createElement('section');
+  player.className = 'clip';
+  if (name === 'youtube') { player.id = 'movie_player'; player.classList.add('html5-video-player'); }
+  player.innerHTML = '<video playsinline muted></video>';
+  root.append(player);
+  const video = player.querySelector('video');
+  const canvas = document.createElement('canvas');
+  canvas.width = 640; canvas.height = 360;
+  const ctx = canvas.getContext('2d');
+  const timer = setInterval(() => {
+    if (!video.isConnected) return clearInterval(timer);
+    ctx.fillStyle = '#27384d'; ctx.fillRect(0, 0, 640, 360);
+    ctx.fillStyle = '#c4d4e9'; ctx.fillRect(0, 314, video.currentTime * 10 % 640, 4);
+  }, 100);
+  video.srcObject = canvas.captureStream(10);
+  video.muted = true;
+  const bar = document.createElement('div');
+  bar.className = 'tools';
+  bar.innerHTML = '<button aria-label="Play">Play</button>' +
+    (name === 'settings' ? '' : '<button class="ytp-subtitles-button" aria-label="Subtitles" aria-pressed="true">CC</button>') +
+    '<button title="Settings">Settings</button><button title="Fullscreen">Full</button>';
+  if (name === 'icons') {
+    // A toolbar made of divs, like a custom element player in a modal.
+    player.setAttribute('role', 'dialog');
+    bar.innerHTML = '<div data-control="play"></div><div data-control="closedCaptions"></div>' +
+      '<div data-control="fullScreen"></div>';
+    for (const item of bar.children) item.style.cssText = 'width:32px;height:32px;cursor:pointer';
+  }
+  if (name === 'native') video.controls = true;
+  else player.append(bar);
+  if (name === 'youtube') {
+    const cc = document.createElement('div');
+    cc.className = 'ytp-caption-window-container';
+    cc.innerHTML = '<span class="caption-visual-line">Live dialogue from the testing station.</span>';
+    player.append(cc);
+  } else if (name === 'below') {
+    const stripe = document.createElement('div');
+    stripe.className = 'captions-below';
+    stripe.style.cssText = 'position:absolute;top:100%;width:100%;height:46px;background:#111;text-align:center';
+    stripe.innerHTML = '<div class="captions">Voici les sous-titres.</div>';
+    bar.style.bottom = '-102px';
+    player.insertBefore(stripe, bar);
+  } else if (name === 'vtt') {
+    const cc = document.createElement('track');
+    cc.kind = 'subtitles';
+    cc.srclang = 'es';
+    cc.src = 'data:text/vtt;charset=utf-8,' + encodeURIComponent('WEBVTT\n\n00:00:00.000 --> 00:01:30.000\nBuenos días a todos.\n');
+    video.append(cc);
+  } else if (['dom', 'unnamed', 'icons'].includes(name)) {
+    const box = document.createElement('div');
+    box.className = name === 'icons' ? 'k9 playerSubtitleLine' : name === 'dom' ? 'subtitles' : 'k9';
+    box.textContent = 'Bonjour tout le monde.';
+    player.append(box);
+  } else if (name === 'empty') {
+    for (const className of ['chat', 'title', 'comments', 'subtitles']) {
+      const el = player.appendChild(document.createElement('div'));
+      el.className = className;
+      if (className === 'subtitles') el.contentEditable = 'true';
+      el.textContent = 'Do not translate this private text.';
+    }
+  } else if (name === 'failure') {
+    video.addTextTrack('subtitles', 'French', 'fr').mode = 'hidden';
+  } else {
+    const track = video.addTextTrack('captions', name === 'chinese' ? '中文' : 'Japanese', name === 'chinese' ? 'zh' : 'ja');
+    track.mode = 'showing';
+    const line = name === 'chinese' ? '已经是中文' : name === 'api' ? 'Test of service recovery.' : '電車がまもなく到着します。';
+    track.addCue(new VTTCue(0, 120, line));
+  }
+  video.play().catch(() => {});
+  return player;
+}
+if (['frame', 'cross', 'blocked'].includes(kind)) {
+  const el = document.createElement('iframe');
+  el.title = 'Video player'; el.allowFullscreen = true;
+  el.src = (kind === 'frame' ? '' : kind === 'blocked' ? 'https://blocked.example' : 'https://player.aihubmix.com') + '/tests/players.html?bar';
+  main.append(el);
+} else if (kind !== 'plain') addPlayer(kind);
+</script></body></html>

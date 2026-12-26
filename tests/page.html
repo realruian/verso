@@ -1,7 +1,6 @@
 <!doctype html>
 <meta charset="utf-8">
 <title></title>
-<!-- 在浏览器中单独打开，?suite 逐页运行全部场景。可单测 ?latency、?bench、?lazy、?sidebar、?fling、?late、?recycle、?empty、?fields、?dynamic、?repeated、?areas、?topics、?interrupt、?churn、?retry、?opening、?partial、?partialLong、?partialStale、?promote、?crowded、?addresses、?summary、?slowScroll、?diskCache、?childErrors、?removedErrors、?mirroredHeadings、?reading、?viewport、?services、?toast、?speed、?position、?panelPosition、?feedback、?contrast、?memory。翻译接口仅用本地替身。 -->
 <pre id="log" data-verso-ignore></pre>
 <main id="fixture"></main>
 <script>
@@ -17,10 +16,12 @@
       id: 'fixture', getManifest: () => ({ version: 'test' }),
       onMessage: { addListener(fn) { receive = fn; }, removeListener() {} },
       async sendMessage(request) {
+        if (request.type === 'VERSO_RETRY_FRAMES') return message('VERSO_TRANSLATE', { retryOnly: true, target: request.target });
+        if (request.type === 'VERSO_GET_PREFERENCES') return {};
         if (request.type === 'VERSO_CANCEL') cancellations.push(request);
         if (request.type !== 'VERSO_TRANSLATE_TEXTS') return;
         const { target, texts } = request;
-        calls.push({ target, texts, prefetch: request.prefetch });
+        calls.push({ target, texts, prefetch: request.prefetch, context: request.context });
         if (target === hold) await new Promise(resolve => release.push(resolve));
         return { translations: texts.map(text => text.replace(/[A-Za-z]+/g, word => {
           if (/^(a|i|class|notranslate|br)$/.test(word)) return word;
@@ -28,7 +29,7 @@
         })) };
       }
     },
-    storage: { local: { async get() { return {}; } }, onChanged: {
+    storage: { local: { async get() { return {}; }, async set() {} }, onChanged: {
       addListener(fn) { listeners.add(fn); }, removeListener(fn) { listeners.delete(fn); }
     } }
   };
@@ -36,12 +37,17 @@
 <script src="../extension/shared/languages.js"></script>
 <script src="../extension/shared/ui-icons.js"></script>
 <script src="../extension/shared/appearance.js"></script>
+<script src="../extension/shared/inline.js"></script>
+<script src="../extension/content/youtube-switch.js"></script>
 <script src="../extension/content/segments.js"></script>
 <script src="../extension/content/video-tracks.js"></script>
 <script src="../extension/content/content.js"></script>
 <script>
   const fixture = document.querySelector('#fixture');
   const log = document.querySelector('#log');
+  listeners.add(changes => message('VERSO_PREFERENCES_CHANGED', {
+    changes: { ...changes, connectionChanged: !!(changes.aiKey || changes.aiBase || changes.aiModel) }
+  }));
   const statusOfPage = () => message('VERSO_STATUS');
   const start = (target = 'zh-CN', display = 'replace', scope = 'full') =>
     message('VERSO_TRANSLATE', { target, display, scope });
@@ -106,29 +112,163 @@
     mode('original');
     check('原文模式清除全部双语元素', !fixture.querySelector('verso-tr'));
   }
+  async function usage() {
+    fixture.innerHTML = '<p title="Read">Welcome 😀</p><p>Second section</p>' +
+      '<input type="password" value="Private" placeholder="Search"><p>简体中文</p>' +
+      '<section style="display:none"><p>Invisible</p></section><div contenteditable>Draft</div>' +
+      '<details><summary>Options</summary><p>More</p></details><div></div>';
+    const shadow = fixture.lastElementChild.attachShadow({ mode: 'open' });
+    shadow.innerHTML = '<p>Shadow</p>';
+    const sources = ['Welcome 😀', 'Read', 'Second section', 'Search', 'Options', 'Shadow'];
+    const chars = sources.reduce((sum, text) => sum + [...text].length, 0);
+    const before = fixture.innerHTML, oldState = JSON.stringify(statusOfPage());
+    const preview = await VersoSegments.estimate('zh-CN');
+    check('本机预览复用分段、语言、隐藏和可访问属性规则', preview.total === sources.length &&
+      preview.sourceChars === chars && preview.nearby === sources.length && !preview.partial);
+    check('统计不发请求、不写网页、不改变状态且不传原文', !calls.length && !cancellations.length &&
+      fixture.innerHTML === before && JSON.stringify(statusOfPage()) === oldState &&
+      !/Private|Welcome|Invisible|Draft|Shadow/.test(JSON.stringify(preview)));
+    hold = 'zh-CN';
+    start();
+    await until(() => release.length);
+    const live = statusOfPage();
+    check('进行中只读已有计数，统计不会对正在翻译的网页重复扫描', live.total > live.queued &&
+      live.sourceChars >= chars && (await VersoSegments.estimate('zh-CN')).active === true);
+    hold = '';
+    release.forEach(done => done());
+    await until(() => statusOfPage().mode === 'translated');
+    const done = statusOfPage();
+    check('译文替换后仍按真实原文计数，隐藏项退出队列', done.queued === 0 && done.sourceChars === chars &&
+      done.completed === preview.total && !JSON.stringify(calls).match(/Private|Invisible|Draft|More/));
+    const more = fixture.querySelector('details');
+    more.open = true;
+    await until(() => more.querySelector('p').textContent.includes('译'));
+    check('展开内容后按新原文增量计数', statusOfPage().sourceChars === chars + 4);
+    more.remove();
+    await until(() => statusOfPage().total === sources.length - 1);
+    check('从长页面移除的段落不再占用统计', statusOfPage().sourceChars === chars - 'Options'.length);
+  }
   async function lazy() {
     fixture.innerHTML = '<p>Top section here</p><div style="height:4500px"></div><p>Bottom section here</p>';
     const [first, , last] = fixture.children;
     start('zh-CN', 'replace', 'lazy');
     await until(() => first.textContent.includes('译') && statusOfPage().mode === 'translated');
     check('按需翻译不预先请求远处段落', !JSON.stringify(calls).includes('Bottom'));
+    check('随滚动模式分别统计在途与排队段落，原文字符含远处段落', statusOfPage().queued === 1 &&
+      statusOfPage().sourceChars === 'Top section here'.length + 'Bottom section here'.length);
+    check('待滚动的段落只计数，不出现在后台进度里', statusOfPage().deferred === 1 &&
+      !JSON.stringify(statusOfPage()).includes('Bottom') && calls.length === 1);
     hold = 'zh-CN';
     last.scrollIntoView();
     await until(() => release.length);
     check('滚动补译只标记工具栏忙碌，不重复进入整页翻译状态', statusOfPage().backgroundBusy && statusOfPage().mode === 'translated');
+    check('最后一段还在请求时没有提前宣告整页完成', statusOfPage().deferred === 0 && statusOfPage().completion === 'visible');
     hold = '';
     release.forEach(resolve => resolve());
     await until(() => last.textContent.includes('译'));
     check('滚动后恢复空闲且不重复请求首屏', !statusOfPage().backgroundBusy && calls.length === 2);
+    check('已滚动到的段落不再计入待译', statusOfPage().deferred === 0 && statusOfPage().completion === 'full');
     mode('original');
     check('两屏内容均能还原', first.textContent === 'Top section here' && last.textContent === 'Bottom section here');
   }
-  async function sidebar() {
+  async function revealedPanels() {
+    log.hidden = true;
+    fixture.innerHTML = '<style>.closed-panel {display:none}</style><p>Always visible</p>' +
+      '<section class="closed-panel"><p title="Panel hint">Panel text</p><p contenteditable>Private text</p></section>' +
+      '<details><summary>Details</summary>Hidden introduction<aside>' + '<p></p>'.repeat(500) + '</aside><p>Hidden answer</p></details>' +
+      '<section style="display:none"><p>Read later</p></section>';
+    const [, original, panel, details, later] = fixture.children;
+    const sent = () => calls.flatMap(call => call.texts);
+    start();
+    await until(() => statusOfPage().mode === 'translated' && original.textContent.includes('译'));
+    check('整页模式先跳过隐藏面板和折叠正文', !/Panel|Private|Hidden|later/.test(sent().join()));
+    panel.classList.remove('closed-panel');
+    details.open = true;
+    await until(() => panel.firstChild.title.includes('译') && panel.firstChild.textContent.includes('译') &&
+      details.childNodes[1].data.includes('译') &&
+      details.lastChild.textContent.includes('译'));
+    check('面板和详情展开时自动补译正文和提示，编辑区仍不发送',
+      ['Panel hint','Panel text','Hidden introduction','Hidden answer'].every(text => sent().filter(t => t === text).length === 1) &&
+      !/Private|later/.test(sent().join()));
+    const count = calls.length;
+    let scans = 0;
+    const branch = details.querySelector('aside');
+    branch.hasAttribute = function (name) {
+      ++scans;
+      return Element.prototype.hasAttribute.call(this, name);
+    };
+    for (let i = 0; i < 3; i++) {
+      details.open = false;
+      await new Promise(requestAnimationFrame);
+      details.open = true;
+      await new Promise(requestAnimationFrame);
+    }
+    await new Promise(resolve => setTimeout(resolve, 300));
+    delete branch.hasAttribute;
+    check('反复开合不重新遍历 500 个未变节点或重复请求', !scans && calls.length === count);
+    mode('original');
+    later.style.display = '';
+    await new Promise(resolve => setTimeout(resolve, 100));
+    check('切回原文后展开其他面板不发送请求', calls.length === count && later.textContent === 'Read later' &&
+      panel.firstChild.title === 'Panel hint' && details.lastChild.textContent === 'Hidden answer');
+    mode('translated');
+    await until(() => later.textContent.includes('译'));
+    check('重新显示译文只补齐新展开的段落', calls.slice(count).flatMap(call => call.texts).join() === 'Read later');
+  }
+  async function readingSettings() {
+    log.hidden = true;
+    fixture.innerHTML = '<p>Read a complete paragraph</p><p>Failed row</p><p style="margin-top:4000px">Last page</p>';
+    const [first, failed, last] = fixture.children;
+    const send = chrome.runtime.sendMessage;
+    chrome.runtime.sendMessage = async request => {
+      const result = await send(request);
+      if (request.type === 'VERSO_TRANSLATE_TEXTS' && request.texts.includes('Failed row')) {
+        result.translations[request.texts.indexOf('Failed row')] = '';
+      }
+      return result;
+    };
+    const change = (name, newValue) => message('VERSO_PREFERENCES_CHANGED', { changes: { [name]: { newValue } } });
+    start('zh-CN', 'replace', 'lazy');
+    await until(() => statusOfPage().mode === 'error' && first.textContent.includes('译'));
+    const before = calls.length;
+    change('display', 'bilingual');
+    check('只切排版立即重绘，保留失败数和重试入口', first.querySelector('verso-tr') &&
+      statusOfPage().failed === 1 && failed.textContent === 'Failed row');
+    change('scope', 'full');
+    await until(() => last.textContent.includes('译'));
+    check('扩大翻译范围只补远处正文，未主动重试失败段落',
+      calls.slice(before).flatMap(call => call.texts).join() === 'Last page' && statusOfPage().failed === 1);
+    mode('original');
+    change('display', 'replace');
+    change('scope', 'lazy');
+    check('原文模式偏好立即生效且保留原文', statusOfPage().scope === 'lazy' &&
+      statusOfPage().display === 'replace' && !fixture.querySelector('verso-tr') && first.textContent === 'Read a complete paragraph');
+
+    const { jobs } = watchPageJobs();
+    hold = 'ja';
+    start(hold, 'replace', 'full');
+    await until(() => release.length === 2);
+    change('scope', 'lazy');
+    const distant = jobs.find(job => job.texts.includes('Last page'));
+    check('切回随滚动翻译只取消整批远离视口的请求',
+      cancellations.length === 1 && cancellations[0].requestId === distant?.requestId);
+    hold = '';
+    release.forEach(resolve => resolve());
+    await until(() => first.textContent.includes('訳') && statusOfPage().mode === 'error');
+    check('已撤销的屏外响应不写入页面', last.textContent === 'Last page');
+    last.scrollIntoView();
+    await until(() => last.textContent.includes('訳'));
+    check('向下滚动仍然能补译已撤销的段落', jobs.length === 3 && jobs[2].texts.join() === 'Last page');
+  }
+  async function sidebar(late = false) {
     fixture.innerHTML = '<div style="height:100px;overflow:auto"><p>Sidebar link</p><div style="height:500px"></div></div>' +
       '<p>Stationary article</p>';
     const [panel, article] = fixture.children;
     start('zh-CN', 'replace', 'lazy');
-    panel.dispatchEvent(new Event('scroll'));
+    const scrolled = performance.now() - 120;
+    if (late) performance.now = () => scrolled;
+    try { panel.dispatchEvent(new Event('scroll')); }
+    finally { if (late) delete performance.now; }
     await until(() => calls.length > 0);
     check('侧栏滚动时先请求静止正文', calls[0].texts.join() === 'Stationary article' && !calls[0].prefetch);
     await until(() => statusOfPage().mode === 'translated' && panel.textContent.includes('译'));
@@ -140,17 +280,36 @@
     const lines = [...fixture.querySelectorAll('p')];
     start('zh-CN', 'replace', 'lazy');
     await until(() => statusOfPage().mode === 'translated' && lines[0].textContent.includes('译'));
-    for (const line of lines.slice(1)) {
-      line.scrollIntoView();
-      await new Promise(requestAnimationFrame);
-      await new Promise(requestAnimationFrame);
+    const steps = [];
+    const visited = new Set();
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) if (entry.isIntersecting) visited.add(entry.target);
+    });
+    for (const line of lines.slice(1)) observer.observe(line);
+    // Keep the gesture fast even when two real frames take longer than the scroll debounce.
+    const realNow = performance.now.bind(performance);
+    let elapsed = realNow();
+    performance.now = () => elapsed;
+    try {
+      for (const line of lines.slice(1)) {
+        steps.push(Math.round(realNow()));
+        elapsed += 32;
+        line.scrollIntoView({ behavior: 'instant' });
+        document.dispatchEvent(new Event('scroll'));
+        await new Promise(requestAnimationFrame);
+        await new Promise(requestAnimationFrame);
+      }
+    } finally {
+      delete performance.now;
+      observer.disconnect();
     }
+    check('经过的每屏都实际进入过视口', visited.size === lines.length - 1);
     await until(() => lines.at(-1).textContent.includes('译'));
     check('连续滚动只请求首屏和落点，经过的屏幕保持原文', calls.length === 2 && lines.slice(1,-1).every(line => line.textContent.includes('Screen')));
     lines[2].scrollIntoView();
     await until(() => lines[2].textContent.includes('译'));
     check('回看时按需补译，未重复请求已翻译的落点', calls.length === 3 && calls[2].texts.join() === 'Screen 2');
-    return {screens:lines.length, requests:calls.length};
+    return { screens:lines.length, requests:calls.length, steps, sent:calls.flatMap(c => c.texts) };
   }
   async function viewport() {
     fixture.innerHTML = '<p></p><p></p><p style="position:absolute;top:calc(100vh + 120px)"></p>' +
@@ -222,9 +381,8 @@
     row.firstChild.data = 'Fresh message in a recycled row';
     row.title = 'Another hint';
     fixture.append(row, submit, field);
-    await pause(460);
-    check('复用的文本和标题按新内容翻译', row.textContent.includes('译') && row.title.includes('译') &&
-      calls.flatMap(c => c.texts).includes('Fresh message in a recycled row'));
+    await until(() => row.textContent.includes('译') && row.title.includes('译'));
+    check('复用的文本和标题按新内容翻译', calls.flatMap(c => c.texts).includes('Fresh message in a recycled row'));
     check('复用的提交按钮恢复原值，输入框内容不参与翻译', submit.value === 'Save' &&
       field.value === 'Private edit' && !JSON.stringify(calls).includes('Private edit'));
     mode('original');
@@ -244,8 +402,8 @@
     const before = calls.length;
     await pause(3100);
     fixture.append(cached);
-    await pause(420);
-    check('长时间移出再挂载时沿用缓存', cached.textContent.includes('译') && cached.title.includes('译') && calls.length === before);
+    await until(() => cached.textContent.includes('译') && cached.title.includes('译'));
+    check('长时间移出再挂载时沿用缓存', calls.length === before);
     mode('original');
     check('移出超过清理周期仍能恢复原文与标题', cached.textContent === 'Saved message' && cached.title === 'Saved hint');
 
@@ -279,11 +437,121 @@
     check('双语列表切回原文后清除附加内容', row.textContent === 'Second bilingual message with details');
   }
 
+  async function selectedParagraph() {
+    fixture.innerHTML = '<p>This is the first paragraph.</p><p>Leave this one alone.</p>';
+    const node = fixture.firstChild.firstChild;
+    start();
+    await until(() => statusOfPage().mode === 'translated' && node.data.includes('译'));
+    const selection = getSelection();
+    selection.setBaseAndExtent(node, 0, fixture.lastChild.firstChild, 1);
+    check('跨段选择不提供重译', !statusOfPage().selectedParagraph);
+    selection.setBaseAndExtent(node, 0, node, 1);
+    check('可见段落只报告可重译标记', statusOfPage().selectedParagraph);
+    calls.length = 0;
+    check('不接受旧轮次的重译', !message('VERSO_REFRESH_SELECTION', { operationId: 100 }).ok);
+    check('接受同一轮的重译', message('VERSO_REFRESH_SELECTION', { operationId: 0 }).ok);
+    await until(() => statusOfPage().mode === 'translated' && calls.length);
+    check('忽略本页缓存并且只送选中段的原文', calls.length === 1 && calls[0].texts.join() === 'This is the first paragraph.');
+  }
+
+  async function refreshFailure() {
+    const source = 'The only paragraph on this page.';
+    fixture.innerHTML = '<p>' + source + '</p>';
+    const p = fixture.firstChild, requests = [];
+    const revisions = connection => ({ connection, glossary: 0, preset: 0 });
+    const translate = (operationId, connection, retryOnly = false) => message('VERSO_TRANSLATE',
+      { target: 'zh-CN', display: 'replace', scope: 'full', revisions: revisions(connection), operationId, retryOnly });
+    const refresh = operationId => {
+      getSelection().setBaseAndExtent(p.firstChild, 0, p.firstChild, 1);
+      return message('VERSO_REFRESH_SELECTION', { operationId })?.ok;
+    };
+    let next, current = 1, reads = 0;
+    chrome.runtime.sendMessage = async request => {
+      if (request.type === 'VERSO_GET_PREFERENCES') {
+        reads++;
+        return { revisions: revisions(current) };
+      }
+      if (request.type !== 'VERSO_TRANSLATE_TEXTS') return;
+      requests.push({ revision: request.revision, fresh: !!request.fresh });
+      return next || { translations: ['译文 ' + requests.length] };
+    };
+    translate(1, 1);
+    await until(() => statusOfPage().mode === 'translated' && p.textContent === '译文 1');
+    next = { errorCode: 'auth401' };
+    check('只有一段时可启动手动重译', refresh(1));
+    await until(() => statusOfPage().mode === 'error');
+    check('重译失败仍能还原屏幕上的旧译文', statusOfPage().completed === 0 &&
+      statusOfPage().canRestore && p.textContent === '译文 1' && requests[1].fresh);
+    mode('original');
+    check('旧译文能完整还原且未重复请求', p.textContent === source && !statusOfPage().canRestore && requests.length === 2);
+    mode('translated');
+    await until(() => statusOfPage().mode === 'error' && p.textContent === '译文 1');
+    next = null;
+    translate(2, 1, true);
+    await until(() => statusOfPage().mode === 'translated' && p.textContent === '译文 3');
+    check('同一连接下主动重试保留单段刷新意图', requests[2].fresh && requests[2].revision === 1);
+    next = { stale: true, revisions: revisions(2) };
+    refresh(2);
+    await until(() => statusOfPage().mode === 'stale');
+    check('切换连接取消单段重译时，仍可切回原文', statusOfPage().canRestore && p.textContent === '译文 3');
+    current = 2;
+    next = null;
+    translate(3, 2);
+    await until(() => statusOfPage().mode === 'translated' && p.textContent === '译文 5');
+    check('新连接的网页任务不继承旧连接绕过缓存的要求', !requests[4].fresh && requests[4].revision === 2);
+    const before = reads;
+    dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+    current = 3;
+    dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+    await until(() => statusOfPage().mode === 'stale');
+    check('从后退缓存恢复时只复核设置，旧页不再提供重译选段', reads === before + 1 &&
+      requests.length === 5 && p.textContent === '译文 5' && !refresh(3));
+  }
+
+  async function largeParagraph() {
+    const paragraph = document.createElement('p');
+    const original = Array.from({ length: 10000 }, (_, i) => 'Sentence ' + i + '. ').join('');
+    paragraph.textContent = original;
+    fixture.append(paragraph);
+    start();
+    await until(() => statusOfPage().mode === 'translated' && paragraph.textContent.includes('译'));
+    check('超大单段按消息预算切片', calls.length > 1 && calls.every(call =>
+      call.texts.length <= 200 && call.texts.join('').length <= 65536));
+    check('重组后没有丢失末尾片段', paragraph.textContent.includes('9999') &&
+      paragraph.textContent.match(/译/g)?.length === 10000);
+    mode('original');
+    check('换回大段原文逐字一致', paragraph.textContent === original);
+  }
+
+  async function privacyBoundary() {
+    const privateMeta = document.createElement('meta');
+    privateMeta.name = 'description';
+    privateMeta.content = 'Hidden draft';
+    privateMeta.setAttribute('translate', 'no');
+    document.head.prepend(privateMeta);
+    fixture.innerHTML = '<verso-tr data-verso-translation>Site owned</verso-tr><p style="display:none">Hidden draft</p>' +
+      '<div contenteditable="true">Editor draft</div><p class="notranslate">Private note</p>' +
+      '<p id="copy">This paragraph contains a <a href="https://example.org/a">readable link</a> to a source.</p>';
+    start('zh-CN', 'bilingual', 'full');
+    const copy = fixture.querySelector('#copy');
+    await until(() => copy.querySelector('verso-tr a'));
+    check('保留站点同名元素', fixture.firstElementChild.textContent === 'Site owned');
+    check('整页翻译不发送隐藏和编辑区内容', !/draft|Private note|Site owned/.test(JSON.stringify(calls)));
+    copy.querySelector('a').href = 'https://example.org/b';
+    await until(() => copy.querySelector('verso-tr a')?.href === 'https://example.org/b');
+    copy.querySelector('a').href = 'data:text/plain,fixture';
+    await until(() => !copy.querySelector('verso-tr a'));
+    check('链接目标变化时重新校验，保留译文', copy.querySelector('verso-tr').textContent.includes('译'));
+    copy.classList.add('notranslate');
+    await until(() => !copy.querySelector('verso-tr'));
+    check('动态忽略恢复原文', copy.textContent.includes('readable link'));
+  }
+
   async function empty() {
     fixture.textContent = '已经是中文';
     start();
     await new Promise(resolve => setTimeout(resolve, 520));
-    check('无需翻译时不发送请求且提示保持正确', !calls.length && statusOfPage().message === '页面已是目标语言');
+    check('无需翻译时不发送请求且提示保持正确', !calls.length && statusOfPage().completion === 'none');
     fixture.firstChild.data = 'New sentence';
     await until(() => fixture.textContent.includes('译'));
     check('后来出现的外语文字仍然翻译', calls.length === 1);
@@ -293,6 +561,84 @@
     fixture.firstChild.data = 'Another sentence';
     await until(() => fixture.textContent.includes('译'));
     check('再次出现外语时能继续翻译', calls.length === 2);
+  }
+  async function retarget() {
+    document.title = '中文页面标题';
+    fixture.innerHTML = '<p title="中文提示">这是一段简体中文。</p>' +
+      '<p>中文开头 <a href="#more">Read more</a> 中文结尾</p>' +
+      '<p title="More information">请阅读 the instructions 然后继续。</p>' +
+      '<input placeholder="请输入内容" value="Private">';
+    const original = fixture.innerHTML;
+    const [plain, linked, mixed, field] = fixture.children;
+    const link = linked.querySelector('a');
+    const send = chrome.runtime.sendMessage;
+    chrome.runtime.sendMessage = async request => {
+      const result = await send(request);
+      if (request.type === 'VERSO_TRANSLATE_TEXTS' && request.target === 'ja') {
+        result.translations = result.translations.map(text => text.replace(/\p{Script=Han}+/gu, 'かな'));
+      }
+      return result;
+    };
+    start('ja');
+    await until(() => statusOfPage().mode === 'translated' && plain.textContent.includes('かな'));
+    check('初次确实替换中文正文、标题和属性', [document.title, plain.title, field.placeholder, linked.firstChild.data]
+      .every(value => value.includes('かな')));
+    const count = calls.length;
+    start('zh-CN');
+    await until(() => statusOfPage().mode === 'translated' && mixed.textContent.includes('译'));
+    const sent = calls.slice(count).flatMap(call => call.texts);
+    check('改为中文时恢复原有中文正文、标题与属性，跳过同语言内容',
+      plain.textContent === '这是一段简体中文。' && document.title === '中文页面标题' && plain.title === '中文提示' &&
+      field.placeholder === '请输入内容' && !/简体中文|页面标题|中文提示|请输入内容/.test(sent.join()));
+    check('行内中文恢复原有空格，只翻译英文链接', linked.firstChild.data === '中文开头 ' &&
+      linked.lastChild.data === ' 中文结尾' && linked.querySelector('a') === link && link.textContent.includes('译') &&
+      sent.includes('Read more') && !/中文开头|中文结尾/.test(sent.join()));
+    check('同一文本节点内中英混排仍完整送译，保留输入值', sent.includes('请阅读 the instructions 然后继续。') &&
+      mixed.title.includes('译') && field.value === 'Private' && !JSON.stringify(calls).includes('Private'));
+    mode('original');
+    check('改换目标语言后仍可逐字还原', fixture.innerHTML === original);
+    start('ja', 'bilingual');
+    await until(() => statusOfPage().mode === 'translated' && plain.querySelector('verso-tr'));
+    check('再次切换目标时重新纳入早前跳过的中文',
+      linked.querySelector('verso-tr')?.textContent.includes('かな') && field.placeholder.includes('かな'));
+    start('zh-CN', 'bilingual');
+    await until(() => statusOfPage().mode === 'translated' && mixed.querySelector('verso-tr')?.textContent.includes('译'));
+    check('双语切回原语言不残留旧译文或重复中文', !plain.querySelector('verso-tr') &&
+      plain.textContent === '这是一段简体中文。' && !fixture.textContent.includes('かな'));
+    mode('original');
+    check('多次切换后的原文、链接、属性保持一致', fixture.innerHTML === original && document.title === '中文页面标题');
+  }
+  async function koreanTarget() {
+    document.title = '中文文章';
+    fixture.innerHTML = '<p title="中文提示">今天天气很好。</p>' +
+      '<p>오늘 날씨가 좋습니다.</p><p>서울 大學校</p><input placeholder="请输入内容" value="Private">';
+    const original = fixture.innerHTML;
+    const [plain, korean, mixed, input] = fixture.children;
+    const send = chrome.runtime.sendMessage;
+    chrome.runtime.sendMessage = async request => {
+      const result = await send(request);
+      if (request.type === 'VERSO_TRANSLATE_TEXTS') {
+        result.translations = result.translations.map(text =>
+          text.replace(/\p{L}+/gu, request.target === 'ja' ? 'かな' : '번역'));
+      }
+      return result;
+    };
+    for (const first of [true, false]) {
+      if (!first) {
+        start('ja');
+        await until(() => statusOfPage().mode === 'translated' && plain.textContent.includes('かな'));
+      }
+      const count = calls.length;
+      start('ko');
+      await until(() => statusOfPage().mode === 'translated');
+      const label = first ? '首次翻译到韩语' : '从日语切换到韩语';
+      check(label + '不把纯汉字误判为韩语', [document.title, plain.title, input.placeholder, plain.textContent]
+        .every(text => text.includes('번역')));
+      check(label + '跳过韩语和韩文夹汉字，保留个人输入', korean.textContent === '오늘 날씨가 좋습니다.' &&
+        mixed.textContent === '서울 大學校' && !/오늘|서울|Private/.test(calls.slice(count).flatMap(call => call.texts).join()));
+    }
+    mode('original');
+    check('切回原文完整还原中文和韩文', fixture.innerHTML === original && document.title === '中文文章');
   }
   async function fields() {
     fixture.innerHTML = '<p>Visible label</p><input type="submit" value="Save"><input type="submit" value="Send"><div>Editable later</div>';
@@ -537,6 +883,243 @@
     check('已完成的段落仍可立即切换', calls.length === 4 && first.textContent.includes('译'));
   }
 
+  async function operationOrder() {
+    fixture.innerHTML = '<p>Current text</p>';
+    const command = { operationId:20, target:'zh-CN', display:'replace', scope:'full' };
+    message('VERSO_TRANSLATE', command);
+    await until(() => fixture.textContent.includes('译') && statusOfPage().mode === 'translated');
+    message('VERSO_TRANSLATE', command);
+    message('VERSO_TRANSLATE', { ...command, operationId:19, target:'ja' });
+    message('VERSO_CHILD_STATUS', { operationId:19, failed: 1, errorCode: 'auth401' });
+    message('VERSO_SET_MODE', { operationId:19, mode:'original' });
+    check('重复指令和旧操作不重启任务、不改变语言或视图', statusOfPage().operationId === 20 &&
+      statusOfPage().mode === 'translated' && statusOfPage().target === 'zh-CN' && calls.length === 1);
+    message('VERSO_SET_MODE', { operationId:21, mode:'original' });
+    check('新操作可以恢复原文', statusOfPage().operationId === 21 && fixture.textContent === 'Current text');
+  }
+
+  async function playerSwitch() {
+    const surfaces = [];
+    let active = false, saves = 0;
+    const options = {
+      ui: Verso, toast: {show() {}}, async send(msg) {
+        if (msg.type === 'VERSO_GET_PREFERENCES') return { toolbarBackground: false };
+        if (msg.type === 'VERSO_SAVE_SUBTITLE') {
+          saves++;
+          return { ok: true, persisted: true, active: msg.enabled };
+        }
+        surfaces.push(msg.dark);
+      },
+      subtitles: { player: () => fixture, isVisible: () => active, start() {active = true;}, hide() {active = false;} }
+    };
+    const mount = () => { fixture.innerHTML = '<div><button class="ytp-subtitles-button">CC</button></div>'; };
+    mount();
+    const first = VersoYouTubeSwitch(options);
+    const current = () => fixture.querySelector('[data-verso-captions="owned"]');
+    await until(current);
+    const old = document.createElement('button');
+    old.className = 'ytp-button';
+    old.setAttribute('aria-label','Verso 中文字幕');
+    current().before(old);
+    await until(() => old.disabled);
+    fixture.querySelector('.ytp-subtitles-button').before(old);
+    await Promise.resolve();
+    const visible = () => [...fixture.querySelectorAll('button')].filter(el => el.getClientRects().length);
+    check('旧按钮迟到和移动后只有一个可交互开关', visible().length === 2 && visible()[0] === current());
+    const previous = current();
+    const second = VersoYouTubeSwitch(options);
+    await until(() => current() && current() !== previous);
+    current().click();
+    await Promise.resolve();
+    check('网页脚本模拟点击不能开启或保存字幕', !active && !saves);
+    // Use the popup's entry point here. captions.browser.js covers trusted mouse input.
+    await second.set(true);
+    await until(() => active);
+    check('新实例接管后显式开启只生效一次', active && saves === 1 && !previous.isConnected && visible().length === 2);
+    mount();
+    await until(current);
+    document.documentElement.setAttribute('dark','');
+    await until(() => surfaces.at(-1) === true);
+    check('控制栏重建后恢复开关，明暗单独同步', visible().length === 2 && current().getAttribute('aria-pressed') === 'true');
+    first.destroy();
+    second.destroy();
+    mount();
+    document.documentElement.removeAttribute('dark');
+    await Promise.resolve();
+    check('销毁后不再接管或上报', !current() && surfaces.at(-1) === true);
+  }
+
+  async function inlineTags() {
+    const damaged = ['打开设置', '<a i=0>打开</a>', '<a i=0>一</a><a i=0>二</a>',
+      '<a i=0><a i=1>二</a></a>', '<a i=0>一</a><a i=2>二</a>'];
+    fixture.innerHTML = damaged.map((_,i) => '<p>Open ' + i + ' <a href="#">settings</a></p>').join('') + '<p>Good row</p>';
+    const send = chrome.runtime.sendMessage;
+    let retry = false;
+    chrome.runtime.sendMessage = async req => {
+      const response = await send(req);
+      if (req.type !== 'VERSO_TRANSLATE_TEXTS') return response;
+      const translations = req.texts.map((text, i) => !text.startsWith('<a ') ? '已完成' :
+        retry ? '<a i="1">设置</a><a i=0>打开</a>' : damaged[Number(text.match(/Open (\d)/)[1])]);
+      message('VERSO_PARTIAL', { requestId: req.requestId, items: [...translations.entries()] });
+      return { translations };
+    };
+    start();
+    await until(() => statusOfPage().failed === damaged.length && fixture.lastChild.textContent === '已完成');
+    check('损坏的增量和最终结果均保留原文', [...fixture.querySelectorAll('a')].every(a => a.textContent === 'settings'));
+    retry = true;
+    start();
+    await until(() => fixture.firstChild.textContent === '打开设置');
+    check('只重试损坏项，合法换序仍按链接编号还原', calls.flatMap(c => c.texts).filter(t => t === 'Good row').length === 1 &&
+      [...fixture.querySelectorAll('a')].every(a => a.textContent === '设置'));
+    check('合法空标签保留编号', VersoInline('<a i=0></a><a i=1>开</a>', 2).values[0] === '');
+  }
+
+  async function lateShadow() {
+    fixture.innerHTML = '<p>Initial page</p><x-panel style="display:block;height:30px"></x-panel><div translate="no"></div>';
+    const [, panel, ignored] = fixture.children;
+    start();
+    await until(() => statusOfPage().mode === 'translated');
+    panel.style.display = 'none';
+    await new Promise(resolve => setTimeout(resolve, 5100));
+    const root = panel.attachShadow({ mode:'open' });
+    root.innerHTML = '<p>Late title</p><x-nested></x-nested>';
+    const inside = root.lastChild.attachShadow({ mode:'open' });
+    inside.innerHTML = '<p>Nested paragraph</p>';
+    panel.style.display = 'block';
+    await until(() => inside.textContent.includes('译'));
+    check('五秒后进入视口时发现开放影子树及其嵌套内容', root.firstChild.textContent.includes('译'));
+    ignored.append(panel);
+    inside.firstChild.firstChild.data = 'Private content';
+    await new Promise(resolve => setTimeout(resolve, 400));
+    check('移动到忽略区后停止读取和发送', !JSON.stringify(calls).includes('Private content'));
+    inside.firstChild.textContent = 'Fresh public content';
+    fixture.append(panel);
+    await until(() => inside.textContent.includes('译'));
+    check('重新挂载后只翻译一次新内容', calls.flatMap(c => c.texts).filter(t => t==='Fresh public content').length === 1);
+  }
+
+  async function reaction() {
+    customElements.define('sync-reaction', class extends HTMLElement {
+      static observedAttributes = ['title'];
+      attributeChangedCallback(key, old, value) {
+        if (value.includes('译')) this.nextElementSibling.textContent = 'Updated next door';
+      }
+    });
+    fixture.innerHTML = '<sync-reaction title="Some title"></sync-reaction><p>Initial paragraph</p>';
+    start();
+    await until(() => calls.flatMap(c=>c.texts).includes('Updated next door'));
+    await until(() => fixture.lastChild.textContent.includes('译'));
+    mode('original');
+    check('翻译属性触发的同步页面改写只处理一次，恢复最新原文', calls.flatMap(c=>c.texts).filter(t=>t==='Updated next door').length===1 && fixture.lastChild.textContent==='Updated next door');
+  }
+
+  async function cachedRows() {
+    log.hidden = true;
+    const row = '<p title="Saved hint">A previously translated paragraph</p>';
+    fixture.innerHTML = row;
+    start('zh-CN', 'bilingual', 'lazy');
+    const translated = el => el.querySelector('verso-tr')?.textContent.includes('译') && el.title.includes('译');
+    await until(() => translated(fixture.firstChild) && statusOfPage().mode === 'translated');
+    const before = calls.length, total = statusOfPage().total, inserted = performance.now();
+    fixture.insertAdjacentHTML('beforeend', row + row.replace('previously ', 'previously   ') +
+      '<p>Brand new paragraph</p>' + row.replace('Saved hint', 'Different hint') +
+      '<p translate="no">A previously translated paragraph</p>' +
+      '<p contenteditable>A previously translated paragraph</p>');
+    const [, first, second, fresh, partial, ignored, editor] = fixture.children;
+    // 观察器已处理本轮变更，延迟扫描尚未运行。检查入队顺序，不依赖机器帧率。
+    await Promise.resolve();
+    check('只提前登记两行完整命中的正文和提示', statusOfPage().total === total + 4 && calls.length === before);
+    await until(() => translated(first));
+    const delay = performance.now() - inserted;
+    await until(() => [first, second, partial].every(translated) && fresh.querySelector('verso-tr'));
+    check('未命中的正文和提示仍然合批，已译内容不重发', calls.length === before + 1 &&
+      calls[before].texts.slice().sort().join('|') === 'Brand new paragraph|Different hint');
+    check('忽略区和编辑区不复用相同文字的译文', !ignored.querySelector('verso-tr') && !editor.querySelector('verso-tr'));
+    mode('original');
+    check('提前扫描保留各行的原始空格和属性', second.textContent === 'A previously   translated paragraph' &&
+      second.title === 'Saved hint' && partial.title === 'Different hint' && !fixture.querySelector('verso-tr'));
+
+    mode('translated');
+    await until(() => statusOfPage().mode === 'translated');
+    const startAt = calls.length;
+    fixture.innerHTML = '<h1>A new topic</h1>' + row;
+    await until(() => translated(fixture.lastChild));
+    const sent = calls.slice(startAt).flatMap(call => call.texts);
+    check('新主标题与列表一起挂载时按新语境翻译', sent.includes('A new topic') &&
+      sent.includes('A previously translated paragraph') && sent.includes('Saved hint'));
+    return { delay, batches:calls.length, texts:calls.flatMap(c=>c.texts).length };
+  }
+
+  async function cacheBursts() {
+    log.hidden = true;
+    const cached = 'Already cached paragraph';
+    fixture.innerHTML = '<p>' + cached + '</p>';
+    start();
+    await until(() => statusOfPage().mode === 'translated' && fixture.textContent.includes('译'));
+    const metrics = [];
+    for (const hits of [96, 48, 0]) {
+      const before = calls.length, total = statusOfPage().total;
+      const rows = [];
+      let probes = 0;
+      for (let i = 0; i < 96; i++) {
+        const row = document.createElement('p');
+        row.textContent = i < hits ? cached : 'New item ' + hits + '-' + i;
+        row.hasAttribute = function (name) {
+          if (name === 'role') probes++;
+          return Element.prototype.hasAttribute.call(this, name);
+        };
+        rows.push(row);
+        fixture.append(row);
+        // 分批触发观察器，不跨入下一轮定时扫描。
+        await Promise.resolve();
+      }
+      check(hits + ' 行命中时立即登记命中项，其余等待正常合批',
+        statusOfPage().total === total + hits && calls.length === before);
+      if (hits < rows.length) {
+        if (hits) rows.at(-1).firstChild.data = cached;
+        else rows.at(-1).textContent = cached;
+        await Promise.resolve();
+        check('同轮改写后立即补登记原先未命中的行', statusOfPage().total === total + hits + 1);
+      }
+      metrics.push({ hits, probes });
+      check('分次加入 96 行只预检新增或改写的行', probes <= rows.length + 1);
+      for (const row of rows) delete row.hasAttribute;
+      await until(() => rows.every(row => row.textContent.includes('译')) && !statusOfPage().backgroundBusy);
+      const sent = calls.slice(before).flatMap(call => call.texts);
+      check('分次写入后全部显示，未改写的缺失项各送一次',
+        sent.length === Math.max(0, rows.length - hits - 1) && new Set(sent).size === sent.length && !sent.includes(cached));
+    }
+
+    const { jobs } = watchPageJobs();
+    hold = 'zh-CN';
+    fixture.insertAdjacentHTML('beforeend', '<p>Pending cache entry</p>');
+    await until(() => release.length);
+    fixture.insertAdjacentHTML('beforeend', '<p>Pending cache entry</p>');
+    await Promise.resolve();
+    const total = statusOfPage().total;
+    deliver(jobs[0], [[0, '已补译']]);
+    fixture.classList.add('unrelated');
+    await Promise.resolve();
+    check('缓存新增后重新核对未改动的待扫行，无需等到正式扫描', statusOfPage().total === total + 1);
+    hold = '';
+    release[0]();
+    await until(() => fixture.lastChild.textContent === '已补译');
+    check('同时出现的相同段落复用增量回包', jobs.length === 1);
+    const count = statusOfPage().total;
+    fixture.insertAdjacentHTML('beforeend', '<section><div></div></section>');
+    await Promise.resolve();
+    const nested = fixture.lastChild.firstChild;
+    nested.insertAdjacentHTML('beforeend', '<p>' + cached + '</p>');
+    await Promise.resolve();
+    check('新增子节点不绕过尚未正式扫描的父树', statusOfPage().total === count);
+    fixture.insertAdjacentHTML('beforeend', ('<p>' + cached + '</p>').repeat(257));
+    await Promise.resolve();
+    check('超出预检上限时不在观察器内处理大批内容', statusOfPage().total === count);
+    await until(() => fixture.lastChild.textContent.includes('译') && nested.textContent.includes('译'));
+    check('大批量挂载由正式扫描补齐且不重发已缓存内容',
+      jobs.length === 1 && statusOfPage().completed === count + 258);
+    return metrics;
+  }
   async function churn() {
     log.hidden = true;
     const observers = new Map();
@@ -602,6 +1185,12 @@
     start('ja');
     await until(() => statusOfPage().mode === 'error' && first.textContent.includes('訳'));
     check('同批漏译时保留成功的段落，只标记缺失项', statusOfPage().failed === 1 && other.textContent === 'Plain text');
+    const beforeCompare = calls.length;
+    mode('original');
+    mode('translated');
+    await until(() => statusOfPage().mode !== 'translating');
+    check('对照原文和译文不自动补发漏译项，仍可主动重试', calls.length === beforeCompare &&
+      statusOfPage().failed === 1 && first.textContent.includes('訳') && other.textContent === 'Plain text');
     chrome.runtime.sendMessage = send;
     start('ja');
     await until(() => statusOfPage().mode === 'translated' && other.textContent.includes('訳'));
@@ -763,16 +1352,20 @@
     const url = 'https://example.org/help?page=2';
     const email = 'reader@example.org';
     fixture.innerHTML = '<p>' + url + '</p><p>' + email +
-      '</p><p>Read more details at <a href="' + url + '">' + url + '</a></p>';
-    const [first, second, mixed] = fixture.children;
+      '</p><p>Read more details at <a href="' + url + '">' + url + '</a> with <a>@reader</a></p>' +
+      '<p>@reader_42</p><p><a>@alice</a> <a>@bob</a></p>';
+    const [first, second, mixed, handle] = fixture.children;
     start('zh-CN', 'replace', 'full');
     await until(() => statusOfPage().mode === 'translated');
     const sent = calls.flatMap(c => c.texts);
     check('独立网址和邮箱无需翻译，正文中的链接仍保留在段落中', sent.length === 1 &&
       !sent.includes(email) && sent[0].includes('Read more') && sent[0].includes(url) &&
       first.textContent === url && second.textContent === email && mixed.querySelector('a').href === url);
+    check('独立账号和账号列表不发送，正文中的账号保留在原段落', sent.length === 1 &&
+      sent[0].includes('@reader') && handle.textContent === '@reader_42');
     first.firstChild.data = 'A new title replaces the address';
-    await until(() => first.textContent.includes('译'));
+    handle.firstChild.data = 'A new post replaces the handle';
+    await until(() => first.textContent.includes('译') && handle.textContent.includes('译'));
     mode('original');
     check('地址被替换成正文后恢复翻译和原文切换', first.textContent === 'A new title replaces the address' &&
       mixed.querySelector('a').textContent === url);
@@ -839,12 +1432,10 @@
       await reader().write(entries);
       const values = await reader().read(['old','key0','key1999']);
       check('超过容量时淘汰最早条目', !values.old && values.key0 && values.key1999);
-      listeners.forEach(fn=>fn({cacheSites:{newValue:''}},'local'));
-      check('更改许可域名后移除磁盘记录', !(await reader().read(['key0'])).key0);
+      await Promise.all([...listeners].map(fn=>fn({cacheSites:{newValue:''}},'local')));
+      check('更改许可域名后移除磁盘记录', reader() && !(await reader().read(['key0'])).key0);
     } finally { Date.now = clock; await VersoCache.clear(); }
 
-    // Keep native IndexedDB and the complete provider pipeline. Only the
-    // browser's session map and HTTP response are replaced.
     for (const name of ['shared/glossary', 'background/validation', 'background/transport', 'background/providers']) {
       await load(name);
     }
@@ -862,9 +1453,33 @@
     };
     const translate = (words, options) => VersoProviders.translate(words, 'zh-CN', { host: site },
       { cacheSite: site, ...options });
+    const obsolete = reader();
+    await VersoCache.clear();
+    const open = VersoCache.reader;
+    const writes = [];
+    VersoCache.reader = (...args) => {
+      const real = open(...args);
+      if (!real) return;
+      return { ...real, write(values) {
+        const done = new Promise(resolve => setTimeout(resolve, 200)).then(() => real.write(values));
+        writes.push({ values, done });
+        return done;
+      } };
+    };
+    async function persisted(records) {
+      await Promise.all(records.map(row => row.done));
+      const expected = Object.assign({}, ...records.map(row => row.values));
+      const keys = Object.keys(expected);
+      const actual = await reader().read(keys);
+      return keys.length === 2 && keys.every(key => actual[key] === expected[key]);
+    }
     try {
       await translate(['Travel', 'Tickets']);
-      await reader().read([]); // Wait for the preceding asynchronous write.
+      check('等待超过读取时限的真实写入，核对两个实际缓存键及其值', await persisted(writes));
+      const skipped = { missing1:'甲', missing2:'乙' };
+      check('过期写入即使正常返回也不能通过持久化断言',
+        !await persisted([{ values: skipped, done: obsolete.write(skipped) }]));
+      VersoCache.reader = open;
       memory = {};
       const hit = await translate(['Tickets', 'Timetable', 'Travel']);
       check('跨会话只发送没有缓存的词，译文顺序保持一致',
@@ -878,7 +1493,110 @@
       memory = {};
       await translate(['Tickets']);
       check('清除后下一会话必须重新请求', sent.length === 5 && sent[4].join() === 'Tickets');
-    } finally { window.fetch = network; await VersoCache.clear(); }
+    } finally { VersoCache.reader = open; window.fetch = network; await VersoCache.clear(); }
+  }
+  async function captionPreference() {
+    fixture.innerHTML = '<p>The reading view</p>';
+    const site = 'https://example.org';
+    let closed = 0, wantsOff = false;
+    globalThis.VersoPlayer = { owned: new WeakSet(), bind: () => ({
+      render() {}, request() {}, wantsOff: () => wantsOff, destroy() { closed++; }
+    }) };
+    const saved = enabled => ({ [site]: { enabled, embeds: [] } });
+    const sync = (oldValue, newValue) => message('VERSO_PREFERENCES_CHANGED', {
+      changes: { captionSites: { oldValue, newValue } }
+    });
+    start();
+    await until(() => statusOfPage().mode === 'translated');
+    mode('original');
+    message('VERSO_ATTACH_CAPTIONS', { site, frame: site, remembered: true, enabled: true });
+    check('原文模式下新发现的播放器不自动启用字幕', !statusOfPage().captions);
+    mode('translated');
+    await until(() => statusOfPage().mode === 'translated');
+    check('恢复译文时仍记得播放器的站点开关', statusOfPage().captions);
+    mode('original');
+    sync(saved(true), saved(false));
+    sync(saved(false), saved(true));
+    check('其他窗口打开字幕不影响本页原文模式', !statusOfPage().captions);
+    sync(saved(true), saved(false));
+    wantsOff = true;
+    const late = message('VERSO_SUBTITLES', { site, enabled: true });
+    check('用户已再次点击关闭时拒绝迟到的开启指令', late?.ok === false && !statusOfPage().captions);
+    mode('translated');
+    await until(() => statusOfPage().mode === 'translated');
+    sync(saved(false), saved(true));
+    check('确认关闭前收到旧的开启回执也不会重启字幕', !statusOfPage().captions);
+    sync(saved(true), saved(false));
+    mode('original');
+    wantsOff = false;
+    message('VERSO_SUBTITLES', { site, enabled: true });
+    check('可以单独开启字幕而不改变原文显示', statusOfPage().captions && statusOfPage().mode === 'original');
+    sync(saved(false), saved(true));
+    check('开关写入的回执不关闭本页手动启用的字幕', statusOfPage().captions && statusOfPage().mode === 'original');
+    sync(saved(true), {});
+    check('设置中忘记站点仍会关闭正在显示的字幕', !statusOfPage().captions && closed === 1);
+    mode('translated');
+    await until(() => statusOfPage().mode === 'translated');
+    check('忘记后不随网页翻译重新启用，原有正文不重发', !statusOfPage().captions && calls.length === 1);
+    const frame = 'https://player.example';
+    message('VERSO_ATTACH_CAPTIONS', { site, frame, remembered: true, enabled: true });
+    sync({}, { 'https://another.example': { enabled: false, embeds: [] } });
+    check('其他站点的记录不关闭当前嵌入播放器', statusOfPage().captions && closed === 1);
+    sync({}, saved(false));
+    check('忘记后重新记为关闭的合并回执也会停用已移除的嵌入播放器', !statusOfPage().captions && closed === 2);
+  }
+  async function retryClock() {
+    fixture.innerHTML = '<p>Top article here.</p><p>More below.</p>';
+    const attach = Element.prototype.attachShadow, send = chrome.runtime.sendMessage, now = Date.now;
+    let root, attempts = 0, clock = now();
+    Date.now = () => clock;
+    Element.prototype.attachShadow = function (options) {
+      const shadow = attach.call(this, options);
+      if (this.localName === 'verso-toast') root = shadow;
+      return shadow;
+    };
+    chrome.runtime.sendMessage = async req => {
+      if (req.type !== 'VERSO_TRANSLATE_TEXTS') return send(req);
+      attempts++;
+      if (attempts === 1) return { translations: ['正文', null], failure: { error: '429', retryAfterMs: 2050 } };
+      return send(req);
+    };
+    try {
+      start();
+      await until(() => root?.querySelector('.on.error') && fixture.firstChild.textContent === '正文');
+      const fix = root.querySelector('.fix'), live = root.querySelector('.announce');
+      const initial = live.textContent;
+      check('服务限流时保留已译正文，显示真实剩余时间，允许恢复原文',
+        fix.disabled && /3 秒/.test(fix.textContent) && statusOfPage().canRestore);
+      fix.click();
+      clock += 1250;
+      await until(() => /1 秒/.test(fix.textContent));
+      check('倒计时不重复播报，不提前发请求', live.textContent === initial && attempts === 1);
+      mode('original');
+      check('等待期间可以显示原文', !statusOfPage().canRestore && fixture.firstChild.textContent === 'Top article here.');
+      mode('translated');
+      await until(() => statusOfPage().mode === 'error' && fix.disabled);
+      check('等待期间恢复已译段落不触发重试', attempts === 1 && fixture.firstChild.textContent === '正文');
+      clock += 1000;
+      await until(() => !fix.disabled && fix.textContent === '重试');
+      check('等待结束只恢复重试入口，不自动重发', attempts === 1 && live.textContent.includes('可以重试'));
+      mode('original');
+      mode('translated');
+      await until(() => statusOfPage().mode !== 'translating');
+      check('倒计时结束后对照原文也不触发补译', attempts === 1 && fixture.firstChild.textContent === '正文' &&
+        statusOfPage().mode === 'error' && !fix.disabled);
+      fix.click();
+      await until(() => statusOfPage().mode === 'translated' && fixture.lastChild.textContent.includes('译'));
+      check('主动重试只发限流的段落', attempts === 2 && calls.flatMap(call => call.texts).join() === 'More below.');
+      message('VERSO_CHILD_STATUS', { failed: 2, errorCode: 'limited', busy: false, retryAt: clock + 120000 });
+      check('子框架长限流以分钟显示', fix.disabled && /2 分钟/.test(fix.textContent));
+      message('VERSO_CHILD_STATUS', { failed: 2, errorCode: 'auth401', busy: false });
+      check('需要更改密钥时移除旧倒计时，立即提供处理入口', !fix.disabled && fix.textContent === '检查翻译服务');
+    } finally {
+      Element.prototype.attachShadow = attach;
+      chrome.runtime.sendMessage = send;
+      Date.now = now;
+    }
   }
   async function childErrors() {
     fixture.innerHTML = '<p>Already translated in main frame.</p>';
@@ -909,6 +1627,25 @@
       check('子框架重试不重新扫描主页面', statusOfPage().mode === 'translated' && bar.matches('.on.busy'));
       message('VERSO_CHILD_STATUS', { failed: 0, busy: false });
       check('子框架恢复时清除重试状态，主页面未追加请求', bar.matches('.on.success') && fix.hidden && calls.length === attempts);
+      let restart, finish;
+      chrome.runtime.sendMessage = async req => {
+        if (req.type === 'VERSO_RETRY_FRAMES') {
+          retries++;
+          return new Promise(resolve => { finish = resolve; });
+        }
+        if (req.type === 'VERSO_RESTART_PAGE') { restart = req; return { ok: true }; }
+        return send(req);
+      };
+      message('VERSO_CHILD_STATUS', { failed: 1, error: '超时', busy: false });
+      fix.click();
+      fix.click();
+      check('重试等待期间只提交一次', fix.disabled && retries === 2);
+      finish({ ok: false, error: '未找到可重试的段落' });
+      await until(() => !fix.disabled && fix.textContent === '重新翻译');
+      check('找不到旧段落时保留成功译文，未擅自重译整页', !restart && calls.length === attempts && fixture.innerText.includes('译'));
+      fix.click();
+      await until(() => restart);
+      check('再次明确点击后仅重新翻译当前页', restart.target === 'zh-CN' && retries === 2);
     } finally {
       Element.prototype.attachShadow = attach;
       chrome.runtime.sendMessage = send;
@@ -923,18 +1660,89 @@
       return { translations: request.texts.map(text => text === 'Article text' ? '正文' : null) };
     };
     start();
-    // 状态更新和成功段落的下一帧绘制可以分开完成。
     await until(() => statusOfPage().mode === 'error' && article.textContent === '正文');
     check('正文成功，临时卡片失败', article.textContent === '正文' && statusOfPage().failed === 2);
     first.remove();
     await until(() => statusOfPage().failed === 1, 6000);
     await new Promise(resolve => setTimeout(resolve, 150));
-    check('移除一张卡片后错误数同步', statusOfPage().message.startsWith('1 段未完成'));
+    check('移除一张卡片后错误数同步', statusOfPage().failed === 1 && !!statusOfPage().errorCode);
     last.remove();
     await until(() => !statusOfPage().failed, 6000);
     await new Promise(resolve => setTimeout(resolve, 150));
     const state = statusOfPage();
-    check('最后的失败内容离开页面后清除旧提示', state.mode === 'translated' && !state.error && !state.message.includes('未完成'));
+    check('最后的失败内容离开页面后清除旧提示', state.mode === 'translated' && !state.errorCode && !!state.completion);
+  }
+  async function feedErrors() {
+    fixture.innerHTML = '<p>Visible post</p><p>Obsolete reply</p>';
+    const [post, old] = fixture.children;
+    const attach = Element.prototype.attachShadow, send = chrome.runtime.sendMessage;
+    let root, respond;
+    Element.prototype.attachShadow = function (options) {
+      const shadow = attach.call(this, options);
+      if (this.localName === 'verso-toast') root = shadow;
+      return shadow;
+    };
+    chrome.runtime.sendMessage = async req => {
+      if (req.type !== 'VERSO_TRANSLATE_TEXTS') return send(req);
+      calls.push(req);
+      return new Promise(resolve => { respond = resolve; });
+    };
+    try {
+      start('zh-CN', 'replace', 'lazy');
+      await until(() => calls.length === 1);
+      old.remove();
+      respond({ translations: calls[0].texts.map(text => text === 'Visible post' ? '正文' : '') });
+      await until(() => post.textContent === '正文' && statusOfPage().mode !== 'translating');
+      const bar = root.querySelector('.bar');
+      check('响应迟到时，已卸载的回复不报错，仍在页面的正文正常翻译',
+        !statusOfPage().failed && statusOfPage().mode === 'translated' && !bar.matches('.on.error'));
+
+      const reply = document.createElement('p');
+      reply.textContent = 'First reply';
+      fixture.append(reply);
+      await until(() => calls.length === 2);
+      const failure = { error: '网页内容未能翻译，请重试' };
+      respond({ errorCode: 'untranslated', error: 'Changed message' });
+      await until(() => statusOfPage().mode === 'error' && bar.matches('.on.error'));
+      check('有效的失败提示说明原文仍在，重试入口可用', statusOfPage().failed === 1 &&
+        /保留.*原文/.test(bar.querySelector('.status').textContent) && !bar.querySelector('.fix').hidden);
+      bar.querySelector('button:not(.fix)').click();
+      reply.firstChild.data = '已换成中文';
+      await until(() => statusOfPage().mode === 'translated');
+      reply.firstChild.data = 'Second reply';
+      await until(() => calls.length === 3);
+      respond(failure);
+      await until(() => statusOfPage().mode === 'error');
+      check('关闭后同页动态回复再次失败只更新计数，不重新弹出同一提示',
+        !bar.classList.contains('on') && statusOfPage().failed === 1 && reply.textContent === 'Second reply');
+
+      const extra = document.createElement('p');
+      extra.textContent = 'Service check';
+      fixture.append(extra);
+      await until(() => calls.length === 4);
+      respond({ error: 'AI 服务拒绝访问（401）' });
+      await until(() => statusOfPage().failed === 2 && statusOfPage().errorCode === 'auth401');
+      check('关闭漏译提示不屏蔽新的鉴权故障', bar.matches('.on.error') &&
+        bar.querySelector('.fix').textContent === '检查翻译服务');
+      extra.firstChild.data = '已移除';
+      await until(() => statusOfPage().failed === 1 && statusOfPage().errorCode === 'untranslated');
+      check('鉴权故障移除后不残留旧错误，也不重弹已关闭的漏译提示', !bar.classList.contains('on'));
+
+      message('VERSO_TRANSLATE', { target: 'zh-CN', retryOnly: true });
+      await until(() => calls.length === 5);
+      respond(failure);
+      await until(() => bar.matches('.on.error'));
+      check('手动重试后重新报告结果，只发送仍未翻译的回复', calls.at(-1).texts.join() === 'Second reply');
+      bar.querySelector('.fix').click();
+      await until(() => calls.length === 6);
+      respond({ translations: ['第二条回复'] });
+      await until(() => statusOfPage().mode === 'translated' && reply.textContent === '第二条回复');
+      check('补译成功后清除错误，正文不重发', !statusOfPage().failed && calls.at(-1).texts.join() === 'Second reply' &&
+        post.textContent === '正文' && !bar.matches('.on.error'));
+    } finally {
+      Element.prototype.attachShadow = attach;
+      chrome.runtime.sendMessage = send;
+    }
   }
   async function mirroredHeadings() {
     fixture.innerHTML = '<style>h2::before{content:attr(attr-title)}</style>' +
@@ -952,6 +1760,40 @@
     b.setAttribute('attr-title', 'New metadata');
     mode('original');
     check('不覆盖网站新写入的属性', b.getAttribute('attr-title') === 'New metadata');
+  }
+  async function inlineSpacing() {
+    fixture.innerHTML = '<p>Bitte lies <a href="#guide">die Anleitung</a> <em>hier</em> mit <code>npm test</code>.</p>' +
+      '<p>Öffne ein <strong>inter</strong>aktives Beispiel.</p>' +
+      '<p>Folge dem <a href="#next">Link</a>, um fortzufahren.</p>' +
+      '<p>Hier die <a href="#help">Hilfe</a> öffnen.</p>';
+    const original = fixture.innerHTML;
+    const [guide, example, next, help] = fixture.children;
+    const words = new Map([
+      ['Bitte lies', 'Read'], ['die Anleitung', 'the guide'], ['hier', 'here'], ['mit', 'using'],
+      ['Öffne ein', 'Open an'], ['aktives Beispiel.', 'active example.'],
+      ['Folge dem', 'Follow the '], [', um fortzufahren.', ', then continue.'], ['Link', 'link']
+    ]);
+    const send = chrome.runtime.sendMessage;
+    chrome.runtime.sendMessage = async request => {
+      const result = await send(request);
+      if (request.type === 'VERSO_TRANSLATE_TEXTS') result.translations = request.texts.map(text =>
+        text.includes('Hilfe') ? '<a i=2>Open</a><a i=1>help</a><a i=0>here.</a>' :
+          text.replace(/>([^<]+)</g, (_, word) => '>' + (words.get(word) ?? word) + '<'));
+      return result;
+    };
+    start('en', 'bilingual');
+    const copy = el => el.querySelector('verso-tr');
+    await until(() => copy(guide) && copy(example) && copy(next) && copy(help));
+    check('双语段落在链接、强调和代码之间保留原有分词空格', copy(guide).textContent === 'Read the guide here using npm test.');
+    check('分隔空格不占用链接和代码的可点击或复制内容', copy(guide).querySelector('a').textContent === 'the guide' &&
+      copy(guide).querySelector('code').textContent === 'npm test');
+    check('词内强调不拆开单词，保留已有空格且不在逗号前插入空格',
+      copy(example).textContent === 'Open an interactive example.' && copy(next).textContent === 'Follow the link, then continue.');
+    check('语序调整后按译文顺序留出词间距，保留原链接和链接文字',
+      copy(help).textContent === 'Open help here.' && copy(help).querySelector('a').hash === '#help' &&
+      copy(help).querySelector('a').textContent === 'help');
+    mode('original');
+    check('英文双语段落还原时不改动站点的空格和行内结构', fixture.innerHTML === original);
   }
   async function reading() {
     fixture.innerHTML = '<h2>Reading across languages</h2><p>Read this <a href="#fixture" rel="nofollow"><strong>short guide</strong></a> <em>today</em> with <code>npm test</code>.</p>' +
@@ -1038,6 +1880,49 @@
     await until(() => statusOfPage().mode === 'translated' && calls.length === 6);
     change('useRecommendedGlossary', false);
     check('繁中 AI 网页不因推荐开关变为待重译', statusOfPage().mode === 'translated' && calls.length === 6);
+  }
+  async function delayedSettings() {
+    fixture.innerHTML = '<p>A window on the water.</p>';
+    const output = fixture.firstChild;
+    let connection = 0;
+    const revisions = () => ({ connection, glossary: 0, preset: 0 });
+    const translate = (operationId, retryOnly = false) => message('VERSO_TRANSLATE',
+      { target: 'ja', display: 'replace', scope: 'full', revisions: revisions(), operationId, retryOnly });
+    const deliver = version => message('VERSO_PREFERENCES_CHANGED', {
+      changes: { connectionChanged: true, revisions: { ...revisions(), connection: version } }
+    });
+    chrome.runtime.sendMessage = async request => {
+      if (request.type !== 'VERSO_TRANSLATE_TEXTS') return;
+      calls.push(request.revision);
+      if (request.revision !== connection) return { stale: true, revisions: revisions() };
+      return { translations: request.texts.map(() => '译文 ' + connection) };
+    };
+    translate(1);
+    await until(() => output.textContent === '译文 0');
+    connection++;
+    fixture.insertAdjacentHTML('beforeend', '<p>A small garden.</p>');
+    await until(() => statusOfPage().mode === 'stale');
+    check('缺少设置广播时由后台拦截迟到段落，保留已读内容', calls.join() === '0,0' &&
+      output.textContent === '译文 0' && fixture.lastChild.textContent === 'A small garden.');
+    translate(2, true);
+    check('旧重试命令没有替用户确认重译', statusOfPage().mode === 'stale' && calls.length === 2);
+    translate(3);
+    await until(() => fixture.lastChild.textContent === '译文 1' && statusOfPage().mode === 'translated');
+    deliver(1);
+    check('重译后才到达的通知不再次作废当前视图', output.textContent === '译文 1' &&
+      statusOfPage().mode === 'translated' && calls.join() === '0,0,1');
+    connection++;
+    translate(4);
+    await until(() => output.textContent === '译文 2' && statusOfPage().mode === 'translated');
+    deliver(1);
+    deliver(2);
+    check('同语言新任务先于广播时清除旧译文，迟到和重复通知不再中断', statusOfPage().mode === 'translated' &&
+      fixture.lastChild.textContent === '译文 2' && calls.join() === '0,0,1,2');
+    message('VERSO_SET_MODE', { operationId: 5, mode: 'original', revisions: revisions() });
+    connection++;
+    message('VERSO_SET_MODE', { operationId: 6, mode: 'translated', revisions: revisions() });
+    await until(() => output.textContent === '译文 3' && statusOfPage().mode === 'translated');
+    check('原文期间错过换服务通知，手动恢复时从新服务取回译文', calls.join() === '0,0,1,2,3');
   }
   async function toast() {
     fixture.innerHTML = '<p>First paragraph.</p><p>Second paragraph.</p>';
@@ -1180,8 +2065,18 @@
     const waiting = el => el.getAnimations().some(effect => effect.id === 'verso-wait');
     const originalHeight = fixture.offsetHeight;
     hold = 'zh-CN';
-    start(hold);
-    await until(() => release.length);
+    const schedule = window.setTimeout;
+    let animationDelay;
+    window.setTimeout = (fn, ms, ...args) => schedule(function () {
+      fn.apply(this, args);
+      if (animationDelay === undefined && waiting(a)) animationDelay = ms;
+    }, ms);
+    try {
+      start(hold);
+      await until(() => release.length);
+    } finally {
+      window.setTimeout = schedule;
+    }
     check('请求发出时不立即扫光', !waiting(a));
     const motion = !statusOfPage().reducedMotion && 'maskPosition' in a.style;
     if (!motion) {
@@ -1189,6 +2084,7 @@
       check('减少动态效果或缺少遮罩支持时保留静态原文', !waiting(a) && !waiting(b));
     } else {
       await until(() => waiting(a) && waiting(b));
+      check('等待扫光的定时器设为 180 毫秒', animationDelay === 180);
       const pos = getComputedStyle(a).maskPosition;
       await until(() => getComputedStyle(a).maskPosition !== pos);
       check('扫光移动时原文可读，段落高度不变', getComputedStyle(a).maskImage !== 'none' &&
@@ -1313,7 +2209,7 @@
     return { count, scanMs: +scan.toFixed(1), switchProbeMs: +switchMs.toFixed(1), requests: calls.length, statusMs: +statusMs.toFixed(2) };
   }
   (async () => {
-    const scenarios = { regression, latency, bench: benchmark, lazy, sidebar, fling, late, recycle, empty, fields, dynamic, repeated, areas, topics, interrupt, churn, retry, opening, partial, partialLong, partialStale, promote, crowded, addresses, summary, slowScroll, diskCache, childErrors, removedErrors, mirroredHeadings, reading, viewport, services, toast, speed, position, panelPosition, feedback, contrast, memory };
+    const scenarios = { selectedParagraph, refreshFailure, largeParagraph, privacyBoundary, operationOrder, playerSwitch, captionPreference, lateShadow, inlineTags, reaction, regression, latency, bench: benchmark, lazy, revealedPanels, readingSettings, sidebar, delayedSidebar: () => sidebar(true), fling, late, recycle, empty, retarget, koreanTarget, fields, dynamic, repeated, areas, topics, interrupt, cachedRows, cacheBursts, churn, retry, retryClock, opening, partial, partialLong, partialStale, promote, crowded, addresses, summary, slowScroll, diskCache, childErrors, removedErrors, feedErrors, mirroredHeadings, inlineSpacing, reading, viewport, services, delayedSettings, toast, speed, position, panelPosition, feedback, contrast, memory, usage };
     // 导航到新文档，使每个场景独占顶层视口，避免滚动位置、脚本单例和计时器串扰。
     const suite = new URLSearchParams(location.search).get('suite');
     const key = 'verso-test-results';
@@ -1321,7 +2217,8 @@
     const cases = previous ? JSON.parse(previous) : [];
     const name = suite === null ? location.search.slice(1) : Object.keys(scenarios)[cases.length];
     try {
-      const metrics = await (Object.hasOwn(scenarios, name) ? scenarios[name] : regression)();
+      if (name && !Object.hasOwn(scenarios, name)) throw new Error('Unknown scenario. Choose ' + Object.keys(scenarios).join(', '));
+      const metrics = await scenarios[name || 'regression']();
       window.report = { results, metrics };
     } catch (error) {
       window.report = { results, error: String(error), stack: error.stack, state: statusOfPage(), calls: calls.length };

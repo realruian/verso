@@ -62,6 +62,7 @@
   $('#export-settings').addEventListener('click', async () => {
     report('');
     try {
+      await waitForModel();
       if (drafts.has('glossary') && !await saveGlossary()) throw new Error();
       const stored = await chrome.storage.local.get([...keys, 'subtitleEngine']);
       const preferences = snapshot(stored);
@@ -73,7 +74,7 @@
       const link = document.createElement('a');
       link.download = 'Verso-settings.json';
       link.href = URL.createObjectURL(blob);
-      try { link.click(); } finally { setTimeout(() => URL.revokeObjectURL(link.href), 1000); }
+      try { link.click(); report(tr('已请求下载，请检查浏览器下载记录。')); } finally { setTimeout(() => URL.revokeObjectURL(link.href), 1000); }
     } catch {
       report(tr('导出失败，请检查偏好设置后重试。'), true);
     }
@@ -81,13 +82,16 @@
 
   function review(preferences, reset = false) {
     report('');
-    pending = reset ? { ...preferences, cacheSites: '' } : preferences;
+    pending = reset ? { ...preferences, cacheSites: '', cachePending: true, captionSites: {} } : preferences;
     error.hidden = true;
     $('#confirm-title').textContent = tr(reset ? '恢复默认设置？' : '导入配置？');
     const details = [tr(reset
-      ? '将重置偏好，清空自定义译法并关闭跨会话缓存。保留本机的 API 地址和密钥。'
+      ? '将重置偏好，清空自定义译法和网站字幕记忆，并关闭跨会话缓存。保留本机的 API 地址和密钥。'
       : '将覆盖当前偏好和术语表。保留本机的 API 地址和密钥。')];
     if (!reset) {
+      const warning = glossaryStatus(preferences.glossary);
+      if (warning) details.push(warning);
+      if (incompatible(preferences.aiModel)) details.push(tr('当前模型与官方地址不兼容，请调整模型。'));
       if (preferences.subtitleOn) details.push(tr('会开启 YouTube 中文字幕并将字幕发送给所选服务。'));
     }
     $('#confirm-description').textContent = details.join('\n');
@@ -126,10 +130,12 @@
     apply.disabled = cancel.disabled = true;
     error.hidden = true;
     try {
-      // Prevent a late glossary save from overwriting the new preferences.
-      clearTimeout(glossaryTimer);
-      glossaryTimer = null;
-      await chrome.storage.local.set({ ...pending, engine: 'ai', subtitleEngine: 'ai' });
+      await replacePreferences({ ...pending, engine: 'ai', subtitleEngine: 'ai' });
+      if (pending.cachePending && !await confirmClear()) {
+        error.textContent = pendingWarning();
+        error.hidden = false;
+        return;
+      }
       confirm.close();
       reloadOptions();
     } catch {

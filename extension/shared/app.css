@@ -182,7 +182,6 @@ small { font-size: 12px; color: var(--quiet); font-weight: 400; }
     .choice select:open::picker(select) { animation: menu-in var(--duration-menu) var(--ease-enter); }
     @keyframes menu-in { from { opacity: 0; } }
   }
-  .choice :is(#model-options, #engine, #subtitle-engine, #subtitle) { --menu-width: 206px; }
   .choice #model-options { --menu-width: 232px; }
   .choice #target { --menu-width: 192px; }
   .choice option {

@@ -1,4 +1,3 @@
-# Private settings, credentials and signed builds
 config.local.*
 *.local.js
 .env
@@ -25,7 +24,6 @@ config.local.*
 *.sha256
 /dist/
 
-# Local tools and browser metadata
 .DS_Store
 Thumbs.db
 __pycache__/

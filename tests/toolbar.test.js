@@ -4,7 +4,6 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const { setImmediate: settle } = require('node:timers/promises');
 
-// 记录底板、前景色，并提供三个可检查的图标采样点。
 class Canvas {
   constructor(width) { this.width = width; }
   getContext() { return this; }
@@ -75,7 +74,7 @@ async function toolbar(settings = {}, session = {}) {
   return {
     ...worker.VersoToolbar, icons, tabIcons, opened, loads, startup, samples, writes, watching: () => watching,
     async surface(dark, overrides = {}) {
-      const sender = { tab: { id: 17 }, frameId: 0, url: 'https://www.youtube.com/watch?v=example', ...overrides };
+      const sender = { id: 'verso', tab: { id: 17 }, frameId: 0, url: 'https://www.youtube.com/watch?v=example', ...overrides };
       receive({ type: 'VERSO_TOOLBAR_SURFACE', dark }, sender, () => {});
       await settle();
     },

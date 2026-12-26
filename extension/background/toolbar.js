@@ -3,6 +3,7 @@
   const url = 'offscreen/scheme.html';
   const documentUrl = chrome.runtime.getURL(url);
 
+  const failed = () => globalThis.VersoTransport?.diagnose('icon');
   const sizes = [16, 20, 24, 32, 48];
   const frames = new Map();
   const tabs = new Map();
@@ -14,15 +15,13 @@
   const restored = (async () => {
     const saved = await chrome.storage.session?.get('toolbarTabs');
     for (const [id, dark] of saved?.toolbarTabs || []) tabs.set(id, { dark, step: null });
-  })().catch(() => {});
+  })().catch(failed);
 
   function remember() {
     const toolbarTabs = Array.from(tabs, ([id, state]) => [id, state.dark]);
-    chrome.storage.session?.set({ toolbarTabs }).catch(() => {});
+    chrome.storage.session?.set({ toolbarTabs }).catch(failed);
   }
 
-  // Light the three rays in reading order as real batches finish. Only the
-  // foreground changes, so the rounded tile stays solid at every scale.
   function illuminate(base, step, appearance) {
     const result = structuredClone(base);
     const tile = appearance.toolbarBackground && appearance.themeColor.slice(1).match(/../g).map(v => parseInt(v, 16));
@@ -72,11 +71,12 @@
     const last = tabs.get(tabId);
     if (!last && !changes.step && changes.dark == null) return;
     const state = { dark: null, step: 0, ...last, ...changes };
-    if (last?.dark === state.dark && last.step === state.step) return;
+    if (!last?.retry && last?.dark === state.dark && last.step === state.step) return;
+    state.retry = false;
     tabs.set(tabId, state);
     if (last?.dark !== state.dark) remember();
     await pending;
-    if (tabs.get(tabId) === state) await paint(tabId, state).catch(() => {}); // The tab can close during rendering.
+    if (tabs.get(tabId) === state) await paint(tabId, state).catch(() => { state.retry = true; failed(); }); // The tab can close during rendering.
   }
 
   globalThis.VersoToolbar = {
@@ -125,9 +125,9 @@
       frames.clear();
       await paint();
       if (repaintTabs && id === revision) {
-        await Promise.all(Array.from(tabs, ([id, state]) => paint(id, state).catch(() => {})));
+        await Promise.all(Array.from(tabs, ([id, state]) => paint(id, state).catch(() => { state.retry = true; failed(); })));
       }
-    }).catch(error => console.warn('Verso 工具栏图标更新失败', error.message));
+    }).catch(error => failed());
     return pending;
   }
 
@@ -135,6 +135,7 @@
     if (area === 'local' && keys.some(key => key in changes)) refresh();
   });
   chrome.runtime.onMessage.addListener((message, sender) => {
+    if (sender.id !== chrome.runtime.id) return;
     if (sender.url === documentUrl && message?.type === 'VERSO_SCHEME_CHANGED') refresh();
     // Aside can tint the toolbar independently for a YouTube theater tab.
     if (message?.type !== 'VERSO_TOOLBAR_SURFACE' || typeof message.dark !== 'boolean' ||

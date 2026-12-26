@@ -1,5 +1,3 @@
-// node --test tests/youtube.test.js
-// 加载独立的 YouTube 字幕模块，用可控时钟和播放器验证可见结果与请求。
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -22,6 +20,7 @@ function setup(path = '/watch?v=one') {
     fetch: async () => response(state.events),
     send: async ({ texts }) => ({ translations: texts.map(() => '你好。') }),
     track(query) { remember({ getEntries: () => [{ name: location.origin + '/api/timedtext?' + query }] }); },
+    elapse(ms) { now += ms; },
     async advance(ms = 100) { now += ms; tick(); await flush(); },
     get visible() { return document.adoptedStyleSheets.length ? line.textContent : null; },
     location, calls, downloads, notices, cancelled: []
@@ -41,7 +40,7 @@ function setup(path = '/watch?v=one') {
     classList: { contains: name => name === 'ytp-autohide' && state.autoHide },
     append(node) { node.parentElement = player; node.isConnected = true; }
   };
-  const document = {
+  const document = state.document = Object.assign(new EventTarget(), {
     title: 'Demo', adoptedStyleSheets: [],
     querySelector: (s) => s === '#movie_player' ? player : null,
     createElement(name) {
@@ -50,11 +49,18 @@ function setup(path = '/watch?v=one') {
       if (name === 'div') state.wrap ||= node;
       return node;
     }
-  };
+  });
   const window = {};
   state.api = vm.runInNewContext(moduleCode + '\nVersoYouTubeCaptions(globalThis)', {
     Verso, location, window, top: window, document, URL, URLSearchParams, AbortController, reducedMotion: state.motion,
-    setTimeout, clearTimeout, setInterval: (fn) => { tick = fn; }, clearInterval() {},
+    setTimeout, clearTimeout,
+    setInterval(fn, delay) {
+      assert.ok(!state.interval, 'One caption polling timer at a time');
+      tick = fn;
+      state.interval = delay;
+      return 1;
+    },
+    clearInterval() { state.interval = 0; },
     Date: { now: () => now },
     mountHost(player, host) { player.append(host); },
     toast: { show: msg => notices.push(msg), clearCaption: () => state.recovered++ },
@@ -81,6 +87,188 @@ function setup(path = '/watch?v=one') {
   state.api.start();
   return state;
 }
+
+test('隐藏标签页停表并让出原文，回到前台立即跟上新句，关闭后事件不可重启计时器', async () => {
+  const p = setup();
+  p.send = async ({ texts }) => ({translations: ['译' + texts[0]]});
+  p.text = 'First.';
+  await p.advance();
+  assert.equal(p.interval, 100);
+  assert.equal(p.visible, '译First.');
+  const visibility = hidden => {
+    p.document.hidden = hidden;
+    p.document.dispatchEvent(new Event('visibilitychange'));
+  };
+  visibility(true);
+  assert.equal(p.interval, 0);
+  assert.equal(p.visible, null);
+  p.text = 'Another line.';
+  p.document.dispatchEvent(new Event('playing'));
+  await flush();
+  assert.equal(p.calls.length, 1);
+  visibility(false);
+  await flush();
+  assert.equal(p.interval, 100);
+  assert.equal(p.visible, '译Another line.');
+  assert.equal(p.calls.length, 2);
+  p.api.pause();
+  visibility(false);
+  assert.equal(p.interval, 0);
+  p.api.start();
+  assert.equal(p.interval, 100);
+  p.api.hide();
+  visibility(false);
+  p.document.dispatchEvent(new Event('yt-navigate-finish'));
+  assert.equal(p.interval, 0);
+  assert.equal(p.visible, null);
+});
+
+test('YouTube 首页降频，进入视频不等下一轮检查，无导航事件也能发现换页', async () => {
+  const p = setup('/');
+  assert.equal(p.interval, 1000);
+  p.location.href = 'https://www.youtube.com/watch?v=one';
+  p.text = 'Starting playback.';
+  p.document.dispatchEvent(new Event('yt-navigate-finish'));
+  await flush();
+  assert.equal(p.interval, 100);
+  assert.equal(p.visible, '你好');
+  p.location.href = 'https://www.youtube.com/results?search_query=test';
+  await p.advance();
+  assert.equal(p.interval, 1000);
+  assert.equal(p.visible, null);
+  p.location.href = 'https://www.youtube.com/shorts/two';
+  p.text = 'New short.';
+  await p.advance(1000);
+  assert.equal(p.interval, 100);
+  assert.equal(p.calls.at(-1).texts[0], 'New short.');
+  assert.equal(p.visible, '你好');
+  p.api.hide();
+});
+
+test('回到前台时在途旧句不阻塞当前字幕，相同画面仍沿用原请求', async () => {
+  for (const changed of [true, false]) {
+    const p = setup();
+    const pending = [];
+    p.send = () => {
+      const task = Promise.withResolvers();
+      pending.push(task);
+      return task.promise;
+    };
+    p.text = 'First.';
+    await p.advance();
+    p.text = 'Second.';
+    await p.advance();
+    p.document.hidden = true;
+    p.document.dispatchEvent(new Event('visibilitychange'));
+    if (changed) {
+      p.video.currentTime = 30;
+      p.text = 'Third.';
+      p.send = async () => ({ translations: ['第三句'] });
+    }
+    p.document.hidden = false;
+    p.document.dispatchEvent(new Event('visibilitychange'));
+    await flush();
+    assert.equal(p.calls.length, changed ? 3 : 2);
+    assert.equal(p.cancelled.length, changed ? 2 : 0);
+    pending[0].resolve({ translations: ['第一句'] });
+    pending[1].resolve(changed ? { error: 'stale', status: 403 } : { translations: ['第二句'] });
+    await flush();
+    assert.equal(p.visible, changed ? '第三句' : '第二句');
+    assert.deepEqual(p.notices, []);
+    p.api.hide();
+  }
+});
+
+test('恢复显示时按实际对话上下文复用在途首句，只撤销无关请求并隔离迟到失败', async () => {
+  for (const elapsed of [5000, 100]) {
+    const p = setup();
+    const tasks = [];
+    p.send = () => {
+      const task = Promise.withResolvers();
+      tasks.push(task);
+      return task.promise;
+    };
+    p.text = 'First line.';
+    await p.advance();
+    p.text = 'Second line.';
+    await p.advance();
+    p.document.hidden = true;
+    p.document.dispatchEvent(new Event('visibilitychange'));
+    p.elapse(elapsed);
+    p.text = 'First line.';
+    p.document.hidden = false;
+    p.document.dispatchEvent(new Event('visibilitychange'));
+    const reuse = elapsed === 5000;
+    assert.equal(p.calls.length, reuse ? 2 : 3);
+    assert.deepEqual(p.cancelled, reuse ? [2] : [1, 2]);
+    if (!reuse) {
+      assert.equal(p.calls[2].context.previous, 'Second line.');
+      tasks[0].resolve({ translations: ['旧上下文'] });
+    }
+    tasks[1].resolve({ error: 'stale', status: 403 });
+    await flush();
+    assert.equal(p.visible, null);
+    assert.deepEqual(p.notices, []);
+    tasks[reuse ? 0 : 2].resolve({ translations: ['当前字幕'] });
+    await flush();
+    assert.equal(p.visible, '当前字幕');
+    await p.advance();
+    assert.equal(p.calls.length, reuse ? 2 : 3);
+    p.api.hide();
+  }
+});
+
+test('唤醒时清理旧句不会缩短字幕服务失败后的退避时间', async () => {
+  const p = setup();
+  const stale = Promise.withResolvers();
+  p.send = async () => p.calls.length === 1 ? stale.promise : { error: 'offline' };
+  p.text = 'First line.';
+  await p.advance();
+  p.text = 'Second line.';
+  await p.advance();
+  p.document.hidden = true;
+  p.document.dispatchEvent(new Event('visibilitychange'));
+  p.elapse(500);
+  p.text = 'Current line.';
+  p.send = async () => ({ translations: ['已恢复'] });
+  p.document.hidden = false;
+  p.document.dispatchEvent(new Event('visibilitychange'));
+  assert.deepEqual(p.cancelled, [1]);
+  stale.resolve({ error: 'stale', status: 403 });
+  await p.advance(2499);
+  assert.equal(p.calls.length, 2);
+  await p.advance(1);
+  assert.equal(p.calls.length, 3);
+  assert.equal(p.visible, '已恢复');
+  p.api.hide();
+});
+
+test('当前播放画面在画中画或全屏时不降频，其他媒体的展示不唤醒本播放器', async () => {
+  const p = setup();
+  const fire = name => p.document.dispatchEvent(new Event(name));
+  p.document.hidden = true;
+  p.document.pictureInPictureElement = p.video;
+  p.disabled = false;
+  p.text = 'Picture in picture.';
+  p.track('v=one&lang=en');
+  fire('visibilitychange');
+  assert.equal(p.interval, 100);
+  await p.advance();
+  assert.equal(p.clicks, 0);
+  assert.equal(p.downloads.length, 0);
+  assert.equal(p.calls.length, 0);
+  p.document.pictureInPictureElement = null;
+  fire('leavepictureinpicture');
+  assert.equal(p.interval, 0);
+  p.document.fullscreenElement = { contains: candidate => candidate === p.video };
+  fire('fullscreenchange');
+  assert.equal(p.interval, 100);
+  p.document.fullscreenElement = null;
+  p.document.pictureInPictureElement = {};
+  fire('enterpictureinpicture');
+  assert.equal(p.interval, 0);
+  p.api.hide();
+});
 
 test('字幕首次显示不滑入，控制栏显隐只做位移，减少动态效果时直接定位', async () => {
   const p = setup();
@@ -921,4 +1109,29 @@ test('暂停时编辑术语并遇到旧请求失败，不能每次轮询都重�
     assert.equal(p.visible, '新译法');
     p.api.hide();
   }
+});
+
+test('YouTube 按实际播放时间报告检测、未读到字幕、原生中文与已显示译文', async () => {
+  const p = setup();
+  assert.equal(p.api.status(), 'detecting');
+  p.video.paused = true;
+  await p.advance(90000);
+  assert.equal(p.api.status(), 'waiting');
+  p.video.currentTime = 800;
+  p.video.paused = false;
+  await p.advance();
+  assert.equal(p.api.status(), 'detecting');
+  for (let i = 0; i < 16; i++) { p.video.currentTime += .5; await p.advance(500); }
+  assert.equal(p.api.status(), 'empty');
+  p.text = '已有中文';
+  await p.advance();
+  assert.equal(p.api.status(), 'native');
+  assert.equal(p.calls.length, 0);
+  p.text = 'Late dialogue.';
+  await p.advance();
+  await p.advance();
+  assert.equal(p.visible, '你好');
+  assert.equal(p.api.status(), 'active');
+  p.api.hide();
+  assert.equal(p.api.status(), 'off');
 });
