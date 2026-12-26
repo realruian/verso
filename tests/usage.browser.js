@@ -78,9 +78,14 @@ async function usage(context, page, worker) {
   const before = await permissions();
   await page.route('**/*', route => {
     const body = fixture.get(route.request().url());
-    return body ? route.fulfill({ contentType: 'text/html', body }) : route.abort();
+    // A cross-origin child can use the browser's fallback encoding instead
+    // of inheriting the top document's meta charset.
+    return body ? route.fulfill({ contentType: 'text/html; charset=utf-8', body }) : route.abort();
   });
   await page.goto(origin + '/usage');
+  const childText = page.frameLocator('iframe').first().frameLocator('iframe').locator('p');
+  assert.deepEqual(await childText.evaluate(p => [p.ownerDocument.characterSet, p.textContent]),
+    ['UTF-8', '简体中文'], 'The nested frame must contain Chinese text already in the target language');
   await page.locator('#entry').fill('Private form input');
   const initial = await page.evaluate(() => {
     window.changes = 0;
