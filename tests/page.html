@@ -1436,7 +1436,7 @@
       check('更改许可域名后移除磁盘记录', reader() && !(await reader().read(['key0'])).key0);
     } finally { Date.now = clock; await VersoCache.clear(); }
 
-    for (const name of ['shared/glossary', 'background/validation', 'background/transport', 'background/providers']) {
+    for (const name of ['shared/glossary', 'background/validation', 'background/transport', 'background/terminology', 'background/providers']) {
       await load(name);
     }
     const network = window.fetch, sent = [];

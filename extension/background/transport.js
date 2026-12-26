@@ -123,9 +123,13 @@
     return writes;
   }
 
-  // 同一服务的网页共用一个限流窗口。字幕保留优先权，仍受服务总并发上限约束。
+  const maxWait = 10000;
+  const retryable = status => status === 429 || status === 408 || status >= 500;
+
+  // 同一服务的网页共用一个退避窗口。字幕保留优先权，仍受服务总并发上限约束。
   function limiter(size) {
-    let active = 0, nonCaptions = 0, capacity = size, successes = 0, resumeAt = 0, timer = 0;
+    let active = 0, nonCaptions = 0, capacity = size, successes = 0;
+    let generation = 0, resumeAt = 0, timer = 0;
     const waiting = new Set(), preloads = new Set(), captions = new Set();
 
     // Keep one slot for a cue that arrives after page work has already started.
@@ -153,13 +157,15 @@
       }
     }
 
-    const gate = async (task, { kind, signal, prefetch, priority } = {}) => {
+    const gate = async (task, options = {}) => {
+      const { kind, signal, prefetch, priority } = options;
       const current = connection;
       if (restore) await restore;
-      if (waiting.size + preloads.size + captions.size >= (prefetch ? 80 : 128)) throw blocked(429, 1000);
       signal?.throwIfAborted();
       const realtime = kind === 'subtitle';
       const available = realtime ? active < size : pageRoom() && !waiting.size && Date.now() >= resumeAt;
+      // A full *queue* cannot consume the free slot reserved for a live cue.
+      if (!available && waiting.size + preloads.size + captions.size >= (prefetch ? 80 : 128)) throw blocked(429, 1000);
       const claim = () => {
         active++;
         if (!realtime) nonCaptions++;
@@ -196,25 +202,35 @@
       });
       try {
         signal?.throwIfAborted();
-        if (current !== connection && kind !== 'test') throw new Error('连接已变更');
+        if (current !== connection) throw new Error('连接已变更');
         if (kind !== 'test' && current.status) throw blocked(current.status);
         const wait = Math.max(realtime ? current.captions : current.until, current.testUntil) - Date.now();
         if (kind !== 'test' && wait > 0) throw blocked(429, wait);
+        // Another response can impose a pause between granting a queued
+        // slot and resuming its promise. Release this claim in finally.
+        if (kind === 'page' && (Date.now() < resumeAt || active > capacity)) return gate(task, options);
+        const started = generation;
         const result = await task();
         if (current !== connection) return result;
         if ([401, 402, 403].includes(result.status) && kind !== 'test') current.status = result.status;
         if (result.status === 429 || result.retryAfterMs) {
           const until = Date.now() + result.wait;
-          if (realtime || result.wait > 10000) current.captions = Math.max(current.captions, until);
-          if (!realtime && result.wait > 10000) current.until = Math.max(current.until, until);
+          if (realtime || result.wait > maxWait) current.captions = Math.max(current.captions, until);
+          if (!realtime && result.wait > maxWait) current.until = Math.max(current.until, until);
         }
-        if (kind !== 'test') recordFailure(current, outcome(result));
-        if (kind === 'page' && result.status === 429) {
-          if (result.wait <= 10000) resumeAt = Math.max(resumeAt, Date.now() + result.wait);
-          capacity = 1;
+        const failure = kind !== 'test' && outcome(result);
+        if (kind !== 'test') recordFailure(current, failure);
+        if (kind === 'page' && (result.error || retryable(result.status))) {
+          // Share the wait across tabs, including new work and prefetches.
+          // Explicit throttling resumes with one request. Other transient
+          // failures halve concurrency, down to one during a burst.
+          if (result.wait > 0 && result.wait <= maxWait) resumeAt = Math.max(resumeAt, Date.now() + result.wait);
+          capacity = result.status === 429 || result.retryAfterMs ? 1 : Math.max(1, Math.floor(capacity / 2));
           successes = 0;
-        } else if (kind === 'page' && result.ok && capacity < size &&
+          generation++;
+        } else if (kind === 'page' && !failure && started === generation && capacity < size &&
                    Date.now() >= resumeAt && ++successes >= capacity) {
+          // A delayed success from before the failure says nothing about recovery.
           capacity = Math.min(size, capacity * 2);
           successes = 0;
         }
@@ -225,7 +241,7 @@
         drain();
       }
     };
-    gate.retryAt = () => resumeAt;
+    gate.retryAt = () => Math.max(resumeAt, connection.until, connection.testUntil);
     gate.reset = () => {
       connection = newConnection();
       draftPauses.clear();
@@ -265,7 +281,9 @@
         const saved = await savedProbe(config);
         const until = saved !== false ? current.testUntil : draftPauses.size && draftPauses.get(await draftId(config));
         const wait = until - Date.now();
-        if (current === connection && wait > 0) throw blocked(429, wait);
+        // Settings or draft lookup can outlive the credentials of this probe.
+        if (current !== connection) throw new Error('连接已变更');
+        if (wait > 0) throw blocked(429, wait);
       }
       let probe = 'ok', deadline = 0;
       try {
@@ -291,16 +309,6 @@
     }, { kind: 'test', signal: config.signal });
   }
 
-  const sleep = (ms, signal) => new Promise((resolve, reject) => {
-    signal?.throwIfAborted();
-    const cancel = () => { clearTimeout(timer); reject(signal.reason); };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', cancel);
-      resolve();
-    }, ms);
-    signal?.addEventListener('abort', cancel, { once: true });
-  });
-
   async function readJSON(response) {
     const limit = 2 * 1024 * 1024;
     if (Number(response.headers?.get('content-length')) > limit) throw new Error();
@@ -320,19 +328,23 @@
 
   async function fetchJSON(gate, url, init, label, options) {
     const { kind, signal } = options;
-    const retry = kind === 'page';
-    let delay = 800;
-    const once = async () => {
+    const owner = connection, retry = kind === 'page';
+    const networkRetries = 2, httpRetries = 3;
+    const once = async attempt => {
       signal?.throwIfAborted();
-      if (options.budget && --options.budget.remaining < 0) throw blocked(429);
-      const active = connection;
+      if (attempt && owner !== connection) throw new Error('连接已变更');
+      if (options.budget) {
+        if (options.budget.remaining <= 0) throw blocked(429);
+        options.budget.remaining--;
+      }
+      const delay = 800 * 2 ** attempt;
+      const timeout = AbortSignal.timeout(kind === 'subtitle' ? 6000 : 20000);
       let response;
       try {
-        const timeout = AbortSignal.timeout(kind === 'subtitle' ? 6000 : 20000);
         response = await fetch(url, { ...init, signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
       } catch (error) {
         signal?.throwIfAborted();
-        return { error };
+        return { error: timeout.aborted ? timeout.reason : error, wait: attempt < networkRetries ? delay : 0 };
       }
       if (!response.ok) {
         const header = String(response.headers?.get('retry-after') ?? '').trim();
@@ -342,41 +354,41 @@
           if (Number.isFinite(ms) && ms > 0) retryAfterMs = Math.ceil(ms);
         }
         response.body?.cancel?.().catch(() => {});
-        const wait = retryAfterMs || Math.ceil(delay * (1 + Math.random() * .2));
+        const backoff = response.status === 429 || attempt < httpRetries;
+        const wait = retryAfterMs || (backoff ? Math.ceil(delay * (1 + Math.random() * .2)) : 0);
         if (kind === 'test' && response.status === 429) retryAfterMs = wait;
         return { status: response.status, retryAfterMs, wait };
       }
       try { return { ok: true, data: await readJSON(response) }; }
       catch (error) {
         signal?.throwIfAborted();
-        if (kind !== 'test') recordFailure(active, error?.name === 'TimeoutError' ? 'timeout' : 'incomplete');
-        if (error?.name === 'TimeoutError') throw new Error(`${label}响应超时`);
+        // A 2xx body may already have been billed. Reduce concurrency on
+        // timeout but never replay the request just to read the body again.
+        if (timeout.aborted || error?.name === 'TimeoutError') {
+          return { error: timeout.aborted ? timeout.reason : error, wait: 0 };
+        }
+        if (kind !== 'test') recordFailure(owner, 'incomplete');
         throw new Error(`${label}返回的数据格式有误`);
       }
     };
     for (let attempt = 0; ; attempt++) {
       // 测速在计时前已经排队。普通请求每次只占用一次网络往返的名额。
-      const response = kind === 'test' ? await once() : await gate(once, options);
+      const response = kind === 'test' ? await once(attempt) : await gate(() => once(attempt), options);
       if (response.ok) return response.data;
       if ('error' in response) {
-        const { error } = response;
-        if (!retry || attempt >= 2) {
-          if (error?.name === 'TimeoutError') throw new Error(`${label}响应超时`);
-          throw new Error(`${label}连接失败，请检查网络或代理`);
-        }
-        await sleep(delay, signal);
-        delay *= 2;
-        continue;
+        if (retry && response.wait) continue;
+        if (response.error?.name === 'TimeoutError') throw new Error(`${label}响应超时`);
+        throw new Error(`${label}连接失败，请检查网络或代理`);
       }
-      const retryable = response.status === 429 || response.status === 408 || response.status >= 500;
-      if (!retry || !retryable || response.wait > 10000 || attempt >= 3) {
-        const { status, retryAfterMs } = response;
+      if (!retry || !retryable(response.status) || response.wait > maxWait || attempt >= httpRetries) {
+        const { status } = response;
+        // The page queue also backs off when the server omitted Retry-After.
+        const retryAfterMs = retry && status === 429 && owner === connection
+          ? Math.max(response.retryAfterMs, gate.retryAt() - Date.now()) : response.retryAfterMs;
         const message = status === 429 ? `${label}请求过于频繁，请稍后重试` : status === 401 || status === 403
           ? `${label}拒绝访问（${status}），请检查密钥` : `${label}暂时不可用（${status}）`;
         throw Object.assign(new Error(message), { status, retryAfterMs });
       }
-      if (response.status !== 429) await sleep(response.wait, signal);
-      delay *= 2;
     }
   }
 
@@ -391,11 +403,14 @@
       headers: { Authorization: `Bearer ${config.aiKey}`, 'Content-Type': 'application/json' },
       body
     }, 'AI 翻译', { kind, signal: config.signal, prefetch: config.prefetch, priority: config.priority, budget: config.budget });
+    // Some compatible services report billable work alongside an error.
+    if (!data?.error || data.usage) {
+      const purpose = kind === 'subtitle' || kind === 'test' ? kind : config.repair ? 'repair' : config.prefetch ? 'prefetch' : 'page';
+      await recordUsage(data?.usage, usageGroup(config.aiBase, params.model), purpose);
+    }
     // 服务端错误详情可能回显凭据，不能把原始消息带到网页状态栏。
     if (data?.error) throw Object.assign(new Error('AI 服务返回错误，请在设置中检查连接和模型'),
       { serviceCode: outcome({ ok: true, data }) });
-    const purpose = kind === 'subtitle' || kind === 'test' ? kind : config.repair ? 'repair' : config.prefetch ? 'prefetch' : 'page';
-    await recordUsage(data?.usage, usageGroup(config.aiBase, params.model), purpose);
     const text = data?.choices?.[0]?.message?.content;
     return typeof text === 'string' ? text : '';
   }
@@ -405,7 +420,7 @@
     async health() {
       await restore;
       const service = snapshot();
-      service.until = Math.max(service.until, aiGate.retryAt(), service.testUntil);
+      service.until = aiGate.retryAt();
       service.captions = Math.max(service.captions, service.testUntil);
       return { ...issues, service };
     },

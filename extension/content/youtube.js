@@ -285,7 +285,7 @@ globalThis.VersoYouTubeCaptions = function ({
     let end = first + 1;
     const limit = Math.min(index + MAX_CUES, cues.length);
     while (!cues[first].retried && end < limit && cues[end].start < until && needed(cues[end])) end++;
-    translateChunk(track, cues.slice(first, end), cues[first - 1]);
+    translateChunk(track, cues.slice(first, end), first);
   }
 
   function defer(error) {
@@ -312,15 +312,26 @@ globalThis.VersoYouTubeCaptions = function ({
     }
   }
 
-  function translateChunk(current, part, previous) {
+  function translateChunk(current, part, first) {
     const run = generation;
     const requestId = ++serial;
     const started = Date.now();
     for (const cue of part) cue.pending = true;
     current.jobs.set(requestId, part);
     const context = videoContext();
-    if (engine === 'ai' && (previous?.pending || previous?.tr) && part[0].start - previous.end < 1500) {
-      context.previous = previous.text.slice(-120);
+    if (engine === 'ai') {
+      // Retain actual timeline boundaries inside a batch, including a blank
+      // hint after a pause. Do not pull in a line skipped during a seek.
+      const adjacent = (previous, cue) => (previous?.pending || previous?.tr) &&
+        previous.end <= cue.start && cue.start - previous.end < 1500 ? previous.text : '';
+      const hints = part.map((cue, index) => {
+        const i = first + index;
+        const prior = adjacent(current.cues[i - 1], cue);
+        const earlier = prior && adjacent(current.cues[i - 2], current.cues[i - 1]);
+        return VersoVideoTracks.dialogueHint(cue.text, prior, earlier);
+      });
+      if (part.length > 1) context.previousLines = hints;
+      else if (hints[0]) context.previous = hints[0];
     }
     Promise.resolve(send({ type: 'VERSO_TRANSLATE_TEXTS', requestId, target: language, engine, kind: 'subtitle', context, texts: part.map((cue) => escapeHTML(cue.text)) }))
       .then((response) => {
@@ -409,19 +420,37 @@ globalThis.VersoYouTubeCaptions = function ({
   }
 
   function observeLive(text, rollup, now) {
+    // A caption layer may be emptied between frames. Hide it immediately,
+    // but keep the preceding turn until the dialogue actually breaks.
+    if (!text && !rollup && !live.rollup) {
+      live.beforeGap ||= live.last;
+      live.last = '';
+      return;
+    }
+    if (live.beforeGap) {
+      if (now - live.seenAt < 1500 || (watchedVideo.paused && watchedVideo.currentTime === live.lastTime)) {
+        live.last = live.beforeGap;
+      }
+      live.beforeGap = '';
+    }
     if (aiStale && !track && text && text !== live.last) {
       startLive();
       aiStale = false;
     }
-    if (text !== live.last) {
-      live.previous = engine === 'ai' && !rollup && live.last && now - live.seenAt < 1500 &&
-        (live.cache.has(live.key) || live.pending.has(live.key)) ? live.last.slice(-120) : '';
+    const elapsed = watchedVideo.currentTime - live.lastTime;
+    if (text !== live.last || (live.previous && Math.abs(elapsed) >= 2.5)) {
+      live.previous = engine === 'ai' && !rollup && !live.rollup && live.last &&
+        elapsed >= 0 && elapsed < 2.5 && now - live.seenAt < 1500 &&
+        (live.cache.has(live.key) || live.pending.has(live.key))
+        ? VersoVideoTracks.dialogueHint(text, live.last, live.previous) : '';
       live.key = live.previous ? live.previous + '\0' + text : text;
       live.last = text;
       live.changedAt = now;
       live.empty = live.retryAt = 0;
     }
+    live.rollup = rollup;
     live.seenAt = now;
+    live.lastTime = watchedVideo.currentTime;
   }
 
   // 滚动字幕即使连续更新也定期取样，避免永远等不到停顿。只沿用仍在画面里的前半句。
@@ -655,11 +684,10 @@ globalThis.VersoYouTubeCaptions = function ({
       suspended = false;
       if (live.pending.size) {
         const { text, rollup } = readCaptions(playerEl);
-        if (text !== live.last) {
-          // The first of two pending lines may be visible again. Compute the
-          // same context key as normal playback before releasing either slot.
-          const previous = live;
-          observeLive(text, rollup, Date.now());
+        // The same words can be a different reply after a timeline jump.
+        const previous = live, oldKey = live.key;
+        observeLive(text, rollup, Date.now());
+        if (previous !== live || oldKey !== live.key) {
           cancelLive(previous, previous === live ? live.key : undefined);
           live.latest = null;
           if (!live.backoff) live.nextRequest = 0;

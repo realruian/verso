@@ -607,7 +607,11 @@ test('来源、消息字段、文档、计数或批次非法时，拒绝且不�
   }
   for (const fields of [{ target: 'missing' }, { texts: [null] }, { texts: ['a'.repeat(32769)] }, { texts: [] },
     { requestId: -1 }, { revision: -1 }, { revision: '1' }, { revision: 1.5 },
-    { kind: 'subtitle', prefetch: true }, { context: { labels: [1] } }, { tabId: 7 }]) {
+    { kind: 'subtitle', prefetch: true }, { context: { labels: [1] } }, { tabId: 7 },
+    { context: { neighbors: ['x'.repeat(161)] } }, { context: { neighbors: [null] } },
+    { context: { neighbors: ['', ''] } }, { context: { neighbors: [] } },
+    { kind: 'subtitle', context: { neighbors: ['Before: wrong channel'] } },
+    { memory: {} }, { context: { memory: {} } }]) {
     await reject({ ...translate, ...fields });
   }
   for (const type of ['VERSO_START', 'VERSO_CLEAR_CACHE', 'VERSO_TEST_AI', 'VERSO_SAVE_SUBTITLE', 'VERSO_POPUP_SETTINGS']) {
@@ -1088,4 +1092,44 @@ test('后台恢复后嵌套跨域页仅抵扣自身父级，未授权、旧代�
   await progress(6, { ...done, mode: 'idle' });
   assert.deepEqual(await read(), [1, 'partial']);
   assert.equal(latest().nestedBlocked, 1);
+});
+
+test('3.0 正文术语记忆限于经过确认的文档，切换原文与改词时保留，导航和连接变化时重建', async () => {
+  const { receive, send, calls, changed, providers, updated } = extension();
+  const actual = [];
+  providers.translate = async (_, __, ___, { memory }) => {
+    actual.push(memory);
+    return { translations: ['译'] };
+  };
+  const command = async (type, extra) => {
+    assert.ok((await send({ type, tabId: 17, ...extra })).ok);
+    return calls.findLast(c => c.message?.type === (type === 'VERSO_START' ? 'VERSO_TRANSLATE' : type)).message;
+  };
+  const start = () => command('VERSO_START', { target: 'zh-CN' });
+  const translate = async ({ operationId, revisions }, sender = {}) => {
+    const message = { type: 'VERSO_TRANSLATE_TEXTS', operationId, texts: ['Hello'],
+      context: { neighbors: ['Before: A line.'] }, revision: Math.max(revisions.connection, revisions.glossary) };
+    const result = await new Promise(reply => receive(message, {
+      frameId: 0, tab: { id: 17, incognito: false }, ...sender
+    }, reply));
+    assert.deepEqual([...result.translations], ['译']);
+    return actual.at(-1);
+  };
+  const first = await start();
+  const a = await translate(first);
+  assert.ok(a);
+  assert.equal(await translate(first, { tab: { id: 17, incognito: true } }), undefined);
+  assert.equal(await translate(first, { tab: { id: 17 } }), undefined);
+  assert.equal(await translate(first, { frameId: 3 }), undefined);
+  await command('VERSO_SET_MODE', { mode: 'original' });
+  const resume = await command('VERSO_SET_MODE', { mode: 'translated' });
+  assert.equal(await translate(resume), a);
+  await changed.fire({ glossary: { newValue: 'Different = 其他' } }, 'local');
+  assert.equal(await translate(await start()), a);
+  await changed.fire({ aiKey: { newValue: 'fixture' } }, 'local');
+  const b = await translate(await start());
+  assert.ok(b && b !== a);
+  await updated.fire(17, { status: 'loading' });
+  const c = await translate(await start());
+  assert.ok(c && c !== b);
 });

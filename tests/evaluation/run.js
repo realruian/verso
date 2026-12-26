@@ -118,7 +118,7 @@ function provider(config, fetch) {
   };
   context.self = context;
   vm.createContext(context);
-  for (const name of ['shared/languages.js', 'shared/glossary.js', 'shared/inline.js', 'background/validation.js', 'background/transport.js', 'background/providers.js']) {
+  for (const name of ['shared/languages.js', 'shared/glossary.js', 'shared/inline.js', 'background/validation.js', 'background/transport.js', 'background/terminology.js', 'background/providers.js']) {
     const file = path.join(__dirname, '../../extension', name);
     vm.runInContext(fs.readFileSync(file, 'utf8'), context, { filename: name });
   }

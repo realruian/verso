@@ -75,6 +75,7 @@
   let prefetchAfter = 0;
   let prefetchTimer = 0;
   let stale = false;
+  let termsOnly = false;
   let pageRevision = 0;
   let captionRevisions = { connection: 0, glossary: 0, preset: 0 };
   let target = '';
@@ -230,7 +231,7 @@
       ...(needsRefresh && { needsRefresh: true }),
       hasFrames: window === top && window.length > 0, directCrossOrigin, ...(framePath && { framePath }),
       mode: stale ? 'stale' : mode, total, sourceChars, queued, completed, failed, deferred, target, display, scope, operationId, blockedFrames,
-      canRestore: active() && (completed > 0 || [...refreshing].some(unit => ready(unit) && mounted(unit))),
+      canRestore: active() && (completed > 0 || (termsOnly && marked) || [...refreshing].some(unit => ready(unit) && mounted(unit))),
       retryAt: !stale && mode === 'error' && lastErrorCode === 'limited' ? retryAt : 0,
       completion: stale || mode !== 'translated' ? '' : !total ? (sameLanguage ? 'none' : 'empty')
         : deferred || (scope === 'lazy' && busy) ? 'visible' : 'full',
@@ -472,7 +473,12 @@
 
   function commitTouched(changedRegions) {
     // 站点可能只更新小标题而复用整组按钮。仅复核曾经使用过区域语境的控件。
-    for (const { anchor } of touched) {
+    for (const unit of touched) {
+      const { anchor } = unit;
+      // A site may replace just a heading (or the preceding reply) and
+      // reuse a paragraph. Recheck only its direct dependent, not the list.
+      if (unit.kind === 'text' && /^(p|h[2-6])$/.test(anchor.localName) &&
+          !sameSource(unit, proseSources.get(unit))) checkDependent(anchor.nextElementSibling);
       const region = anchor.parentElement;
       if (!controlRegions.has(region) || region.firstElementChild !== anchor || !anchor.matches(headingSelector)) continue;
       (changedRegions ??= new Set()).add(region);
@@ -484,7 +490,8 @@
     if (contextDirty) refreshContext();
     for (const unit of touched) {
       // 站内跳转有时复用同一个文本节点。只重新检查被站点改写或挂回的部分。
-      if (unit.state === DONE && (unit.topicVersion !== topicVersion || unit.area !== controlArea(unit))) invalidate(unit);
+      if (unit.state === DONE && (unit.topicVersion !== topicVersion || unit.area !== controlArea(unit) ||
+          proseMoved(unit))) invalidate(unit);
       if (unit.state) measureUnit(unit, true);
       unit.invalidated = false;
       repaintQueue.add(unit);
@@ -701,10 +708,71 @@
     return visible(el);
   }
 
-  function segmentOf(parts, area = '') {
+  // Scope prose to sibling paragraphs in the same reading area. Read only
+  // original records that have already been admitted by the normal queue.
+  // Never walk a parent for text, look ahead to an unrequested paragraph, or
+  // include inline code, drafts, controls or the extension's own rendering.
+  let proseSources = new WeakMap();
+  const nonProse = UI_AREA + ',form,fieldset,dialog,aside,footer,header,table,li,dl,[role="list"],[role="listitem"],[role="grid"],[role="textbox"],[role="feed"]';
+  const continuation = /^(?:(?:it|its|this|that|these|those|they|their|he|his|she|her|however|instead|otherwise|therefore|then|but|so)\b|这|那|他|她|它|该|因此|然而|これ|それ|しかし|그것)/iu;
+  const shortTerm = /^(?:(?:the|an?)\s+)?[\p{L}\p{M}'’-]{2,24}[.?!。！？]?$/iu;
+  const actionLabel = /^(?:(?:read|learn|show|view|see|load) (?:more|less|all|details)|查看更多|展开全文|加载更多)[.…→]?$/iu;
+  function excerpt(text, start = false, limit = 152) {
+    const edge = start ? text.slice(0, limit) : text.slice(-limit);
+    return edge.replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/g, '').replace(/\s+/g, ' ').trim();
+  }
+
+  function sameSource(unit, stamp) {
+    return stamp && stamp.version === unit.version && stamp.topic === topicVersion && stamp.target === target;
+  }
+
+  function checkDependent(anchor) {
+    const next = textUnits.get(anchor);
+    if (next?.state === DONE && proseSources.get(next)?.before) touched.add(next);
+  }
+
+  function proseContext(unit, first) {
+    const { anchor, records } = unit;
+    if (unit.kind !== 'text' || anchor.localName !== 'p' || actionLabel.test(first)) return '';
+    const previous = anchor.previousElementSibling;
+    const source = textUnits.get(previous);
+    const stamp = proseSources.get(source);
+    if (!sameSource(source, stamp) || !source.records.length || source.records.length > 12) return '';
+    // Short prose by itself is not a reason to resend the previous line.
+    // Keep repeated rows and independent statements eligible for deduplication.
+    const section = previous.localName !== 'p';
+    const reply = first.length <= 80 && /[?？؟]["'”’」]?\s*$/.test(source.records.at(-1).source.slice(-16));
+    // A referent can also sit inside a short clause ("Turn it down.") or be
+    // implicit in a definite noun ("The crane was back."). Don't turn a
+    // numbered list or a repeated call to action into one request per row.
+    const reference = first.length <= 64 && !/\p{N}/u.test(first) &&
+      /[.?!。！？]["'”’」]?$/u.test(first) &&
+      /\b(?:it|them|him|her|the|this|those|these|we|our|that)\b|これ|それ|彼[女ら]?|그것/iu.test(first);
+    if (!section && !reply && !continuation.test(first) && !shortTerm.test(first) && !reference) return '';
+    if (!anchor.closest('article,main,section,[role="article"],[role="main"]') || anchor.closest(nonProse) ||
+        records.some(r => r.keep || r.node.parentElement?.closest('a,button,label,[role="link"],[role="button"]'))) return '';
+    if (!mounted(source) || previous.closest(nonProse) || source.records.some(r =>
+      r.keep || !previous.contains(r.node) || !permitted(r) || invisible(r.node.parentElement) ||
+      r.node.parentElement?.closest('a,button,label,[role="link"],[role="button"]'))) return '';
+    const text = excerpt(source.records.map(r => excerpt(r.source, section)).join(' '), section, 104);
+    if (!text || text === first || /@|https?:\/\//i.test(text) || /^(?:[\p{L}\p{M}]+\s+|#)\p{N}+[.:]?$/u.test(text)) return '';
+    if (!section && text.length < 48 && !/[.?!。！？؟…]["'”’」]?$/.test(text)) return '';
+    return (section ? 'Section: ' : 'Before: ') + text;
+  }
+
+  // Frameworks can move a translated paragraph to a different section
+  // without changing a single text node. Re-evaluate it only on reuse.
+  function proseMoved(unit) {
+    const stamp = proseSources.get(unit);
+    return stamp && unit.anchor.localName === 'p' && unit.records.length &&
+      stamp.before !== proseContext(unit, cleanText(unit.records[0]));
+  }
+
+  function segmentOf(parts, area = '', neighbor = '') {
     const html = parts.length === 1 ? escapeHTML(parts[0].piece) : parts.map((part, index) =>
       `<a i=${index}${part.record.keep ? ' class="notranslate"' : ''}>${escapeHTML(part.piece)}</a>`).join('');
-    return { parts, html, key: area ? area + '\0' + html : html, area };
+    const key = neighbor ? '\0' + neighbor.length + ':' + neighbor + html : area ? area + '\0' + html : html;
+    return { parts, html, key, area, neighbor };
   }
 
   function piecesOf(record) {
@@ -735,7 +803,19 @@
     }
     if (current.length) segments.push(current);
     unit.area = controlArea(unit);
-    return segments.map(parts => segmentOf(parts, unit.area));
+    // The first screen may promote the lead ahead of its section. Retain
+    // that absence of context when only the glossary is being refreshed.
+    const prior = proseSources.get(unit);
+    const before = sameSource(unit, prior) && !prior.before && !refreshing.has(unit)
+      ? '' : proseContext(unit, segments[0][0].piece);
+    const split = segments.length > 1 && unit.kind === 'text' && unit.anchor.localName === 'p' &&
+      !unit.anchor.closest(nonProse) && !unit.records.some(r => r.keep);
+    return segments.map((parts, i) => {
+      let neighbor = before;
+      if (split && i) neighbor = 'Before: ' + excerpt(segments[i - 1].at(-1).piece);
+      else if (split && !neighbor) neighbor = 'After: ' + excerpt(segments[1][0].piece, true);
+      return segmentOf(parts, unit.area, neighbor);
+    });
   }
 
   // Only promote an introduction that is already in the observable prefetch
@@ -746,7 +826,7 @@
       const tag = unit.anchor.localName;
       if (unit.kind === 'title') titles.push(unit);
       else if (unit.kind === 'text' && tag === 'h1') headings.push(unit);
-      else if (unit.kind === 'text' && /^(p|blockquote|h[234])$/.test(tag)) prose.push(unit);
+      else if (unit.kind === 'text' && /^(p|blockquote|h[2-6])$/.test(tag)) prose.push(unit);
       else rest.push(unit);
     }
     now.clear();
@@ -774,6 +854,13 @@
       if (size([...header, lead]) <= 420) return [[...header, lead]];
     }
     return [header, [lead]];
+  }
+
+  function waitForPositions() {
+    warmup = new Set(['near', 'view']);
+    warmupScroll = null;
+    clearTimeout(warmupTimer);
+    warmupTimer = setTimeout(recoverViewport, 180);
   }
 
   // Background tabs may not receive IntersectionObserver's first callback.
@@ -839,6 +926,11 @@
         }
         queue.delete(unit);
         setUnitState(unit, INFLIGHT);
+        if (unit.kind === 'text' && /^(p|h[2-6])$/.test(unit.anchor.localName)) {
+          const first = segments[0].neighbor;
+          const before = first.startsWith('After: ') ? '' : first;
+          proseSources.set(unit, { version: unit.version, topic: topicVersion, target, before });
+        }
         batch.prefetch = !focus && set !== now;
         items.push({ unit, segments, version: unit.version, topic: topicVersion });
         if (fresh) { batch.fresh = true; return batch; }
@@ -1003,7 +1095,9 @@
           }
           if (end === offset) throw new Error('译文格式超限');
           const part = unique.slice(offset, end);
-          const topic = part.some(s => s.area) ? { ...context, labels: part.map(s => s.area) } : context;
+          const topic = { ...context };
+          if (part.some(s => s.area)) topic.labels = part.map(s => s.area);
+          if (part.some(s => s.neighbor)) topic.neighbors = part.map(s => s.neighbor);
           if (offset) batch.requestId = ++pageSerial;
           batch.offset = offset;
           batch.partLength = part.length;
@@ -1074,7 +1168,8 @@
         setUnitState(unit, 0);
         continue;
       }
-      if (topic !== topicVersion || unit.version !== version || unit.area !== controlArea(unit)) {
+      if (topic !== topicVersion || unit.version !== version || unit.area !== controlArea(unit) ||
+          (proseSources.get(unit)?.before && proseMoved(unit))) {
         setUnitState(unit, 0);
         if (active()) enqueue(unit);
         continue;
@@ -1361,7 +1456,7 @@
 
   function startFeedback(unit) {
     const el = unit.anchor;
-    if (unit.kind !== 'text' || feedback.has(unit) || reducedMotion?.matches ||
+    if (unit.kind !== 'text' || ready(unit) || feedback.has(unit) || reducedMotion?.matches ||
         !el.animate || !('maskPosition' in el.style) || !el.matches(prose + ',div')) return;
     const entry = {};
     feedback.set(unit, entry);
@@ -2162,6 +2257,11 @@
     applySettings(options);
     const targetChanged = options.target !== target;
     if (stale || targetChanged) {
+      // A terminology change still needs an explicit translation action.
+      // Keep the previous rendering while the worker checks per-item matches.
+      // A different service or language always starts with the source text.
+      if (!termsOnly || targetChanged) proseSources = new WeakMap();
+      termsOnly = termsOnly && !targetChanged && active();
       pageDelay = 0;
       stale = false;
       stopPageRequests();
@@ -2175,6 +2275,7 @@
         // 已译段落不再追踪位置。重新观察后等浏览器更新可见范围，避免先翻旧首屏。
         if (released.has(unit.anchor)) waitForViewport = true;
         setUnitState(unit, 0);
+        if (termsOnly && unit.topicVersion === topicVersion && ready(unit)) continue;
         unit.flow = null;
         for (const record of unit.records) record.translated = null;
       }
@@ -2207,12 +2308,7 @@
     refreshContext();
     touched.clear();
     for (const unit of units) enqueue(unit);
-    if (waitForViewport && watchers.size) {
-      warmup = new Set(['near', 'view']);
-      warmupScroll = null;
-      clearTimeout(warmupTimer);
-      warmupTimer = setTimeout(recoverViewport, 180);
-    }
+    if (waitForViewport && watchers.size) waitForPositions();
     schedulePump();
     if (!firstScan && !recheckLanguage) paintAll();
     report(true);
@@ -2266,6 +2362,28 @@
     setVideo(videoAllowed);
     // 对照原文只恢复已译内容和中断的队列。失败项保留到用户明确重试。
     for (const unit of units) if (unit.state === 0) enqueue(unit);
+    // A shorter original can move unread paragraphs into the prefetch zone.
+    // Recheck just these candidates after restoring the translation. A slow
+    // redraw can otherwise leave a stale position in the very next request.
+    if (scope === 'lazy' && (now.size || hot.size)) {
+      const anchors = new Set();
+      for (const queue of [now, hot]) for (const unit of queue) {
+        if (unit.kind === 'title') continue;
+        anchors.add(unit.anchor);
+        if (unit.proxied) anchors.add(unit.proxied);
+        unit.view = unit.near = false;
+        place(unit);
+      }
+      if (anchors.size) {
+        waitForPositions();
+        for (const anchor of anchors) {
+          intersection.unobserve(anchor);
+          viewport.unobserve(anchor);
+          intersection.observe(anchor);
+          viewport.observe(anchor);
+        }
+      }
+    }
     report(true);
     toast.show('已显示译文', 'busy', true);
     schedulePump();
@@ -2427,7 +2545,10 @@
         }
         if (TRANSLATION_FLAGS.includes(name)) {
           if (name === 'translate' && (el === document.documentElement || el === document.body)) continue;
-          if (ignored(el, true)) releaseSubtree(el);
+          if (ignored(el, true)) {
+            checkDependent(el.nextElementSibling);
+            releaseSubtree(el);
+          }
           else queueRoot(el);
           continue;
         }
@@ -2465,6 +2586,10 @@
           queueRoot(node);
         }
         if (mutation.removedNodes.length) {
+          if (!mutation.addedNodes.length) {
+            const next = mutation.nextSibling;
+            checkDependent(next?.nodeType === 1 ? next : next?.nextElementSibling);
+          }
           // 纯数字计数器可能长期没有相邻正文，不让旧数字挂在仍存活的块上。
           const early = leadingNumbers.get(blockOf(mutation.target));
           if (early) for (const node of early) if (!node.isConnected) early.delete(node);
@@ -2500,7 +2625,7 @@
       if (pruneCandidates.size >= 256) {
         clearTimeout(pruneTimer);
         pruneTimer = setTimeout(prune, 0);
-      } else if (!pruneTimer) pruneTimer = setTimeout(prune, 3000);
+      } else if (!pruneTimer) pruneTimer = setTimeout(prune, 1000);
     }
   }
 
@@ -2682,8 +2807,11 @@
     }
     if (mode !== 'idle') report();
   }
-  function markStale() {
-    if (stale || mode === 'idle') return;
+  function markStale(onlyTerms = false) {
+    if (mode === 'idle') return;
+    // Never downgrade an earlier connection change after a glossary edit.
+    termsOnly = onlyTerms && (!stale || termsOnly);
+    if (stale) return;
     stale = true;
     stopPageRequests();
     toast.hide();
@@ -2714,7 +2842,7 @@
     const pageAIChanged = revisions ? ui.pageRevision(revisions, target) > pageRevision
       : aiChanged || (presetChanged && target === 'zh-CN');
     // 保留现有视图，停止旧队列。只有下次主动翻译，才把网页发给新服务。
-    if (pageAIChanged) markStale();
+    if (pageAIChanged) markStale(revisions ? revisions.connection <= pageRevision : !connectionChanged);
     if (mode === 'idle' && changes.target?.newValue) target = changes.target.newValue;
     const subtitleEngine = changes.subtitleEngine && 'ai';
     const subtitleAIChanged = aiChanged || (presetChanged && subtitleTarget() === 'zh-CN');
@@ -2755,7 +2883,7 @@
       coveredFrames = nestedBlocked = 0;
       if (request.revisions) {
         const next = ui.pageRevision(request.revisions, request.target || target);
-        if (next !== pageRevision) markStale();
+        if (next !== pageRevision) markStale(next > pageRevision && request.revisions.connection <= pageRevision);
         if (request.mode === 'translated' || (request.type === 'VERSO_TRANSLATE' && !request.retryOnly)) pageRevision = next;
       }
       toast.beginOperation(request.retryOnly);

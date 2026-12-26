@@ -1,4 +1,4 @@
-importScripts('../shared/languages.js', '../shared/glossary.js', '../shared/inline.js', 'validation.js', 'transport.js', 'cache.js', 'providers.js');
+importScripts('../shared/languages.js', '../shared/glossary.js', '../shared/inline.js', 'validation.js', 'transport.js', 'cache.js', 'terminology.js', 'providers.js');
 importScripts('../shared/appearance.js', 'toolbar.js');
 
 // tabId -> Map(frameId -> 内容脚本上报的状态)。Service Worker 被回收后会丢失，
@@ -197,9 +197,20 @@ async function translate(message, sender) {
             }
           });
       } : null;
+    // Never accept a document identity from the page. Switching between
+    // views can change the operation ID without changing the document.
+    const op = operations.get(tabId);
+    let memory;
+    if (kind === 'page' && sender.tab?.incognito === false && source && op &&
+        op.operationId === message.operationId && op.documents.get(sender.frameId) === source) {
+      op.terms ??= new Map();
+      const frame = sender.frameId;
+      if (op.terms.get(frame)?.source !== source) op.terms.set(frame, { source });
+      memory = op.terms.get(frame);
+    }
     return await VersoProviders.translate(message.texts, message.target, message.context,
       { engine: message.engine, kind, fresh: message.fresh === true, signal: controller.signal, prefetch: !!priority, priority, onPartial,
-        expectedService: kind === 'page' ? operations.get(tabId)?.service : undefined,
+        memory, expectedService: kind === 'page' ? op?.service : undefined,
         privateTab: !!sender.tab?.incognito, cacheSite: kind === 'page' ? cacheSite(sender) : '' });
   } finally {
     clearTimeout(deadline);
@@ -339,7 +350,8 @@ let serial = 0;
 function begin(tabId) {
   const started = Date.now();
   const operationId = serial = Math.max(started, serial + 1);
-  const op = { tabId, started, operationId, documents: new Map(), pending: new Map(), attachments: new Set() };
+  const op = { tabId, started, operationId, terms: operations.get(tabId)?.terms,
+    documents: new Map(), pending: new Map(), attachments: new Set() };
   operations.set(tabId, op);
   return op;
 }
@@ -645,6 +657,7 @@ chrome.storage.onChanged.addListener(async (changes, area) => {
     if (connection) op.service = undefined;
     if ((changes.target && changes.target.newValue !== op.target) || invalidates(op.command?.target || op.target)) {
       op.cancelled = true;
+      if (connection || changes.target || presetChanged) op.terms = undefined;
       op.pending.clear();
     }
   }
@@ -730,9 +743,11 @@ function validTexts(m) {
   const c = m.context;
   if (c === undefined) return true;
   const keys = m.kind === 'subtitle' ? ['title', 'host', 'previous', 'previousLines']
-    : ['title', 'host', 'heading', 'description', 'labels', 'traditional'];
+    : ['title', 'host', 'heading', 'description', 'labels', 'neighbors', 'traditional'];
   return only(c, keys) && Object.entries(c).every(([key, value]) =>
-    key === 'traditional' ? typeof value === 'boolean' : ['labels', 'previousLines'].includes(key)
+    key === 'traditional' ? typeof value === 'boolean' : key === 'neighbors'
+      ? Array.isArray(value) && value.length === m.texts.length && value.every(s => small(s) && s.length <= 160)
+      : ['labels', 'previousLines'].includes(key)
       ? Array.isArray(value) && value.length === m.texts.length && value.every(small) : small(value));
 }
 

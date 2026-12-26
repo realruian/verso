@@ -1,7 +1,7 @@
 # Verso 隐私说明 · Privacy notice
 
-适用于 Verso 2.9.0。英文版见下方。
-Applies to Verso 2.9.0. English follows below.
+适用于 Verso 3.0.0。英文版见下方。
+Applies to Verso 3.0.0. English follows below.
 
 ## 哪些内容会离开浏览器
 
@@ -11,8 +11,9 @@ Verso 在浏览器里提取文字，直接向你选择的翻译服务发出请�
 | --- | --- |
 | 翻译网页 | 当前网页及可访问的嵌入页面中待译的文字和目标语言会发给所选服务。文字可能包括标题、正文、行内标记、按钮文字、图片替代文字、提示文字及输入框占位符。即使跳过输入框和可编辑区，页面显示的私人消息、订单和账户资料仍可能被选中。 |
 | 随滚动翻译 | 会预取视口附近的内容，也会处理动态加载的文字。关闭此选项后，翻译范围扩大到整页。 |
-| 开启中文字幕 | 字幕默认关闭。开启后，Verso 读取播放器字幕，并可能向 YouTube 同站点请求已有字幕轨。播放中可能将后续字幕分批发送给所选服务。暂停后，原生 TextTrack 仅为当前显示的字幕发起新翻译，已发出的请求仍可能计费。自 2.4.7 起，AI 请求可能附带上一句字幕的末尾片段（最多 120 个 UTF-16 码元），用于理解对话。YouTube 会记住开关，在后续视频中自动生效。其他播放器默认按当前页开启。主动记住站点后，扩展可在已授权站点及选定的嵌入来源自动加载播放器脚本。Verso 不采集麦克风、音频或视频画面。 |
+| 开启中文字幕 | 字幕默认关闭。开启后，Verso 读取播放器字幕，并可能向 YouTube 同站点请求已有字幕轨。播放中可能将后续字幕分批发送给所选服务。暂停后，原生 TextTrack 仅为当前显示的字幕发起新翻译，已发出的请求仍可能计费。AI 请求可能附带紧邻的上句。遇到简短追问时可再向前参考一句。两句合计最多 120 个 UTF-16 码元。YouTube 会记住开关，在后续视频中自动生效。其他播放器默认按当前页开启。主动记住站点后，扩展可在已授权站点及选定的嵌入来源自动加载播放器脚本。Verso 不采集麦克风、音频或视频画面。 |
 | 使用 AI | 密钥、模型、翻译指令和文字发到配置的服务地址。还可能包含页面或视频标题、域名、主标题、简介和命中的术语。自 2.5.0 起，部分英文短按钮会附带由待译区块标题在本机推断的类别，如下载、播放或求职申请。类别取自固定列表。预填地址是 `https://api.deepseek.com`。只有选择 AI 翻译或测试连接才会向 AI 服务发送请求。 |
+| 正文语境 | 翻译段落时，Verso 可附上同一阅读区内已选入翻译队列的上段原文、小标题或同一长段的相邻片段，每个待译片段最多附带 160 个 UTF-16 码元。同批已有的文字可以用序号引用。原文片段可能再次发送，服务商可能对这些输入计费。 |
 | 测试连接 | 仅在点击测试时发送固定英文例句和目标语言。测试 AI 时还向所选服务发送密钥、模型和翻译指令，可能产生费用。测速不附带网页文字或术语表。 |
 
 服务商还可以看到 IP 地址等网络信息。其保留和删除规则由各自政策决定。请查看你所选 AI 服务商的条款。切回原文或关闭开关无法撤回已经发出的请求。收起进度提示不会停止翻译。
@@ -34,6 +35,7 @@ Verso 在浏览器里提取文字，直接向你选择的翻译服务发出请�
 
 - 本次会话用量在 `chrome.storage.session` 中保存请求次数及输入、输出和总 Token 数。除合计外，计数按 DeepSeek 官方 Flash、官方 V4 Pro、官方其他模型、AIHubMix 和其他服务分组。还可按网页优先内容、网页后台预取、网页校验补译、字幕翻译和连接测速查看同一批用量。旧计数可能显示为未分类。计数项不保存自定义地址、模型名或密钥。未返回有效用量的请求不会计入。
 - 导出的 JSON 文件包含偏好、所选模型、字幕开关和自定义译法，请妥善保存。导入和恢复默认设置会保留本机 API 地址和密钥，恢复默认同时会清空自定义译法并关闭跨会话缓存。
+- **临时术语**　启用简体中文推荐译法时，Verso 可根据当前主题提供专业译法。在普通窗口，扩展后台还可暂存同一文档内独立出现的部分专名及其已通过格式校验的译文。后文再次出现时，仅将匹配的译法作为参考发给当前服务。每个文档最多 48 条。切换主题、连接或关闭页面后不再沿用，后台休眠也可能使其失效。临时词条不写入个人词表或导出文件。最终译文仍按下述缓存规则处理。
 - 自 2.4.6 起，推荐译法默认开启。词表随扩展提供，在本机匹配，仅在 AI 译成简体中文时附上匹配的词条。导出的偏好中只记录推荐译法开关。
 - 扩展通过 `chrome.storage.local` 保存选项、服务地址、API Key、模型、术语和 YouTube 字幕开关。Verso 不做额外加密，也不通过浏览器同步这些设置。请使用限额密钥。在「管理连接」中清空密钥并点击「移除本机密钥」，即可删除本机副本。泄露的密钥应在服务商处撤销。
 - 为恢复工具栏图标，Verso 在当前浏览器会话中记录用过独立图标的标签页 ID 和明暗偏好。默认情况下，译文缓存在内存中的 `chrome.storage.session`，不同标签页可复用。原文和译文也可能留在当前页面。关闭相关标签页并完全退出浏览器可清理会话数据。卸载扩展会删除它的本地设置。见 [Chrome 存储说明](https://developer.chrome.com/docs/extensions/reference/api/storage)。
@@ -62,8 +64,9 @@ Verso extracts text in your browser and sends translation requests directly to t
 ### What leaves your browser
 
 - **Pages.** The provider receives text and the target language. Text can include titles, paragraphs, inline markup, button labels, image descriptions, tooltips and placeholders from the page and accessible frames. Verso skips editable areas, but private messages, order details and account information displayed on a page can still be included. Scroll mode preloads nearby text and processes dynamic content. Turning it off covers the entire page.
-- **Captions.** Off by default. Once enabled, Verso reads captions and may fetch an existing track from the same YouTube site. During playback it may send upcoming lines in batches. While a native TextTrack is paused, only active cues can trigger new translations. Requests already sent may still incur charges. Starting in 2.4.7, AI requests may include the end of the preceding caption (up to 120 UTF-16 code units) for context. YouTube remembers this setting across videos. Other players default to per-page activation. Remembering a site allows player scripts on that site and selected embedded origins. Verso does not capture microphone input, audio or video frames.
+- **Captions.** Off by default. Once enabled, Verso reads captions and may fetch an existing track from the same YouTube site. During playback it may send upcoming lines in batches. While a native TextTrack is paused, only active cues can trigger new translations. Requests already sent may still incur charges. AI requests may include part of the preceding line. For a short follow-up, they may use one more preceding line within the same total limit of 120 UTF-16 code units. YouTube remembers this setting across videos. Other players default to per-page activation. Remembering a site allows player scripts on that site and selected embedded origins. Verso does not capture microphone input, audio or video frames.
 - **AI.** The configured endpoint receives the key, model, translation instructions and text. It may also receive the page or video title, domain, main heading, description and matching glossary entries. Starting in 2.5.0, short English controls may include a category such as downloads, playback or job applications. Verso selects it locally from a fixed list using a section heading already eligible for translation. The suggested base URL is `https://api.deepseek.com`. Only AI translation and connection tests contact this provider. Charges may apply.
+- **Reading context.** Each item may include up to 160 UTF-16 code units of nearby source text. This can be the preceding paragraph or section heading selected for translation in the same reading area, or an adjacent part of the same long paragraph. Verso can reference an item already in the batch by number. Repeated context can count toward billed input.
 - **Connection tests.** Each click sends a fixed English sample and a target language to the chosen service. AI tests also send your key, model and instructions to the configured endpoint or the address in the dialog. Tests omit page content and glossary entries.
 
 Providers can see network information including your IP address. Their own policies govern retention and deletion. See your AI provider’s terms. Restoring the original or disabling an option cannot recall requests already sent. Dismissing a progress message does not stop translation.
@@ -89,6 +92,8 @@ Session counters in `chrome.storage.session` include requests and input, output 
 Settings, endpoint, API key, model, glossary and YouTube caption preference live in `chrome.storage.local`. Verso does not apply additional encryption or sync them across browsers. Use a limited key. In **Manage connection**, clear the API key field and click **Remove key** to delete the local copy. Revoke exposed keys with your provider.
 
 Exported JSON includes preferences, the selected model, the caption switch and your custom terms. Store it privately. Importing or resetting preferences keeps your local endpoint and key. A reset clears custom terms and turns off disk caching.
+
+**Temporary terminology.** With Simplified Chinese recommendations enabled, topic cues can suggest domain-specific meanings. In regular windows the worker may also keep up to 48 stand-alone names and their format-checked translations per document in memory. It sends only matching suggestions to the current provider when those names recur. Changing the topic or connection, closing the page or suspending the worker can end this reuse. These temporary entries are excluded from your glossary and exports. The final translations follow the cache rules below.
 
 Since 2.4.6, recommended translations are on by default. The list ships with the extension. Verso matches entries on your device and includes only matching recommendations in AI requests targeting Simplified Chinese. Exports record only the on/off setting for recommendations.
 

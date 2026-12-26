@@ -22,7 +22,7 @@ async function installation(context, page) {
     await chrome.storage.local.set({ uiLanguage: 'zh-CN', engine: 'ai', subtitleEngine: 'ai', aiBase: 'https://api.deepseek.com', aiKey: 'test', display: 'replace', scope: 'lazy', target: 'zh-CN' });
     globalThis.fetch = async (url, init) => {
       if (url !== 'https://api.deepseek.com/chat/completions') throw new Error('Unexpected endpoint');
-      const texts = JSON.parse(JSON.parse(init.body).messages[1].content);
+      const texts = JSON.parse(JSON.parse(init.body).messages[1].content).map(row => typeof row === 'string' ? row : row.source);
       if (texts.includes('A temporarily unavailable paragraph.')) {
         globalThis.attempts = (globalThis.attempts || 0) + 1;
         if (globalThis.attempts <= 3) throw new DOMException('Timed out', 'TimeoutError');
@@ -186,7 +186,7 @@ async function check() {
   const run = (name, ...args) => execFileSync(process.execPath, [
     path.join(root, 'tests', name + '.browser.js'), ...args
   ], { stdio: 'inherit', env: { ...process.env, VERSO_HEADED: '0' } });
-  for (const test of ['usage', 'glossary', 'diagnostics', 'player-lifecycle']) run(test, archive);
+  for (const test of ['usage', 'glossary', 'prose', 'terminology', 'diagnostics', 'player-lifecycle']) run(test, archive);
   run('review');
   // CI also covers the same-version reload even without an older artifact.
   const from = process.argv.indexOf('--upgrade-from');

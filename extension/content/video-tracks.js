@@ -120,7 +120,7 @@ globalThis.VersoVideoTracks = function ({ translate, cancel, warn, recovered, ch
   // 原生显示中的轨只临时换掉当前 cue。播放器自行改写过的字幕不能被旧值覆盖。
   function restore(session, keep) {
     for (const [cue, edit] of session.edits) {
-      if (keep?.includes(cue) && cue.text === edit.rendered) continue;
+      if (keep?.includes(cue) && cue.text === edit.rendered && session.phrases.get(cue)?.key === edit.key) continue;
       if (cue.text === edit.rendered) cue.text = edit.raw;
       session.edits.delete(cue);
     }
@@ -200,20 +200,26 @@ globalThis.VersoVideoTracks = function ({ translate, cancel, warn, recovered, ch
     if (line.textContent !== text) line.textContent = text;
   }
 
-  function phrase(text, previous = '') {
-    const hint = text.length <= 120 ? previous.slice(-120) : '';
+  function phrase(text, previous, earlier) {
+    const hint = VersoVideoTracks.dialogueHint(text, previous, earlier);
     return { text, hint, key: hint ? hint + '\0' + text : text };
   }
 
   // Keep the original cue, never the temporarily rendered translation. Only
   // use a preceding line already selected for translation in this session.
-  function cuePhrase(session, cue, previous) {
+  function adjacent(session, previous, cue) {
+    const prior = previous && session.phrases.get(previous);
+    return prior && previous.endTime <= cue.startTime && cue.startTime - previous.endTime < 1.5 &&
+      source(session, previous) === prior.text ? prior.text : '';
+  }
+
+  function cuePhrase(session, cue, cues, position) {
     const text = source(session, cue);
     if (!text || !foreign(text, session.track)) return;
-    const prior = previous && session.phrases.get(previous);
-    const adjacent = prior && previous.endTime <= cue.startTime &&
-      cue.startTime - previous.endTime < 1.5 && source(session, previous) === prior.text;
-    const item = phrase(text, adjacent ? prior.text : '');
+    const previous = position > 0 && cues[position] === cue && cues[position - 1];
+    const prior = adjacent(session, previous, cue);
+    const earlier = prior && position > 1 && adjacent(session, cues[position - 2], previous);
+    const item = phrase(text, prior, earlier);
     session.phrases.set(cue, item);
     return item;
   }
@@ -223,9 +229,10 @@ globalThis.VersoVideoTracks = function ({ translate, cancel, warn, recovered, ch
     if (item && item.text === source(session, cue)) return session.cache.get(item.key);
   }
 
-  function sameSource({ video, src, stream, track }) {
+  function sameSource({ video, src, stream, track, language, element, trackSrc }) {
     // Removing a <track> changes the list before its event is delivered.
     return video.isConnected !== false && video.currentSrc === src && video.srcObject === stream &&
+      track.language === language && element?.getAttribute('src') === trackSrc &&
       (track === fromDOM || Array.prototype.includes.call(video.textTracks, track));
   }
 
@@ -313,8 +320,7 @@ globalThis.VersoVideoTracks = function ({ translate, cancel, warn, recovered, ch
         position = afterStart(cues, cue.startTime) - 1;
         while (position > 0 && cues[position] !== cue && cues[position - 1].startTime === cue.startTime) position--;
       }
-      const previous = cues[position] === cue && position > 0 ? cues[position - 1] : null;
-      const item = cuePhrase(session, cue, previous);
+      const item = cuePhrase(session, cue, cues, position);
       if (!item || cache.has(item.key) || pending.has(item.key)) continue;
       needed.set(item.key, item);
     }
@@ -323,13 +329,13 @@ globalThis.VersoVideoTracks = function ({ translate, cancel, warn, recovered, ch
 
   // Preserve a batch covering the landing cue, plus nearby dialogue only
   // during playback. Other players in the same document own separate jobs.
-  function landed(session, line) {
+  function landed(session, line, jumped) {
     if (session.lineItem?.text !== line) session.lineItem = null;
     session.domAfter = 0;
     if (!session.pending.size) return;
     const { track, video } = session;
     const keep = new Set();
-    if (line) keep.add(session.lineItem?.key || line);
+    if (line) keep.add(jumped ? line : session.lineItem?.key || line);
     const remember = cue => {
       const item = session.phrases.get(cue);
       if (item && item.text === source(session, cue)) keep.add(item.key);
@@ -374,8 +380,10 @@ globalThis.VersoVideoTracks = function ({ translate, cancel, warn, recovered, ch
     const line = box?.isConnected && (globalThis.VersoPlayer ? VersoPlayer.readable(video, box, session.coveredBox)
       : box.checkVisibility({ checkVisibilityCSS: true })) &&
       box.innerText?.replace(/\s+/g, ' ').trim();
+    const elapsed = video.currentTime - session.lastTime;
+    const jumped = Math.abs(elapsed) >= 2.5;
     if (session.seekUntil) {
-      landed(session, line);
+      landed(session, line, jumped);
       // A player's caption layer can lag behind seeked. Wait for its mutation
       // or the next scan before reusing the same line and its original context.
       if (session.lineItem && Date.now() < session.seekUntil && ![...(track.activeCues || [])].some(cue =>
@@ -390,6 +398,7 @@ globalThis.VersoVideoTracks = function ({ translate, cancel, warn, recovered, ch
       coverClone(session, false);
       waiting(video, track, true);
       if (line.length > 1500 || !foreign(line, fromDOM)) {
+        session.lineItem = null;
         clear(session);
         return state(video, alreadyChinese(line) ? 'native' : 'unsupported');
       }
@@ -398,12 +407,22 @@ globalThis.VersoVideoTracks = function ({ translate, cancel, warn, recovered, ch
       // player's visible captions. Never pay to translate both versions.
       if (track.cues?.length && active.some(cue => source(session, cue) === line)) prefetch(session, active);
       const match = active.map(cue => session.phrases.get(cue)).find(item => item?.text === line);
-      if (session.lineItem?.text !== line) {
-        const previous = Date.now() - session.lastSeen < 1500 ? session.lineItem?.text : '';
-        session.lineItem = phrase(line, previous);
+      // Only an observed gap breaks a repeated caption. A delayed scan of
+      // the same visible words, or a layer rebuilt while paused, does not.
+      const age = Date.now() - session.lastSeen;
+      const interrupted = session.blank && age >= 1500 && !(video.paused && elapsed === 0);
+      session.blank = false;
+      if (match) session.lineItem = match;
+      else if (session.lineItem?.text !== line || ((jumped || interrupted) && session.lineItem.hint)) {
+        // A throttled intermediate caption was never selected for translation.
+        const last = session.lineItem;
+        const prior = last && !jumped && elapsed >= 0 && age < 1500 &&
+          (session.cache.has(last.key) || session.pending.has(last.key)) ? last : null;
+        session.lineItem = phrase(line, prior?.text, prior?.hint);
       }
       session.lastSeen = Date.now();
-      const item = match || session.lineItem;
+      session.lastTime = video.currentTime;
+      const item = session.lineItem;
       const text = session.cache.get(item.key);
       if (!text && !session.pending.has(item.key) && session.pending.size < 2 &&
           Date.now() >= Math.max(session.retry, blockedUntil, session.domAfter || 0)) {
@@ -416,6 +435,7 @@ globalThis.VersoVideoTracks = function ({ translate, cancel, warn, recovered, ch
       coverBox(session, text ? box : null);
       return rendered(text);
     }
+    if (!nativeSurface) session.blank = true;
     coverBox(session, null);
     if (!track.cues?.length) {
       clear(session);
@@ -446,7 +466,7 @@ globalThis.VersoVideoTracks = function ({ translate, cancel, warn, recovered, ch
         const result = cached(session, cue);
         if (!result) continue;
         const rendered = result.replace(/&/g, '&amp;').replace(/</g, '&lt;');
-        session.edits.set(cue, { raw: cue.text, rendered, text });
+        session.edits.set(cue, { raw: cue.text, rendered, text, key: session.phrases.get(cue).key });
         cue.text = rendered;
         // A cue that arrived while paused can still be in the browser's first
         // layout pass. Invalidate its layout once without switching the track.
@@ -524,8 +544,10 @@ globalThis.VersoVideoTracks = function ({ translate, cancel, warn, recovered, ch
       let session = sessions.get(video);
       if (!session || (session.stale && !video.paused) || session.track !== track || !sameSource(session)) {
         if (session) release(session);
+        const element = elementFor(video, track);
         session = {
           video, track, src: video.currentSrc, stream: video.srcObject, activated: track.mode === 'disabled',
+          language: track.language, element, trackSrc: element?.getAttribute('src'),
           edits: new Map(), plain: new WeakMap(), phrases: new WeakMap(), cache: new Map(), pending: new Map(),
           retry: 0, update: () => update(session), release: () => release(session),
           removed: event => {
@@ -544,7 +566,6 @@ globalThis.VersoVideoTracks = function ({ translate, cancel, warn, recovered, ch
         if (session.activated) {
           // HLS players can expose a <track> placeholder with no src and only
           // populate it when selected. Request it once, without clicking site UI.
-          const element = elementFor(video, track);
           session.revealed = !!element && !element.getAttribute('src') && !track.cues?.length && !box;
           track.mode = session.revealed ? 'showing' : 'hidden';
         }
@@ -617,4 +638,23 @@ globalThis.VersoVideoTracks = function ({ translate, cancel, warn, recovered, ch
 
   return { start, hide, connectionChanged, destroy: hide, scan, videos,
     status: video => states.get(video) || (enabled ? 'waiting' : 'off') };
+};
+
+// Shared with YouTube. A short follow-up may omit its subject ("Which one?").
+// Add at most one more already-selected line, within the same 120-unit budget.
+globalThis.VersoVideoTracks.dialogueHint = function (text, previous, earlier) {
+  if (!previous || text.length > 120) return '';
+  const sound = /^[[(（【♪].*[\])）】♪]$/;
+  if (sound.test(previous) || sound.test(text)) return '';
+  let hint = previous;
+  if (earlier && text.length <= 64 && previous.length <= 40) {
+    const line = previous.replace(/^(?:>>|[-–—]|[\p{L} \d'’-]{1,20}[:：])\s*/u, '');
+    const question = /^[^\s?？]{1,12}[?？]$/u;
+    const reference = /^(?:(?:this|that|which|what)(?: ones?)?|(?:how|what) about (?:it|you|that|this)(?: one)?|and (?:you|then|now)|why|really|how so|again|me too)[.?!…]*$/i;
+    if (question.test(line) || reference.test(line)) {
+      const first = earlier.slice(earlier.lastIndexOf('\n') + 1);
+      if (first !== previous && !sound.test(first)) hint = first + '\n' + previous;
+    }
+  }
+  return hint.slice(-120).replace(/^[\uDC00-\uDFFF]/, '');
 };

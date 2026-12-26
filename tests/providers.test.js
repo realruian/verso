@@ -18,9 +18,10 @@ function setup(reply) {
     async fetch(url, init) {
       if (url.startsWith('https://example.invalid/')) {
         const { messages } = JSON.parse(init.body);
-        const texts = JSON.parse(messages[1].content);
+        const payload = JSON.parse(messages[1].content);
+        const texts = payload.map(row => typeof row === 'string' ? row : row.source);
         ai.push(texts);
-        const content = JSON.stringify(await reply(texts, messages[0].content));
+        const content = JSON.stringify(await reply(texts, messages[0].content, payload));
         return { ok: true, json: async () => ({ choices: [{ message: { content } }] }) };
       }
       throw new Error('Unexpected provider');
@@ -28,7 +29,7 @@ function setup(reply) {
   };
   context.self = context;
   vm.createContext(context);
-  for (const file of ['shared/languages.js', 'shared/glossary.js', 'shared/inline.js', 'background/validation.js', 'background/transport.js', 'background/providers.js']) {
+  for (const file of ['shared/languages.js', 'shared/glossary.js', 'shared/inline.js', 'background/validation.js', 'background/transport.js', 'background/terminology.js', 'background/providers.js']) {
     vm.runInContext(fs.readFileSync(require.resolve('../extension/' + file), 'utf8'), context, { filename: file });
   }
   return {
@@ -134,6 +135,9 @@ test('个人译法优先覆盖已知变体，可分别指定单复数，关闭�
   await run(input, 'page');
   update({ useRecommendedGlossary: false });
   await run(input, 'page');
+  assert.equal(prompts.length, 1, '推荐项均被个人译法覆盖，关闭推荐无需重发');
+  await run(input, 'page', { title: 'Different document' });
+  assert.equal(prompts.length, 2, '在新页面冷启动，单独检验关闭推荐时的个人词条');
   for (const prompt of prompts) {
     assert.match(prompt, /AI Agent => 智能体/);
     assert.match(prompt, /Keyframe => KEEP/);
@@ -1585,7 +1589,7 @@ test('配额检查阻塞期间，撤销页面或切换连接不再投递已排�
     await rejected;
     await tick();
     assert.deepEqual(events, []);
-    assert.equal(Object.keys(p.session).some(key => key.startsWith('a4:')), false);
+    assert.equal(Object.keys(p.session).some(key => /^a\d+:/.test(key)), false);
   }
 });
 
@@ -2331,4 +2335,277 @@ test('已排队的第二次测速等候前次限流落定，检查保存配置�
   assert.equal(before, 1);
   assert.equal(calls, 1);
   assert.ok(results.every(result => result.reason?.status === 429 && result.reason.retryAfterMs > 0));
+});
+
+test('3.0 按段匹配术语，增删、覆盖、别名与重排不影响其他正文或字幕', async () => {
+  for (const kind of ['page', 'subtitle']) {
+    const p = setup((texts, prompt) => texts.map(t => '译' + t));
+    const texts = ['Alpha and Bravo are ready.', 'I like the AI‑Agents.', 'The plan is ready.'];
+    const about = kind === 'subtitle' ? { previousLines: ['', '', ''] } : {};
+    p.update({ glossary: 'Alpha = 阿法\nBravo = 布拉沃' });
+    await p.run(texts, kind, about);
+    p.update({ glossary: 'Unused = 私人\nBravo = 布拉沃\nAlpha = 阿法' });
+    await p.run(texts, kind, about);
+    assert.deepEqual(p.ai, [texts]);
+    p.update({ glossary: 'Alpha = 新名\nBravo = 布拉沃\nAI Agent = 智能体' });
+    await p.run(texts, kind, about);
+    assert.deepEqual(p.ai, [texts, texts.slice(0, 2)]);
+    p.update({ glossary: 'Alpha = 新名\nBravo = 布拉沃' });
+    await p.run(texts, kind, about);
+    assert.equal(p.ai.length, 2, 'Undo returns to the verified AI Agent recommendation');
+    p.update({ useRecommendedGlossary: false });
+    await p.run(texts, kind, about);
+    assert.deepEqual(p.ai.at(-1), [texts[1]]);
+  }
+});
+
+test('3.0 大词表不让跨条目的网址吞词，私有词不从代码、占位符、标识符或网址泄露', async () => {
+  const prompts = [];
+  const p = setup((texts, prompt) => { prompts.push(prompt); return texts.map(t => '译' + t); });
+  const glossary = ['XYZZY = PERSONAL', 'AI Agent = 助手', ...Array.from({ length: 40 }, (_, i) => 'Extra' + i + ' = KEEP')].join('\n');
+  p.update({ glossary, useRecommendedGlossary: false });
+  await p.run(['See https://example.invalid/', 'XYZZY works.', 'Another item.'], 'page');
+  assert.match(prompts[0], /XYZZY => PERSONAL/);
+  await p.run(['See https://example.invalid/', 'AI‑Agents work.', 'More items.'], 'page');
+  assert.match(prompts[1], /AI Agent => 助手/);
+  const protectedOnly = ['See https://example.invalid/XYZZY', 'Update $XYZZY.path and $XYZZY.',
+    'See HTTPS://example.invalid/XYZZY and Https://example.invalid/XYZZY.',
+    'Visit www.example.invalid/XYZZY or contact XYZZY@example.invalid.',
+    'Print {{ XYZZY }}, $' + '{ XYZZY }, {XYZZY} and XYZZY_ID.'];
+  await p.run(protectedOnly, 'page');
+  assert.doesNotMatch(prompts[2], /PERSONAL/);
+  const code = '<a i=0>Install </a><a i=1 class="notranslate">XYZZY</a><a i=2> locally.</a>';
+  const q = setup((texts, prompt) => {
+    assert.doesNotMatch(prompt, /PERSONAL/);
+    return [code.replace('Install ', '安装 ').replace(' locally.', ' 到本机。')];
+  });
+  q.update({ glossary });
+  await q.run([code], 'page');
+  assert.equal(q.ai.length, 1);
+});
+
+test('整项精确匹配的个人专名可直接本机应用，保留原文、混排和强制重译各自生效', async () => {
+  const p = setup(texts => texts.map(t => '译' + t));
+  p.update({ glossary: 'NovaBrush = 新画笔\nAlice Woods = 艾丽丝·伍兹\nZoomLab = KEEP\nRead More = 更多内容',
+    useRecommendedGlossary: false });
+  const exact = ['NovaBrush', 'Alice Woods', 'ZoomLab'];
+  assert.deepEqual(await p.run(exact, 'page'), ['新画笔', '艾丽丝·伍兹', 'ZoomLab']);
+  assert.equal(p.ai.length, 0);
+  assert.deepEqual(await p.run(['NovaBrush', 'Read More', 'Alice Woods wrote back.'], 'page'),
+    ['新画笔', '译Read More', '译Alice Woods wrote back.']);
+  assert.deepEqual(p.ai, [['Read More', 'Alice Woods wrote back.']]);
+  p.update({ glossary: 'NovaBrush = 影笔' });
+  assert.deepEqual(await p.run(['NovaBrush'], 'page'), ['影笔']);
+  assert.equal(p.ai.length, 1);
+  await p.context.VersoProviders.translate(['NovaBrush'], 'en', {});
+  await p.context.VersoProviders.translate(['NovaBrush'], 'zh-CN', {}, { fresh: true });
+  assert.deepEqual(p.ai.slice(1), [['NovaBrush'], ['NovaBrush']]);
+});
+
+test('混批的本机人名先到先显示，网络失败时保留原位，取消后不再送达', async () => {
+  for (const cancel of [false, true]) {
+    const p = setup(() => []);
+    p.update({ glossary: 'NovaBrush = 新画笔' });
+    const tick = partialClock(p.context);
+    const hold = Promise.withResolvers(), events = [];
+    const owner = new AbortController();
+    p.context.fetch = () => hold.promise;
+    const work = p.context.VersoProviders.translate(['NovaBrush', 'Other text.', 'NovaBrush'], 'zh-CN', {}, {
+      signal: owner.signal, onPartial: values => events.push(...JSON.parse(JSON.stringify(values)))
+    });
+    if (cancel) {
+      await settle();
+      owner.abort();
+      await assert.rejects(work, { name: 'AbortError' });
+      hold.resolve({ ok: false, status: 401 });
+      await tick();
+      assert.deepEqual(events, []);
+      continue;
+    }
+    await tick();
+    assert.deepEqual(events, [[0, '新画笔'], [2, '新画笔']]);
+    hold.resolve({ ok: false, status: 401 });
+    const response = await work;
+    assert.deepEqual([...response.translations], ['新画笔', '', '新画笔']);
+    assert.deepEqual([...response.failure.failed], [1]);
+    assert.equal(response.failure.status, 401);
+  }
+});
+
+test('失败或取消的片段在重试时可以使用刚学到的本篇人名', async () => {
+  for (const cancel of [false, true]) {
+    const prompts = [], memory = {};
+    const p = setup((texts, prompt) => {
+      prompts.push(prompt);
+      return texts.map(t => t === 'Alice Woods' ? '艾丽丝·伍兹' : '艾丽丝·伍兹提前到了。');
+    });
+    const work = (text, signal) => p.context.VersoProviders.translate([text], 'zh-CN', {}, { memory, signal });
+    const sentence = 'Alice Woods arrived early.';
+    const original = p.context.fetch;
+    const pending = Promise.withResolvers(), owner = new AbortController();
+    p.context.fetch = () => pending.promise;
+    const attempt = work(sentence, owner.signal);
+    await settle();
+    if (cancel) owner.abort();
+    pending.resolve({ ok: false, status: 400 });
+    await assert.rejects(attempt, e => cancel ? e.name === 'AbortError' : e.status === 400);
+    p.context.fetch = original;
+    await work('Alice Woods');
+    await work(sentence);
+    assert.equal(prompts.length, 2);
+    assert.match(prompts[1], /艾丽丝·伍兹/);
+  }
+});
+
+test('预取按实际 UTF-8 术语字节拆分，重复词条只占一次，单项超限不发送', async () => {
+  const p = setup((texts, prompt) => {
+    const terms = prompt.split('\n').find(line => line.includes(' => '));
+    assert.ok(Buffer.byteLength(terms) <= 16384);
+    return texts.map(t => '译' + t);
+  });
+  p.context.TextEncoder = TextEncoder;
+  const words = Array.from({ length: 60 }, (_, i) => 'alpha' + i);
+  p.update({ glossary: words.map(t => t + ' = ' + '甲'.repeat(110)).join('\n') });
+  const sentences = Array.from({ length: 4 }, (_, i) =>
+    words.slice(i * 15, (i + 1) * 15).join(' ') + ' are compared. '.repeat(11));
+  const translate = texts => p.context.VersoProviders.translate(texts, 'zh-CN', {}, { prefetch: true });
+  const result = await translate(sentences);
+  assert.deepEqual([...result.translations], sentences.map(t => '译' + t));
+  assert.deepEqual(p.ai.map(b => b.length), [3, 1]);
+  await translate(['First ', 'Then ', 'Next ', 'Finally '].map(s => s + sentences[0]));
+  assert.deepEqual(p.ai.map(b => b.length), [3, 1, 4]);
+  await assert.rejects(translate([words.join(' ')]), /术语表超限/);
+  assert.equal(p.ai.length, 3);
+});
+
+test('3.0 按段给出领域用法，尊重个人词条、词义冲突和禁用推荐', async () => {
+  const prompts = [];
+  const p = setup((texts, prompt) => { prompts.push(prompt); return texts.map(() => '译文'); });
+  const sections = { neighbors: ['Section: Film composition', 'Section: Basketball drills', 'Section: Vaccination'] };
+  await p.run(['Shot', 'Shot', 'Shot'], 'page', sections);
+  const hints = prompt => {
+    const lines = prompt.split('\n');
+    const i = lines.findIndex(line => line.startsWith('Suggested terms'));
+    return i === -1 ? [] : JSON.parse(lines[i + 1]);
+  };
+  assert.deepEqual(hints(prompts[0]), [[1, [['shot', '镜头']]]]);
+  assert.deepEqual(p.ai[0], ['Shot', 'Shot', 'Shot']);
+  await p.run(['Use a different seed.', 'Change the prompt.'], 'page', { title: 'Stable Diffusion' });
+  assert.deepEqual(hints(prompts[1]), [[1, [['seed', '随机种子']]], [2, [['prompt', '提示词']]]]);
+  await p.run(['Merge this branch.'], 'page', { title: 'Version control' });
+  assert.deepEqual(hints(prompts[2]), [[1, [['branch', '分支']]]]);
+  await p.run(['We should take some time.', 'Cut the price in half.', 'A shot in the arm.', 'Give it a shot.'],
+    'page', { title: 'Filmmaking tips' });
+  assert.deepEqual(hints(prompts[3]), []);
+  p.update({ glossary: 'shot = 景别' });
+  await p.run(['Shot'], 'page', { title: 'Storyboards' });
+  assert.deepEqual(hints(prompts[4]), []);
+  assert.match(prompts[4], /shot => 景别/);
+  p.update({ glossary: '', useRecommendedGlossary: false });
+  await p.run(['Shot'], 'page', { title: 'Storyboards' });
+  assert.deepEqual(hints(prompts[5]), []);
+});
+
+test('3.0 已验证的专名仅服务本篇后文，切换主题、隐私窗口和个人覆盖不会串用', async () => {
+  const prompts = [];
+  const p = setup((texts, prompt) => {
+    prompts.push(prompt);
+    return texts.map(t => ({ 'Alice Woods': '艾丽丝·伍兹', 'NovaBrush': '新画笔', 'Read More': '阅读更多' })[t] || '译文');
+  });
+  const memory = {};
+  const articles = (texts, title = 'A story', extra = {}) =>
+    p.context.VersoProviders.translate(texts, 'zh-CN', { title }, { memory, ...extra });
+  const opening = ['Alice Woods arrived late.'];
+  await articles(opening);
+  const names = ['Alice Woods', 'NovaBrush', 'Read More'];
+  await articles(names);
+  const follow = ['Alice Woods uses NovaBrush. Click Read More.'];
+  await articles(follow);
+  assert.match(prompts[2], /艾丽丝·伍兹/);
+  assert.match(prompts[2], /新画笔/);
+  assert.doesNotMatch(prompts[2], /阅读更多/);
+  p.update({ glossary: 'Unused = 不相关' });
+  await articles([...opening, ...names, ...follow]);
+  assert.equal(prompts.length, 3, 'Learning a name cannot invalidate earlier verified prose');
+  await articles(['Alice Woods worked here.'], 'A story', { memory: {} });
+  assert.doesNotMatch(prompts.at(-1), /艾丽丝·伍兹/);
+  await articles(['Alice Woods worked here.'], 'A story', { privateTab: true });
+  assert.doesNotMatch(prompts.at(-1), /艾丽丝·伍兹/);
+  p.update({ glossary: 'Alice Woods = 爱丽丝' });
+  await articles(follow);
+  assert.match(prompts.at(-1), /Alice Woods => 爱丽丝/);
+  assert.doesNotMatch(prompts.at(-1), /艾丽丝·伍兹/);
+  await articles(['NovaBrush makes another appearance.'], 'Different story');
+  assert.doesNotMatch(prompts.at(-1), /新画笔/);
+  const cachedKeys = Object.keys(p.session).join(' ');
+  assert.doesNotMatch(cachedKeys, /Alice|Woods|NovaBrush|艾丽丝|画笔|不相关/);
+});
+
+test('3.0 邻文在命中缓存、补译与拆包后仍对应正确序号，同批正文仅引用下标', async () => {
+  const prompts = [], inputs = [];
+  const p = setup((texts, prompt, payload) => {
+    prompts.push(prompt);
+    inputs.push(payload);
+    return texts.map(t => t === 'It was lost.' && !prompt.includes('Retry:') ? '' : '译' + t);
+  });
+  const phrase = 'The dog ran out.';
+  await p.run([phrase, 'It was lost.'], 'page', { neighbors: ['', 'Before: ' + phrase] });
+  assert.deepEqual(inputs[0], [{ source: phrase }, { before: 1, source: 'It was lost.' }]);
+  assert.doesNotMatch(prompts[0], /The dog ran out/);
+  assert.deepEqual(inputs[1], [{ before: phrase, source: 'It was lost.' }]);
+  assert.deepEqual(p.ai[1], ['It was lost.']);
+  await p.run([phrase, 'It was found.'], 'page', { neighbors: ['', 'Before: ' + phrase] });
+  assert.deepEqual(p.ai[2], ['It was found.']);
+  assert.deepEqual(inputs[2], [{ before: phrase, source: 'It was found.' }]);
+  p.context.Verso.visibleBatch = [700, 1];
+  await p.run(['The ring slipped.', 'It was found.'], 'page', { neighbors: ['', 'Before: The ring slipped.'] });
+  assert.deepEqual(inputs.at(-1), [{ before: 'The ring slipped.', source: 'It was found.' }]);
+  await p.run(['It was found.'], 'page', { neighbors: ['Before: The ring slipped.'] });
+  assert.equal(prompts.length, 5);
+});
+
+test('相同短句就地绑定前文、标题和后文，其他批次仍使用普通字符串', async () => {
+  const requests = [];
+  const p = setup((items, prompt, payload) => {
+    requests.push({ prompt, payload });
+    return items.map(t => '译' + t);
+  });
+  await p.run(['Pitch', 'Pitch', 'Turn it down.', 'Turn it down.'], 'page', {
+    neighbors: ['Section: Music', 'Section: Baseball', 'Before: A job offer.', 'After: The music is too loud.']
+  });
+  assert.deepEqual(requests[0].payload, [
+    { section: 'Music', source: 'Pitch' }, { section: 'Baseball', source: 'Pitch' },
+    { before: 'A job offer.', source: 'Turn it down.' }, { after: 'The music is too loud.', source: 'Turn it down.' }
+  ]);
+  assert.doesNotMatch(requests[0].prompt, /Baseball|job offer|music is too loud/);
+  await p.run(['Plain sentence.'], 'page');
+  assert.deepEqual(requests[1].payload, ['Plain sentence.']);
+});
+
+test('3.0 字幕的断点保留到最终请求，连续两句使用批次编号且不重复正文', async () => {
+  const prompts = [];
+  const p = setup((texts, prompt) => { prompts.push(prompt); return texts.map(() => '译文'); });
+  await p.run(['More coffee?', 'Fine.'], 'subtitle', { previousLines: ['', ''] });
+  assert.match(prompts[0], /New dialogue.*\n\[2\]/);
+  await p.run(['Please pick a lens.', 'Which one?', 'The long one.'], 'subtitle',
+    { previousLines: ['', 'Please pick a lens.', 'Please pick a lens.\nWhich one?'] });
+  assert.doesNotMatch(prompts[1], /New dialogue|Previous caption|Please pick a lens/);
+  await p.run(['I am good.'], 'subtitle', { previousLines: ['I was outside.\nMore coffee?'] });
+  assert.match(prompts[2], /礼貌谢绝/);
+  assert.match(prompts[2], /I was outside/);
+});
+
+test('3.0 邻近预取合并普通段落，首屏、提权和行内标记仍按小组先到先显示', async () => {
+  const plain = ['Alpha ', 'Bravo ', 'Delta ', 'Hotel '].map(word => word.repeat(53).trim());
+  const run = async (options, texts = plain) => {
+    const p = setup(texts => texts.map(s => s.startsWith('<a ') ? s.replace('>', '>译') : '译' + s));
+    const { translations } = await p.context.VersoProviders.translate(texts, 'zh-CN', {}, options);
+    assert.equal(translations.length, texts.length);
+    assert.deepEqual(p.ai.flat(), texts);
+    return p.ai.map(b => b.length);
+  };
+  assert.deepEqual(await run({ prefetch: true }), [4]);
+  assert.deepEqual(await run({ prefetch: true, priority: { visible: true } }), [2, 2]);
+  assert.deepEqual(await run({}), [2, 2]);
+  assert.deepEqual(await run({ prefetch: true }, plain.map(t => '<a i=0>' + t + '</a>')), [2, 2]);
 });

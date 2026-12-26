@@ -2,7 +2,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const moduleCode = fs.readFileSync(require.resolve('../extension/content/youtube.js'), 'utf8');
+const moduleCode = ['video-tracks', 'youtube'].map(name =>
+  fs.readFileSync(require.resolve('../extension/content/' + name + '.js'), 'utf8')).join('\n');
 const Verso = vm.runInNewContext(fs.readFileSync(require.resolve('../extension/shared/languages.js'), 'utf8') +
   '\nVerso', { chrome: {} });
 const flush = () => new Promise((resolve) => setImmediate(resolve));
@@ -169,6 +170,7 @@ test('回到前台时在途旧句不阻塞当前字幕，相同画面仍沿用�
     p.document.dispatchEvent(new Event('visibilitychange'));
     await flush();
     assert.equal(p.calls.length, changed ? 3 : 2);
+    if (changed) assert.equal(p.calls.at(-1).context.previous, undefined);
     assert.equal(p.cancelled.length, changed ? 2 : 0);
     pending[0].resolve({ translations: ['第一句'] });
     pending[1].resolve(changed ? { error: 'stale', status: 403 } : { translations: ['第二句'] });
@@ -737,6 +739,49 @@ test('字幕分批只给 AI 带上相邻且已请求的上一句，跳看不带�
   }
 });
 
+test('YouTube 同批问答和暂停逐句使用同一上文，跨停顿或重叠则不延用', async () => {
+  for (const paused of [false, true]) {
+    const p = setup();
+    p.video.paused = paused;
+    p.events = [
+      cue(0, 'Pick a camera.', 800), cue(900, 'Which one?', 800), cue(1800, 'The left one.', 800),
+      cue(4400, 'Another question?', 1200), cue(5300, 'Yes.', 600)
+    ];
+    p.track('v=one&lang=en');
+    await p.advance();
+    if (paused) for (const cue of p.events.slice(1)) {
+      p.video.currentTime = cue.tStartMs / 1000;
+      await p.advance();
+    }
+    assert.equal(p.calls.length, paused ? 5 : 1);
+    const hints = p.calls.flatMap(({ context }) => context.previousLines || [context.previous || '']);
+    assert.deepEqual(hints, ['', 'Pick a camera.', 'Pick a camera.\nWhich one?', '', '']);
+    p.api.hide();
+  }
+});
+
+test('读屏字幕仅在简短追问时补足两句，切换语言和滚动字幕后丢弃旧上下文', async () => {
+  const p = setup();
+  for (const text of ['Is the render done?', 'Which one?', 'That one.', 'The second clip.']) {
+    p.text = text;
+    await p.advance(500);
+  }
+  assert.equal(p.calls[2].context.previous, 'Is the render done?\nWhich one?');
+  assert.equal(p.calls[3].context.previous, 'Which one?\nThat one.');
+  p.rollup = true;
+  p.text = 'A live fragment.';
+  await p.advance(1200);
+  p.rollup = false;
+  p.text = 'What?';
+  await p.advance(1200);
+  assert.equal(p.calls.at(-1).context.previous, undefined);
+  p.lang = 'zh-TW';
+  p.text = 'Choose it.';
+  await p.advance(500);
+  assert.equal(p.calls.at(-1).context.previous, undefined);
+  p.api.hide();
+});
+
 test('读屏字幕用相邻对话区分重复回答，滚动字幕不额外发送前缀', async () => {
   const p = setup();
   p.api.setEngine('ai');
@@ -749,6 +794,55 @@ test('读屏字幕用相邻对话区分重复回答，滚动字幕不额外发�
   p.text = 'I am good. Keep going.';
   await p.advance(1000);
   assert.equal(p.calls.at(-1).context.previous, undefined);
+});
+
+test('后台播放跨场景后同一句读屏字幕丢弃旧问答语境，迟到的旧请求不会覆盖', async () => {
+  const p = setup();
+  p.text = 'More coffee?';
+  await p.advance();
+  const pending = Promise.withResolvers();
+  p.send = async ({ context }) => context.previous ? pending.promise : { translations: ['我很好'] };
+  p.text = 'I am good.';
+  await p.advance();
+  p.document.hidden = true;
+  p.document.dispatchEvent(new Event('visibilitychange'));
+  p.video.currentTime = 45;
+  p.document.hidden = false;
+  p.document.dispatchEvent(new Event('visibilitychange'));
+  await flush();
+  assert.equal(p.visible, '我很好');
+  assert.deepEqual(p.cancelled, [2]);
+  pending.resolve({ translations: ['不用了'] });
+  await flush();
+  assert.equal(p.visible, '我很好');
+  assert.equal(p.calls.length, 3);
+  p.api.hide();
+});
+
+test('YouTube 读屏闪空和原位暂停保留语境，持续同句不重发，长空白后再判短答', async () => {
+  const p = setup();
+  const show = async (text, delay) => { p.text = text; await p.advance(delay); };
+  p.send = async ({ context }) => ({ translations: [context.previous ? '不用了' : '我很好'] });
+  await show('More coffee?', 100);
+  await show('', 100);
+  await show('I am good.', 500);
+  assert.equal(p.visible, '不用了');
+  await show('I am good.', 3000);
+  await show('', 100);
+  await show('I am good.', 100);
+  p.video.paused = true;
+  await show('', 100);
+  assert.equal(p.visible, null);
+  await show('I am good.', 3000);
+  assert.equal(p.visible, '不用了');
+  assert.equal(p.calls.length, 2);
+  p.video.paused = false;
+  await show('', 100);
+  p.video.currentTime += 2;
+  await show('I am good.', 1900);
+  assert.equal(p.visible, '我很好');
+  assert.deepEqual(p.calls.map(call => call.context.previous), [undefined, 'More coffee?', undefined]);
+  p.api.hide();
 });
 
 test('seeked 后立即请求落点，暂停字幕时释放视频事件', async () => {

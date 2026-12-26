@@ -449,6 +449,59 @@ test('拖动后字幕层仍显示同一句，复用带上文的在途请求，�
   }
 });
 
+test('远距离跳转后同一句只在当前位置重判，不能套用上一幕回答', async () => {
+  const player = video();
+  const box = { innerText: 'More coffee?', style: {}, isConnected: true, checkVisibility: () => true };
+  player.closest = () => ({ querySelector: () => box });
+  const calls = [];
+  const p = setup([player], { async translate([line], [hint]) {
+    calls.push([line, hint]);
+    return [hint ? '不用了' : '我很好'];
+  }});
+  await flush();
+  box.innerText = 'I am good.';
+  p.scan(500);
+  await flush();
+  assert.equal(player.parentElement.node.line.textContent, '不用了');
+  player.currentTime = 42;
+  player.dispatchEvent(new Event('seeked'));
+  assert.equal(player.parentElement.node, undefined);
+  p.scan(500);
+  await flush();
+  assert.equal(player.parentElement.node.line.textContent, '我很好');
+  assert.deepEqual(calls.at(-1), ['I am good.', '']);
+  p.module.hide();
+});
+
+test('字幕层同句持续可见、短暂闪空和原位暂停时不重发，播放中长空白后重新判断', async () => {
+  const player = video(), calls = [];
+  const box = { innerText: 'More coffee?', style: {}, isConnected: true, checkVisibility: () => true };
+  player.closest = () => ({ querySelector: () => box });
+  const p = setup([player], { async translate([text], [previous]) {
+    calls.push([text, previous]);
+    return [previous ? '不用了' : '我很好'];
+  }});
+  const show = async (text, delay) => { box.innerText = text; p.scan(delay); await flush(); };
+  await flush();
+  await show('I am good.', 500);
+  await show('I am good.', 2100);
+  await show('', 100);
+  await show('I am good.', 200);
+  player.paused = true;
+  await show('', 100);
+  assert.equal(player.parentElement.node, undefined);
+  await show('I am good.', 3000);
+  assert.equal(player.parentElement.node.line.textContent, '不用了');
+  assert.equal(calls.length, 2);
+  player.paused = false;
+  await show('', 100);
+  player.currentTime += 2;
+  await show('I am good.', 1900);
+  assert.equal(player.parentElement.node.line.textContent, '我很好');
+  assert.deepEqual(calls, [['More coffee?', ''], ['I am good.', 'More coffee?'], ['I am good.', '']]);
+  p.module.hide();
+});
+
 test('字幕层与原生轨并存，原生轨确认同句时无需等待，暂停跳到新句直接复用预译', async () => {
   const cues = [cue('First'), cue('Second', 3)];
   const native = track(cues, 'hidden'), player = video(native);
@@ -728,6 +781,128 @@ test('原生字幕只使用已送译的相邻上文，跨跳转和停顿不带�
   }
   assert.deepEqual(hints, ['', 'First question?', '', '']);
   p.module.hide();
+});
+
+test('原生轨重复追问根据前两句区分语境，同批去重，拖动回看不重复请求', async () => {
+  const lines = ['Choose a lens.', 'Which one?', 'The wide one.', 'Choose a shot.', 'Which one?', 'The wide one.'];
+  const cues = lines.map((line, index) => cue(line, 2 * index));
+  const native = track(cues), player = video(native);
+  const batches = [];
+  const p = setup([player], { async translate(texts, hints) {
+    batches.push([...hints]);
+    return hints.map(hint => hint.includes('lens') ? '广角的' : '全景的');
+  }});
+  await flush();
+  assert.deepEqual(batches[0], ['', 'Choose a lens.', 'Choose a lens.\nWhich one?',
+    'The wide one.', 'Choose a shot.', 'Choose a shot.\nWhich one?']);
+  for (const i of [5, 2, 5]) {
+    native.activeCues = [cues[i]];
+    player.currentTime = 2 * i + .5;
+    player.dispatchEvent(new Event('seeked'));
+    await flush();
+    assert.equal(cues[i].text, i === 2 ? '广角的' : '全景的');
+  }
+  assert.equal(batches.length, 1);
+  p.module.hide();
+  assert.deepEqual(cues.map(c => c.text), lines);
+});
+
+test('原生轨只带连续的已选原文，截短保留合法字符，跳过声音说明和改写过的上文', async () => {
+  const prefix = 'First shot. ' + '🎥'.repeat(80);
+  const lines = [prefix, 'Which one?', 'The close-up.', '[Music]', 'Why?', 'My choice.', 'What?', 'You heard me.'];
+  const cues = lines.map((text, i) => cue(text, 2 * i));
+  const native = track(cues), player = video(native);
+  player.paused = true;
+  player.played = { length: 1 };
+  const hints = [];
+  const p = setup([player], { async translate(texts, prior) {
+    hints.push(...prior);
+    return texts.map(() => '译文');
+  }});
+  await flush();
+  for (let i = 1; i < cues.length; ++i) {
+    if (i === 7) cues[5].text = 'New private line.';
+    native.activeCues = [cues[i]];
+    player.currentTime = 2 * i + .1;
+    native.dispatchEvent(new Event('cuechange'));
+    await flush();
+  }
+  assert.equal(hints[2], '🎥'.repeat(54) + '\nWhich one?');
+  assert.deepEqual(hints.slice(3), ['', '', 'Why?', 'My choice.', 'What?']);
+  assert.ok(hints.every(s => s.length <= 120 && s.isWellFormed()));
+  p.module.hide();
+});
+
+test('播放器文字层不会把节流期间未送出的草稿当成上下文，开始新对话时复用两句', async () => {
+  const player = video();
+  const box = { innerText: 'First line.', style: {}, isConnected: true, checkVisibility: () => true };
+  player.closest = () => ({ querySelector: () => box });
+  const calls = [];
+  const p = setup([player], { async translate([line], [previous]) {
+    calls.push([line, previous]);
+    return ['译文'];
+  }});
+  await flush();
+  box.innerText = 'Not yet sampled.';
+  p.scan(40);
+  for (const line of ['Choose the preview.', 'Which one?', 'The middle one.']) {
+    box.innerText = line;
+    p.scan(500);
+    await flush();
+  }
+  assert.deepEqual(calls, [['First line.', ''], ['Choose the preview.', ''],
+    ['Which one?', 'Choose the preview.'], ['The middle one.', 'Choose the preview.\nWhich one?']]);
+  player.currentTime = 80;
+  box.innerText = 'A different scene.';
+  p.scan(500);
+  await flush();
+  assert.deepEqual(calls.at(-1), ['A different scene.', '']);
+  p.module.hide();
+});
+
+test('原生轨已显示的短答在相邻原文变化后更新，关闭翻译恢复当前站点的原文', async () => {
+  const cues = [cue('Choose a lens.'), cue('Which one?', 2), cue('The wide one.', 4)];
+  const native = track(cues), player = video(native);
+  const p = setup([player], {
+    async translate(texts, hints) { return hints.map(hint => hint.includes('lens') ? '广角的' : '宽的那个'); }
+  });
+  await flush();
+  native.activeCues = [cues[2]];
+  player.currentTime = 4.5;
+  p.scan(500);
+  assert.equal(cues[2].text, '广角的');
+  cues[0].text = 'Corrected line.';
+  p.scan(500);
+  await flush();
+  assert.equal(cues[2].text, '宽的那个');
+  p.module.hide();
+  assert.deepEqual(cues.map(c => c.text), ['Corrected line.', 'Which one?', 'The wide one.']);
+});
+
+test('同一条原生轨改来源或语言，迟到的上文与故障不影响新字幕', async () => {
+  for (const changeLanguage of [true, false]) {
+    const cues = [cue('Old title.'), cue('Which one?', 2)];
+    const native = track(cues), player = video(native), old = Promise.withResolvers();
+    const hints = [];
+    let src = 'one.vtt';
+    player.querySelectorAll = () => [{ track: native, getAttribute: () => src }];
+    const p = setup([player], { async translate(texts, prior) {
+      hints.push([...prior]);
+      return hints.length === 1 ? old.promise : ['新台词'];
+    }});
+    native.activeCues = [cues[1]];
+    player.currentTime = 2.5;
+    if (changeLanguage) native.language = 'fr';
+    else src = 'two.vtt';
+    old.reject(Object.assign(new Error('Old request'), { status: 403 }));
+    await flush();
+    p.scan(500);
+    await flush();
+    assert.deepEqual(p.warnings, []);
+    assert.deepEqual(hints, [['', 'Old title.'], ['']]);
+    assert.equal(cues[1].text, '新台词');
+    p.module.hide();
+  }
 });
 
 test('原生字幕鉴权失败停发，连接更改和用户重新打开字幕都能恢复', async () => {

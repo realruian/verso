@@ -16,7 +16,7 @@ from check import EXTENSION, ROOT, check
 RUNTIME = """
 manifest.json
 _locales/en/messages.json _locales/zh_CN/messages.json
-background/background.js background/captions.js background/cache.js background/providers.js background/validation.js background/transport.js background/toolbar.js
+background/background.js background/captions.js background/cache.js background/providers.js background/validation.js background/transport.js background/toolbar.js background/terminology.js
 content/content.js content/segments.js content/video-tracks.js content/video-player.js content/video-probe.js content/video-visit.js content/youtube-switch.js content/youtube.js shared/inline.js
 offscreen/scheme.html offscreen/scheme.js
 options/options.css options/options.html options/options.js options/appearance-options.js

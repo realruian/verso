@@ -20,7 +20,7 @@ Verso translates web pages into **17 languages**. Read a translation below each 
 
 Pages and captions share one AI connection. New installations default to **DeepSeek’s official API**. Bring your own key or use a compatible OpenAI Chat Completions endpoint. Translation and connection tests may incur charges.
 
-**[2.9.0](https://github.com/realruian/verso/releases/tag/v2.9.0)** brings Chinese captions to more web players. Check section and character counts locally before translating. Verso merges independent glossary edits across tabs and shows what went wrong when translation fails. No new extension permissions are required.
+**[3.0.0](https://github.com/realruian/verso/releases/tag/v3.0.0)** adds paragraph and dialogue context, remembers names within a document and reuses translations after unrelated glossary edits. The shortcut, settings and extension permissions are unchanged.
 
 ![Verso switches between bilingual, translation-only and original views of the travel story “At first light”](assets/page.webp)
 
@@ -35,12 +35,12 @@ Pages and captions share one AI connection. New installations default to **DeepS
 
 Requires **Chrome 116 or later**.
 
-1. Download `Verso-x.y.z.zip` under **Assets** on [GitHub Releases](https://github.com/realruian/verso/releases/latest) and extract it.
+1. Download and extract [Verso-3.0.0.zip](https://github.com/realruian/verso/releases/download/v3.0.0/Verso-3.0.0.zip). The [GitHub release](https://github.com/realruian/verso/releases/tag/v3.0.0) also includes the SHA-256 checksum.
 2. Open `chrome://extensions`, enable **Developer mode** and click **Load unpacked**. Choose the folder containing `manifest.json`.
 3. The **Services** tab opens automatically. Choose **Set up connection**, enter your API key and save. You can also choose **Set up translation** in the popup.
 4. On a web page, press <kbd>⌥ W</kbd> on macOS or <kbd>Alt + W</kbd> on Windows or Linux. Press it again to restore the original. You can also choose **Translate page** in the toolbar popup or use the page context menu.
 
-**Upgrading an existing installation.** You can upgrade directly to 2.9.0. Record any session counters you need, back up the existing folder and extract the new files into the same location. Reload Verso on the extensions page. Save your work before refreshing an older tab. If you use 2.5.x, [review the AI connection and billing changes](https://github.com/realruian/verso/releases/tag/v2.6.1). Version 2.6.0 removed Google Translate and cross-provider fallback.
+**Upgrading an existing installation.** You can upgrade directly to 3.0.0. Record any session counters you need, back up the existing folder and extract the new files into the same location. Reload Verso on the extensions page. Save your work before refreshing an older tab. If you use 2.5.x, [review the AI connection and billing changes](https://github.com/realruian/verso/releases/tag/v2.6.1). Version 2.6.0 removed Google Translate and cross-provider fallback.
 
 <details>
 <summary>Installation from source and keyboard shortcuts</summary>
@@ -50,7 +50,7 @@ Requires **Chrome 116 or later**.
 
 </details>
 
-## Using Verso 2.9.0
+## Using Verso 3.0.0
 
 - **Compare text.** Choose **Show original** even if only some sections succeeded. Switch back to see the translated sections. Failed sections wait for you to retry. If a rate limit applies, the button shows when you can try again.
 - **Long pages.** Before translating, expand **Translation scope and usage** in the popup for a local count of sections and source characters. **Translate as you scroll** also estimates how many sections are nearby. During translation, check completed and queued sections. Switching to the whole page can increase usage. Check your provider’s bill for actual charges.
@@ -90,9 +90,9 @@ The observations below come from a small comparison of **20 passages** translate
 
 **Base URL.** Enter a URL such as `https://api.example.com/v1`. Verso appends `/chat/completions` automatically. Remote endpoints require HTTPS.
 
-**Recommended translations.** Enabled by default for AI translation into Simplified Chinese only. Verso matches terms locally and sends only the entries relevant to each batch. For example, `AI Agent` and `AI Agents` share the suggestion “AI 智能体”.
+**Recommended translations.** Enabled by default for AI translation into Simplified Chinese only. Verso matches terms locally and sends only the entries relevant to each batch. For example, `AI Agent` and `AI Agents` share the suggestion “AI 智能体”. Verso can suggest a particular sense for terms in filmmaking, generative imaging and version control. When a stand-alone name recurs later in the same document, Verso can reuse its earlier rendering as a hint. These suggestions do not change your personal glossary.
 
-**Custom translations.** Add one rule per line under **Settings → Glossary**. Autosave pauses while you choose a candidate with an input method editor. Your rules apply to all AI target languages, even when recommendations are off.
+**Custom translations.** Add one rule per line under **Settings → Glossary**. Autosave pauses while you choose a candidate with an input method editor. Your rules apply to all AI target languages, even when recommendations are off. When a stand-alone name or brand matches the spelling and case of a personal entry, Verso can apply KEEP or a short Simplified Chinese name on the device. Full sentences still use the translation service.
 
 ```text
 Release Notes = 版本说明
@@ -103,7 +103,7 @@ Verso = KEEP
 
 ## Reading and captions
 
-**Web pages.** Bilingual mode places translations below paragraphs and translates menus, buttons and compact cards in place. Turn off **Translate as you scroll** to translate the entire page. After you change the service, model or glossary, existing translations remain visible until you translate the page again.
+**Web pages.** Bilingual mode places translations below paragraphs and translates menus, buttons and compact cards in place. Turn off **Translate as you scroll** to translate the entire page. Service, model and glossary changes take effect the next time you translate the page. When only the glossary changes, Verso can reuse cached translations with the same source text, context and applicable terms. The previous translation stays in view while you wait.
 
 **Progress and recovery.** The top of the popup shows progress across the page and accessible frames. If two sections fail, choose **Retry 2 sections** to translate just those sections. For key or access errors, choose **Check services**. Changing the target language or invalidating the current translation requires a new translation. Hover over the on-page status bar or focus it with the keyboard to keep a message visible.
 
@@ -131,7 +131,9 @@ Still from NASA’s [Down to Earth (07:52)](https://www.youtube.com/watch?v=DIkq
 
 ## Performance and evaluation
 
-### Offline checks in 2.9.0
+### Translation and performance checks in 3.0.0
+
+The [3.0.0 test report in Chinese](ACCEPTANCE-3.0.0.md) covers live model output, ambiguous phrases in different contexts, glossary edits and recovery.
 
 Run these commands from the repository root to check 600 samples offline and generate a blind review page with 30 examples. Choose a fresh output directory for the second command.
 

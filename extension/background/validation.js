@@ -26,12 +26,12 @@
   }
 
   // 标签编号、网址和变量里的数字不参与数量比较。允许换序，保留重复项。
-  const literal = /https?:\/\/[^\s<>"'，。！？、；：）】]+|\$?\{\{?[ \t]*[\w.-]+[ \t]*\}\}?|\$[a-zA-Z_]\w*(?:\.\w+)*|%(?:\d+\$)?[sdif]|\n/g;
+  const literal = /https?:\/\/[^\s<>"'，。！？、；：）】]+|\$?\{\{?[ \t]*[\w.-]+[ \t]*\}\}?|\$[a-zA-Z_]\w*(?:\.\w+)*|%(?:\d+\$)?[sdif]|\n/gi;
   function protectedParts(text) {
     const parts = [];
     const plain = text.replace(/<br\s*\/?>|\r\n?/gi, '\n').replace(/<\/?a\b[^>]*>/gi, ' ')
       .replace(/&amp;/g, '&').replace(literal, token => {
-        parts.push(token.startsWith('http') ? token.replace(/[.,;!?)]+$/, '') : token.replace(/[ \t]/g, ''));
+        parts.push(/^https?:/i.test(token) ? token.replace(/[.,;!?)]+$/, '') : token.replace(/[ \t]/g, ''));
         return ' ';
       });
     return { parts: parts.sort(), plain };
@@ -51,6 +51,26 @@
     const value = b === undefined ? digit(a) : (a ? digit(a) : 1) * 10 + digit(b);
     return value > 0 ? String(value) : token;
   }
+
+  // Only compare explicit, familiar suffixes. A single "m" is ambiguous, for
+  // example. Case matters for bits vs bytes. Shared units in a range and
+  // unfamiliar localized spellings aren't evidence of a mistranslation.
+  const unitNames = new Map([
+    'ns|nanosecond|nanoseconds|纳秒|奈秒', 'μs|microsecond|microseconds|微秒',
+    'ms|msec|millisecond|milliseconds|毫秒', 's|sec|secs|second|seconds|秒',
+    'minute|minutes|分钟|分鐘', 'hour|hours|小时|小時',
+    'px|pixel|pixels|像素|畫素', 'fps|FPS|frames per second|帧|幀',
+    'Hz|hertz|赫兹|赫茲', 'kHz|kilohertz|千赫兹|千赫茲',
+    'MHz|megahertz|兆赫兹|兆赫茲', 'GHz|gigahertz|吉赫兹|吉赫茲',
+    'KB|kB|KBps|kilobyte|kilobytes|千字节', 'MB|MBps|megabyte|megabytes|兆字节',
+    'GB|GBps|gigabyte|gigabytes|吉字节|千兆字节', 'TB|TBps|terabyte|terabytes',
+    'kb|Kb|kbps|Kbps|kilobit|kilobits', 'Mb|Mbps|megabit|megabits',
+    'Gb|Gbps|gigabit|gigabits', 'Tb|Tbps|terabit|terabits', 'KiB', 'MiB', 'GiB', 'TiB'
+  ].flatMap(row => {
+    const names = row.split('|');
+    return names.map(name => [name, names[0]]);
+  }));
+  const unitSuffix = new RegExp('[ \\t]*(' + [...unitNames.keys()].join('|') + ')(?![a-zA-Z0-9_])', 'y');
 
   function quantities(text, chinese) {
     const dates = [];
@@ -73,24 +93,42 @@
     if (chinese) {
       plain = plain.replace(/百分之\s*([一二两兩三四五六七八九十]{1,3}|\d+(?:\.\d+)?)/g,
         (_, n) => chineseNumber(n) + '%')
+        .replace(/每一秒/g, '每秒')
         .replace(/第([一二三四五六七八九]?十[一二三四五六七八九]?|[一二三四五六七八九])(?=[章节節])/g,
           (_, ordinal) => '第' + chineseNumber(ordinal))
-        .replace(/[一二两兩三四五六七八九十]{1,3}(?=[个個件条條岁歲天年月日次分秒%]|小[时時]|$|[，。！？\s])/g, chineseNumber)
-        .replace(/美元|美金|US\$|USD|\bdollars?\b/gi, '$').replace(/欧元|歐元|EUR|\beuros?\b/gi, '€').replace(/英镑|英鎊|GBP/gi, '£')
+        .replace(/[一二两兩三四五六七八九十]{1,3}(?=[个個件条條岁歲天年月日次分秒%帧幀]|小[时時]|[毫微纳奈]秒|像素|畫素|$|[，。！？\s])/g, chineseNumber)
+        .replace(/美元|美金|US\$|USD|\bdollars?\b/gi, '$').replace(/欧元|歐元|EUR|\beuros?\b/gi, '€').replace(/英镑|英鎊|GBP(?![a-z])/gi, '£')
         .replace(/人民币|人民幣|日元|日圆|日圓|CNY|JPY|元/gi, '¥')
         .replace(/(\d+(?:\.\d+)?)\s*(万|萬|亿|億|million\b|billion\b|thousand\b)/gi, (_, raw, unit) => {
           const power = { 万: 4, 萬: 4, 亿: 8, 億: 8, million: 6, billion: 9, thousand: 3 }[unit.toLowerCase()];
           return String(Number(raw + 'e' + power));
         });
     }
-    const items = new Map();
-    for (const [, sign, prefix, raw, suffix] of plain.matchAll(/(?<![a-zA-Z0-9_])([-−])?(?:([$€£¥])\s*)?(\d+(?:\.\d+)?)(?:\s*([%$€£¥]))?/g)) {
+    const items = new Map(), measures = new Map();
+    for (const match of plain.matchAll(/(?<![a-zA-Z0-9_])([-−])?(?:([$€£¥])\s*)?(\d+(?:\.\d+)?)(?:\s*([%$€£¥]))?/g)) {
+      const [, sign, prefix, raw, suffix] = match;
       const unit = prefix || suffix;
       const number = raw.replace(/^0+(?=\d)/, '').replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
       const key = (sign ? '-' : '') + number + (chinese || unit === '%' ? unit || '' : '');
       items.set(key, (items.get(key) || 0) + 1);
+      if (unit) continue;
+      unitSuffix.lastIndex = match.index + match[0].length;
+      const name = unitSuffix.exec(plain)?.[1];
+      if (!name) continue;
+      if (!measures.has(key)) measures.set(key, []);
+      let measure = unitNames.get(name);
+      // Capacity and throughput can have the same number and byte prefix.
+      // In Chinese the rate may come before the amount ("每秒下载 8 MB").
+      if (chinese && /^[kKMGT]i?[Bb]$/.test(measure)) {
+        const left = plain.slice(Math.max(0, match.index - 16), match.index);
+        const right = plain.slice(unitSuffix.lastIndex, unitSuffix.lastIndex + 16);
+        if (name.endsWith('ps') || /每秒[\p{Script=Han} \t]{0,12}$/u.test(left) ||
+            /\b(?:every|each) second,?\s*$/i.test(left) ||
+            /^\s*(?:\/\s*(?:s(?:ec(?:ond)?)?\b|秒)|(?:per|every|each|a)\s+second\b|每秒)/i.test(right)) measure += '/s';
+      }
+      measures.get(key).push(measure);
     }
-    return { items, dates };
+    return { items, dates, measures };
   }
 
   function preserved(source, value, target) {
@@ -115,6 +153,10 @@
     if (actual.dates.length && expected.dates.some(d => !actual.dates.includes(d))) return false;
     for (const [key, count] of expected.items) {
       if ((actual.items.get(key) || 0) < count) return false;
+      const units = expected.measures.get(key);
+      const translated = actual.measures.get(key);
+      if (units?.length === count && translated?.length === actual.items.get(key) &&
+          units.sort().join() !== translated.sort().join()) return false;
     }
     // Only disallow additional explicit numbers. Chinese classifiers such as 一个
     // may be inserted by a fluent translation even when there is no quantity.
@@ -125,5 +167,5 @@
     return true;
   }
 
-  self.VersoValidation = { preserved };
+  self.VersoValidation = { preserved, literal };
 })();

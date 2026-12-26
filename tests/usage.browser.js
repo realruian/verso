@@ -63,7 +63,7 @@ async function usage(context, page, worker) {
     self.usageTest = { sent: [], release: gate.resolve };
     self.fetch = async (url, init) => {
       if (url !== 'https://example.invalid/chat/completions') throw Error('Unexpected fixture endpoint');
-      const texts = JSON.parse(JSON.parse(init.body).messages[1].content);
+      const texts = JSON.parse(JSON.parse(init.body).messages[1].content).map(row => typeof row === 'string' ? row : row.source);
       self.usageTest.sent.push(...texts);
       await gate.promise;
       return Response.json({ choices: [{ message: { content: JSON.stringify(texts.map(t => '译文 ' + t)) } }] });

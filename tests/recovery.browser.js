@@ -18,7 +18,7 @@ async function attach(worker) {
     self.calls = [];
     self.fetch = async (url, params) => {
       if (url !== 'https://api.deepseek.com/chat/completions') throw Error('Unexpected endpoint');
-      const items = JSON.parse(JSON.parse(params.body).messages[1].content);
+      const items = JSON.parse(JSON.parse(params.body).messages[1].content).map(row => typeof row === 'string' ? row : row.source);
       self.calls.push(...items);
       return Response.json({ choices: [{ message: { content: JSON.stringify(items.map(s => '译文 ' + s)) } }] });
     };
