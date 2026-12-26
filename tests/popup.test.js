@@ -61,7 +61,7 @@ async function popup({
   $('#subtitle-row').hidden = true;
   let receive;
   const p = {
-    $, visible: false, icons: 0, scripts: [], commands: [], storage: { uiLanguage: language, aiKey }, timers: new Map(),
+    $, visible: false, icons: 0, scripts: [], commands: [], targets: [], storage: { uiLanguage: language, aiKey }, timers: new Map(),
     now: Date.now(),
     expire(ms = Infinity) {
       for (const [fn, delay] of [...p.timers]) {
@@ -107,6 +107,12 @@ async function popup({
             return { ...result, captions: (await subtitles).subtitleOn === true && subtitles.subtitleEngine === 'ai' };
           }
           return result;
+        }
+        if (message.type === 'VERSO_SET_TARGET') {
+          p.targets.push({ ...message });
+          if (p.saveTarget) return p.saveTarget(message);
+          await p.local.set({ target: message.target });
+          return { ok: true, desiredTarget: message.target };
         }
         p.commands.push(message);
         if (message.type === 'VERSO_ENSURE_YOUTUBE') await script;
@@ -257,6 +263,29 @@ test('打开时先到的修改优先于过期快照，外部更新不覆盖未�
   assert.equal(p.$('#lazy').checked, true);
 });
 
+test('首次读取服务失败可以原地重试，等待时不能重复提交或按默认设置发起翻译', async () => {
+  const retry = deferred();
+  const snapshots = [{ error: 'failed' }, retry.promise];
+  const p = await popup({ preferences: () => snapshots.shift(), status: () => ({ mode: 'original', target: 'fr' }) });
+  assert.equal(p.visible, true);
+  assert.match(p.$('#status').textContent, /未能读取翻译服务/);
+  assert.equal(p.$('#primary').hidden, true);
+  assert.equal(p.$('#resolve').textContent, '重新读取');
+  p.$('#resolve').dispatchEvent(new Event('click'));
+  assert.equal(p.$('#resolve').disabled, true);
+  p.$('#resolve').dispatchEvent(new Event('click'));
+  p.$('#primary').dispatchEvent(new Event('click'));
+  retry.resolve({ configured: true, aiModel: 'deepseek-v4-pro', target: 'zh-CN', scope: 'lazy', display: 'bilingual', uiLanguage: 'en' });
+  await settle();
+  assert.equal(p.$('#resolve').hidden, true);
+  assert.equal(p.$('#primary').hidden, false);
+  assert.equal(p.$('#primary').disabled, false);
+  assert.equal(p.$('#action').textContent, 'Show translation');
+  assert.equal(p.$('#target').value, 'fr');
+  assert.equal(p.$('#model-name').textContent, 'DeepSeek V4 Pro');
+  assert.equal(p.commands.length, 0);
+});
+
 test('状态读取较慢时有进度且不误发，收到当前状态后立即可操作', async () => {
   const pending = deferred();
   const p = await popup({ language: 'en', status: () => pending.promise });
@@ -317,11 +346,11 @@ test('部分失败、密钥缺失和设置变更时可以只还原原文，不�
 });
 
 test('限流还伴随嵌入页失联时，保留刷新和显示原文入口，限流时间仍然有效', async () => {
-  const p = await popup({ status: () => ({ mode: 'error', failed: 2, completed: 3, target: 'ja',
+  const p = await popup({ script: [{ frameId: 0, documentId: 'top' }], status: () => ({ mode: 'error', failed: 2, completed: 3, target: 'ja',
     incomplete: true, errorCode: 'limited', retryAt: Date.now() + 45000 }) });
   assert.equal(p.$('#primary').disabled, true);
   assert.match(p.$('#action').textContent, /秒后重试/);
-  assert.equal(p.$('#resolve').textContent, '刷新页面');
+  assert.equal(p.$('#resolve').textContent, '我已保存，刷新网页');
   assert.equal(p.$('#restore-original').hidden, false);
   p.$('#primary').dispatchEvent(new Event('click'));
   assert.equal(p.commands.length, 0);
@@ -459,6 +488,35 @@ test('慢写入期间的进度与倒计时不重置选择，过期错误不遮�
   assert.match(p.$('#status').textContent, /保存失败/);
 });
 
+test('保存语言期间跳转，即使地址相同也不把翻译发到另一页', async () => {
+  for (const event of [{ status: 'loading' }, { url: 'https://example.org/other' }]) {
+    const gate = deferred();
+    const p = await popup({ status: () => ({ mode: 'translated', target: 'zh-CN', operationId: 1 }),
+      script: [{ frameId: 0, documentId: 'first', result: 'video' }] });
+    p.local.set = async value => { await gate.promise; Object.assign(p.storage, value); };
+    p.$('#target').value = 'fr';
+    p.$('#target').dispatchEvent(new Event('change'));
+    p.updated(7, event);
+    gate.resolve();
+    await settle();
+    p.$('#primary').dispatchEvent(new Event('click'));
+    await settle();
+    assert.equal(p.storage.target, 'fr');
+    assert.deepEqual(p.commands, []);
+    for (const id of ['#primary', '#target', '#captions']) assert.equal(p.$(id).disabled, true, id);
+    assert.match(p.$('#status').textContent, /页面已变化/);
+    assert.equal(p.$('#resolve').hidden, true);
+  }
+});
+
+test('弹窗把翻译请求绑定到探测到的主文档，其他标签的导航无影响', async () => {
+  const p = await popup({ script: [{ frameId: 2, documentId: 'embed' }, { frameId: 0, documentId: 'first' }] });
+  p.updated(8, { status: 'loading' });
+  p.$('#primary').dispatchEvent(new Event('click'));
+  await settle();
+  assert.equal(p.commands[0].documentId, 'first');
+});
+
 test('目标语言保存中选择显示原文或按快捷键，保存完成后不自动启动翻译', async () => {
   for (const viaPopup of [true, false]) {
     let status = { mode: 'error', failed: 1, completed: 2, errorCode: 'untranslated', target: 'zh-CN', canRestore: true };
@@ -477,6 +535,83 @@ test('目标语言保存中选择显示原文或按快捷键，保存完成后�
     assert.deepEqual(p.commands.map(m => [m.type, m.mode]), viaPopup ? [['VERSO_SET_MODE', 'original']] : []);
     assert.equal(p.$('#action').textContent, '显示译文');
   }
+});
+
+test('看原文、设置过期或限流时换语言只保存选择，确认后按新目标翻译整页', async () => {
+  for (const mode of ['original', 'stale', 'error']) {
+    const status = { mode, operationId: 52, target: 'ja' };
+    if (mode === 'error') Object.assign(status, { failed: 2, errorCode: 'limited', retryAt: Date.now() + 60000 });
+    const p = await popup({ status: () => status });
+    p.$('#target').value = 'fr';
+    p.$('#target').dispatchEvent(new Event('change'));
+    await settle();
+    assert.equal(p.storage.target, 'fr');
+    assert.equal(p.$('#target').value, 'fr');
+    assert.deepEqual(p.targets, [{ type: 'VERSO_SET_TARGET', tabId: 7, operationId: 52, target: 'fr' }]);
+    assert.equal(p.commands.length, 0);
+    if (mode === 'error') {
+      assert.equal(p.$('#primary').disabled, true);
+      p.$('#primary').dispatchEvent(new Event('click'));
+      assert.equal(p.commands.length, 0);
+      p.now += 61000;
+      p.expire(1000);
+    }
+    assert.equal(p.$('#action').textContent, mode === 'stale' ? '重新翻译' : '翻译此页');
+    p.$('#primary').dispatchEvent(new Event('click'));
+    await settle();
+    assert.deepEqual(p.commands.map(m => [m.type, m.target, m.retryOnly]), [['VERSO_START', 'fr', false]]);
+  }
+});
+
+test('重新打开后沿用本页待翻译语言，切回已有译文仅切换显示', async () => {
+  const p = await popup({ status: () => ({ mode: 'original', target: 'ja', desiredTarget: 'fr' }) });
+  assert.equal(p.$('#target').value, 'fr');
+  assert.equal(p.$('#action').textContent, '翻译此页');
+  p.$('#target').value = 'ja';
+  p.$('#target').dispatchEvent(new Event('change'));
+  await settle();
+  assert.equal(p.commands.length, 0);
+  assert.equal(p.$('#action').textContent, '显示译文');
+  p.$('#primary').dispatchEvent(new Event('click'));
+  await settle();
+  assert.deepEqual(p.commands.map(m => [m.type, m.mode]), [['VERSO_SET_MODE', 'translated']]);
+});
+
+test('切语言等待保存时按快捷键改变显示，迟到的确认或旧进度都不触发新翻译', async () => {
+  for (const [before, after] of [['original', 'translated'], ['translated', 'original'], ['translated', 'error']]) {
+    const p = await popup({ status: () => ({ mode: before, operationId: 1, target: 'ja' }) });
+    const gate = deferred();
+    p.local.set = () => gate.promise;
+    p.$('#target').value = 'fr';
+    p.$('#target').dispatchEvent(new Event('change'));
+    p.progress({ mode: after, operationId: 2, target: 'ja' });
+    gate.resolve();
+    await settle();
+    assert.equal(p.commands.length, 0);
+    assert.equal(p.$('#target').value, 'ja');
+  }
+});
+
+test('待翻译语言保存失败保留上次选择，较早的成功响应不覆盖最后一次修改', async () => {
+  const p = await popup({ status: () => ({ mode: 'original', target: 'ja' }) });
+  const old = deferred();
+  const choose = target => {
+    p.$('#target').value = target;
+    p.$('#target').dispatchEvent(new Event('change'));
+  };
+  p.saveTarget = m => m.target === 'fr' ? old.promise : { ok: true, desiredTarget: m.target };
+  choose('fr');
+  choose('en');
+  await settle();
+  old.resolve({ ok: true, desiredTarget: 'fr' });
+  await settle();
+  assert.equal(p.$('#target').value, 'en');
+  p.saveTarget = () => ({ ok: false });
+  choose('de');
+  await settle();
+  assert.match(p.$('#status').textContent, /保存失败/);
+  assert.equal(p.$('#target').value, 'en');
+  assert.equal(p.commands.length, 0);
 });
 
 test('语言保存中不向旧语言发起选区重译，完成后仅执行一次新语言请求', async () => {
@@ -679,7 +814,7 @@ test('成功提示自动消失，不在滚动和再次打开时重播，重试�
 });
 
 test('英文模式下失败可打开服务或刷新对应页面，不展示未知响应内容', async () => {
-  const p = await popup({ language: 'en' });
+  const p = await popup({ language: 'en', script: [{ frameId: 0, documentId: 'main' }] });
   assert.equal(p.$('#action').textContent, 'Translate page');
   p.progress({ mode: 'error', failed: 1, error: '429' });
   assert.match(p.$('#status').textContent, /1 section\. Rate limit/);
@@ -693,9 +828,86 @@ test('英文模式下失败可打开服务或刷新对应页面，不展示未�
   await settle();
   assert.equal(p.commands[0].type, 'VERSO_OPEN_SETTINGS');
   p.progress({ mode: 'error', error: 'Extension context invalidated' });
+  assert.match(p.$('#status').textContent, /Save your work/);
+  assert.match(p.$('#resolve').textContent, /saved/);
+  p.inspect = ({ target }) => {
+    assert.deepEqual([...target.documentIds], ['main']);
+    return [{ result: true }];
+  };
+  const count = p.scripts.length;
   p.$('#resolve').dispatchEvent(new Event('click'));
   await settle();
-  assert.equal(p.reloaded, 7);
+  assert.equal(p.scripts.length, count + 1);
+  assert.equal(p.reloaded, undefined);
+});
+
+test('失联时不刷新已跳转或无法确认的主文档，同一 URL 的新页面也不能被刷新', async () => {
+  for (const event of [{ status: 'loading' }, { url: 'https://example.org/other' }, null]) {
+    const p = await popup({ script: [{ frameId: 1, documentId: 'embed' }, { frameId: 0, documentId: 'first' }] });
+    p.progress({ mode: 'error', errorCode: 'reload' });
+    assert.equal(p.$('#resolve').hidden, false);
+    const count = p.scripts.length;
+    p.inspect = ({ target }) => {
+      assert.deepEqual([...target.documentIds], ['first']);
+      throw new Error('document replaced');
+    };
+    if (event) p.updated(7, event);
+    p.$('#resolve').dispatchEvent(new Event('click'));
+    await settle();
+    assert.equal(p.reloaded, undefined);
+    assert.equal(p.scripts.length, count + (event?.url ? 0 : 1));
+    if (event?.status) assert.doesNotMatch(String(p.scripts.at(-1).func), /reload/);
+    assert.equal(p.$('#resolve').hidden, true);
+    assert.match(p.$('#status').textContent, /页面已变化/);
+  }
+  const other = await popup({ script: [{ frameId: 1, documentId: 'embed' }] });
+  other.progress({ mode: 'error', errorCode: 'reload' });
+  assert.equal(other.$('#resolve').hidden, true);
+  assert.match(other.$('#status').textContent, /保存/);
+});
+
+test('仅嵌入文档变化时保留操作，同地址换主文档时拦截', async () => {
+  const p = await popup({ script: [{ frameId: 0, documentId: 'first' }] });
+  p.inspect = () => [{ frameId: 0, documentId: 'first', result: true }];
+  for (const status of ['loading', 'complete', 'loading']) {
+    await p.updated(7, { status });
+    assert.equal(p.$('#primary').disabled, false);
+    assert.doesNotMatch(p.$('#status').textContent, /页面已变化/);
+  }
+  p.inspect = () => { throw Error('document replaced'); };
+  await p.updated(7, { status: 'complete' });
+  assert.equal(p.$('#primary').disabled, true);
+  assert.match(p.$('#status').textContent, /页面已变化/);
+});
+
+test('YouTube 仅在失联时取一次当前主文档，导航后丢弃迟到的探测结果', async () => {
+  for (const changed of [true, false]) {
+    const gate = deferred();
+    const p = await popup({ url: 'https://www.youtube.com/watch?v=fixture', status: () => ({ mode: 'idle', captions: false }) });
+    assert.equal(p.scripts.length, 0);
+    p.inspect = () => gate.promise;
+    p.progress({ mode: 'error', errorCode: 'reload' });
+    p.progress({ mode: 'error', errorCode: 'reload' });
+    assert.equal(p.scripts.length, 1);
+    assert.equal(p.$('#resolve').hidden, true);
+    if (changed) p.updated(7, { status: 'loading' });
+    gate.resolve([{ frameId: 0, documentId: 'old', result: true }]);
+    await settle();
+    assert.equal(p.$('#resolve').hidden, changed);
+    assert.equal(p.reloaded, undefined);
+  }
+});
+
+test('额度不足时字幕和网页保留诊断入口，均显示额度提示', async () => {
+  const p = await popup({ script: [{ frameId: 0, result: 'video' }] });
+  p.captions('payment');
+  assert.match(p.$('#caption-hint').textContent, /额度/);
+  assert.equal(p.$('#caption-service').hidden, false);
+  p.progress({ mode: 'error', errorCode: 'payment', failed: 2, target: 'ja' });
+  assert.match(p.$('#status').textContent, /额度/);
+  assert.equal(p.$('#caption-service').hidden, true);
+  assert.equal(p.$('#action').textContent, '检查翻译服务');
+  assert.equal(p.$('#resolve').textContent, '重试失败的 2 段');
 });
 
 test('无需翻译和嵌入内容受限使用不同提示，部分完成时不误报成功', async () => {
@@ -743,6 +955,9 @@ test('子框架失败的合并状态提供同语言重试，不误把换语言�
   assert.equal(p.commands[0].target, 'ja');
   p.$('#target').value = 'fr';
   p.$('#target').dispatchEvent(new Event('change'));
+  await settle();
+  assert.equal(p.commands.length, 1);
+  p.$('#primary').dispatchEvent(new Event('click'));
   await settle();
   assert.equal(p.commands[1].target, 'fr');
   assert.ok(!p.commands[1].retryOnly);
@@ -987,23 +1202,22 @@ test('预览切换目标语言、关闭、导航和超时都会丢弃旧结果�
   reads[2].resolve(mainCount(8, 82));
   await settle();
   assert.equal(p.$('#usage-summary').textContent, closed);
-  for (const event of ['navigate', 'timeout']) {
+  for (const event of ['timeout', 'failed', 'navigate']) {
+    const inspect = p.inspect;
+    if (event === 'failed') p.inspect = () => { throw Error('https://private.invalid'); };
     toggleUsage(p);
     await settle();
     if (event === 'navigate') p.updated(7, { status: 'loading' });
-    else p.expire(3000);
+    if (event === 'timeout') p.expire(3000);
     await settle();
-    reads.at(-1).resolve(mainCount(8, 82));
+    if (event !== 'failed') reads.at(-1).resolve(mainCount(8, 82));
     await settle();
-    assert.match(p.$('#usage-summary').textContent, /暂时无法统计/);
-    assert.ok(!p.$('#usage-refresh').disabled);
-    assert.equal(p.$('#primary').disabled, false);
+    assert.equal(p.$('#usage-summary').textContent, '暂时无法统计，请重试。');
+    assert.equal(p.$('#usage-refresh').hidden, event === 'navigate');
+    assert.equal(p.$('#primary').disabled, event === 'navigate');
     toggleUsage(p, false);
+    p.inspect = inspect;
   }
-  p.inspect = () => { throw Error('https://private.invalid'); };
-  toggleUsage(p);
-  await settle();
-  assert.equal(p.$('#usage-summary').textContent, '暂时无法统计，请重试。');
   assert.deepEqual([p.commands, p.access], [[], []]);
 });
 

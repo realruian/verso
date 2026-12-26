@@ -9,6 +9,7 @@ Verso.addMessages({
   '页面响应超时，请重试或刷新网页。': 'Page timed out. Try again or reload the page.',
   '扩展已更新，旧页面保留了上次的内容。请先保存网页中的输入，再刷新网页。': 'Verso was updated. This tab still has content from the previous session. Save your work before reloading.',
   '页面已变化，请重新打开 Verso。': 'The page has changed. Reopen Verso.',
+  '网页与扩展的连接已中断。请先保存网页中的输入，再刷新网页。': 'The page lost its connection to Verso. Save your work before reloading.',
   '我已保存，刷新网页': 'I’ve saved my work. Reload',
   '设置': 'Settings', '网页': 'Page', '视频': 'Video', '翻译为': 'Translate to',
   '自动检测': 'Auto-detect', '显示方式': 'Display', '双语对照': 'Bilingual', '仅译文': 'Translation only',
@@ -57,7 +58,7 @@ Verso.addMessages({
   '无法读取当前页面，请重新打开 Verso。': 'Can’t read this page. Reopen Verso and try again.',
   '当前页面没有可翻译的文字。': 'No text to translate on this page.',
   '检查翻译服务': 'Check services', '扩展详情': 'Extension details',
-  '刷新页面': 'Reload page', '重试': 'Retry', '无法打开，请从扩展设置中查看。': 'Open Settings from the extension menu.'
+  '重试': 'Retry', '无法打开，请从扩展设置中查看。': 'Open Settings from the extension menu.'
 });
 const ui = {
   host: $('#host'), target: $('#target'), primary: $('#primary'), action: $('#action'), key: $('#key'),
@@ -81,6 +82,12 @@ let retryRequest;
 let successTimer, retryTimer;
 let successHidden = false;
 let page = { mode: 'idle' };
+const showingTranslation = () => page.mode === 'translating' || page.mode === 'translated';
+// A saved choice belongs to this page. A preference change in another tab
+// must not turn “Show translation” into a new request.
+const deferTarget = () => ['original', 'stale', 'error'].includes(page.mode);
+const nextTarget = () => deferTarget() && page.desiredTarget !== page.target && page.desiredTarget;
+let mainDocument, checkingDocument, navigated = false, probingDocument = false;
 const players = new Map();
 // A progress message or countdown may arrive while a preference is saving.
 // Keep the user's choice visible until that write succeeds or rolls back.
@@ -150,9 +157,9 @@ function renderCaptions() {
   if (!pending) ui.captions.checked = enabled;
   const missing = settings?.configured === false;
   const needsKey = missing && !enabled;
-  ui.captions.disabled = checking || !!pending || savingSite || (!detected && !!embedded) || needsKey || (!!serviceState && !enabled);
+  ui.captions.disabled = navigated || !!checkingDocument || checking || !!pending || savingSite || (!detected && !!embedded) || needsKey || (!!serviceState && !enabled);
   const code = Verso.captionSummary(states.map(state => state.code)) || page.captionCode;
-  ui.captionService.hidden = servicePrimary || (!needsKey && code !== 'services') || (!detected && !!embedded);
+  ui.captionService.hidden = servicePrimary || (!needsKey && code !== 'services' && code !== 'payment') || (!detected && !!embedded);
   ui.captionService.disabled = checking || !!pending;
   if (!ui.captionService.hidden) ui.captionService.textContent = t(missing ? '配置翻译服务' : '检查翻译服务');
   const hint = mediaMessage || (!detected && embedded ? Verso.captionLabel('restricted')
@@ -160,9 +167,9 @@ function renderCaptions() {
     : code && code !== 'off' ? Verso.captionLabel(code) : t('播放时，将视频已有的字幕译成中文。'));
   if (ui.hint.textContent !== hint) ui.hint.textContent = hint;
   ui.hint.classList.toggle('error', !!mediaMessage || (!detected && !!embedded) ||
-    ['empty', 'unreadable', 'unsupported', 'services', 'failed', 'limited', 'unsaved', 'disconnected'].includes(code));
+    ['empty', 'unreadable', 'unsupported', 'services', 'payment', 'failed', 'limited', 'unsaved', 'disconnected'].includes(code));
   ui.rememberRow.hidden = ui.rememberHint.hidden = !site || youtube || !detected;
-  ui.remember.disabled = ui.access.disabled = checking || !!pending || savingSite;
+  ui.remember.disabled = ui.access.disabled = navigated || checking || !!pending || savingSite;
   if (!savingSite) ui.remember.checked = remembered;
   ui.access.hidden = !embedded;
   if (embedded) ui.access.textContent = t('允许访问播放器 {host}', { host: new URL(embedded).host });
@@ -194,7 +201,7 @@ function hostLabel(url) {
 }
 
 function feedback() {
-  if (failure === '页面已变化，请重新打开 Verso。') return { message: t(failure) };
+  if (navigated) return { message: t('页面已变化，请重新打开 Verso。') };
   if (!blocked && page.needsRefresh) {
     return { message: t('扩展已更新，旧页面保留了上次的内容。请先保存网页中的输入，再刷新网页。'),
       action: page.refreshDocument ? 'reloadPage' : '' };
@@ -230,12 +237,32 @@ function feedback() {
 }
 
 function retryLabel() {
+  if (nextTarget()) return t('翻译此页');
   if (Verso.errorCode(failure || page.errorCode) === 'noRetry') return t('重新翻译');
   if (!(page.failed > 0)) return t('重试');
   return page.failed === 1 ? t('重试失败的 1 段') : t('重试失败的 {count} 段', { count: page.failed });
 }
 
 function renderFeedback({ message = '', action, success, brief }) {
+  if (action === 'reload') {
+    message = t('网页与扩展的连接已中断。请先保存网页中的输入，再刷新网页。');
+    if (page.mode === 'error' && page.errorCode === 'reload') message = Verso.failureText(page.failed, message);
+    if (!mainDocument) {
+      action = '';
+      // YouTube skips the ordinary video probe. Only ask for the top document
+      // when offering recovery, never after the user has confirmed a reload.
+      if (youtube && !probingDocument) {
+        probingDocument = true;
+        chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => window === top })
+          .then(([frame]) => {
+            if (!navigated && frame?.result && frame.frameId === 0 && frame.documentId) {
+              mainDocument = frame.documentId;
+              render();
+            }
+          }).catch(() => {});
+      }
+    }
+  }
   if (!success && successTimer) {
     clearTimeout(successTimer);
     successTimer = null;
@@ -265,12 +292,13 @@ function renderFeedback({ message = '', action, success, brief }) {
     resolution = settings.configured && page.mode === 'error' ? 'retryPage' : '';
   }
   ui.resolve.hidden = !resolution;
-  ui.resolve.disabled = !!pending || !!edits.target || serviceState === 'checking';
-  ui.restore.hidden = !!blocked || mediaOnly || !message || !['error', 'stale'].includes(page.mode) ||
+  ui.resolve.disabled = !!checkingDocument || !!pending || !!edits.target || serviceState === 'checking';
+  ui.restore.hidden = navigated || !!blocked || mediaOnly || !message || !['error', 'stale'].includes(page.mode) ||
     !(page.canRestore ?? page.completed > 0);
   ui.restore.disabled = !!pending;
-  if (resolution) ui.resolve.textContent = resolution === 'reloadPage' ? t('我已保存，刷新网页') : resolution === 'retryPage' ? retryLabel()
-    : t({ services: '检查翻译服务', access: '扩展详情', reload: '刷新页面', retry: '重试', readSettings: '重新读取' }[resolution]);
+  if (resolution) ui.resolve.textContent = resolution === 'retryPage' ? retryLabel()
+    : t({ services: '检查翻译服务', access: '扩展详情', reload: '我已保存，刷新网页', reloadPage: '我已保存，刷新网页',
+      retry: '重试', readSettings: '重新读取' }[resolution]);
 }
 
 function renderPageService() {
@@ -345,7 +373,7 @@ function renderUsage() {
   const idle = page.mode === 'idle';
   if (!idle || ui.usage.hidden || !ui.usage.open) preview = null;
   if (ui.usage.hidden || !ui.usage.open || pending?.type === 'VERSO_START') return;
-  if (idle && preview?.target !== ui.target.value) {
+  if (idle && !navigated && preview?.target !== ui.target.value) {
     preview = { target: ui.target.value, busy: true };
     readUsage(preview);
   }
@@ -356,7 +384,7 @@ function renderUsage() {
   };
   const num = (key, n) => t(key, { n: n.toLocaleString(Verso.locale()) });
   const busy = !!preview?.busy;
-  ui.usageRefresh.hidden = !idle;
+  ui.usageRefresh.hidden = navigated || !idle;
   // Retain keyboard focus on the refresh button while the count changes.
   ui.usageRefresh.setAttribute('aria-disabled', String(busy));
   if (!countable(data?.total)) {
@@ -399,11 +427,27 @@ ui.usageRefresh.addEventListener('click', () => {
   preview = null;
   renderUsage();
 });
-chrome.tabs.onUpdated?.addListener((id, info) => {
-  if (preview && tab?.id === id && info.status === 'loading') {
-    preview = { target: ui.target.value };
-    renderUsage();
-  }
+chrome.tabs.onUpdated?.addListener(async (id, info) => {
+  if (tab?.id !== id || navigated) return;
+  // A child iframe can also change tab.status. Only invalidate the popup if
+  // the top document changed. Recheck after commit even for a same-URL reload.
+  const doc = mainDocument || page.refreshDocument;
+  if (info.url && info.url !== tab.url) navigated = true;
+  else if (info.status === 'loading' || (doc && info.status === 'complete')) {
+    if (doc) {
+      const check = checkingDocument = chrome.scripting.executeScript({
+        target: { tabId: id, documentIds: [doc] }, injectImmediately: true,
+        func: url => window === top && location.href === url, args: [tab.url]
+      }).catch(() => []);
+      render();
+      const [frame] = await check;
+      if (check !== checkingDocument) return;
+      checkingDocument = null;
+      if (frame?.result !== true || frame.frameId !== 0 || frame.documentId !== doc) navigated = true;
+    } else navigated = true;
+  } else return;
+  if (navigated) preview = retryRequest = null;
+  render();
 });
 
 function renderScope() {
@@ -421,13 +465,23 @@ function renderScope() {
 }
 
 function render() {
-  if (!settings) return;
+  if (!settings) {
+    if (serviceState) {
+      ui.languages.hidden = ui.options.hidden = ui.subtitleRow.hidden = true;
+      ui.primary.hidden = ui.primary.disabled = true;
+      renderFeedback({ message: t(serviceState === 'checking' ? '正在读取服务…' : '未能读取翻译服务，请重试。'),
+        action: 'readSettings' });
+      ui.restore.hidden = true;
+    }
+    return;
+  }
   const starting = pending?.type === 'VERSO_START';
-  const active = page.mode === 'translating' || page.mode === 'translated';
+  const active = showingTranslation();
+  const restoreTranslation = page.mode === 'original' && !nextTarget();
   const info = starting || checking ? {} : feedback();
   const missing = !settings.configured;
   // A connection problem shouldn't take away an existing translation or the original.
-  servicePrimary = !blocked && !mediaOnly && !starting && !active && page.mode !== 'original' &&
+  servicePrimary = !blocked && !mediaOnly && !starting && !active && !restoreTranslation &&
     (missing || (info.action === 'services' && !retryRequest));
   // A separate warning (e.g. a disconnected iframe) can own the status line.
   // It cannot shorten the page's rate-limit window.
@@ -437,7 +491,7 @@ function render() {
   if (cooldown?.nextTick) retryTimer = setTimeout(render, cooldown.nextTick);
   const label = checking ? t('正在读取页面…') : waiting ? cooldown.countdown
     : servicePrimary ? t(missing ? '配置翻译服务' : '检查翻译服务')
-    : starting ? t('翻译中…') : active ? t('显示原文') : page.mode === 'original' ? t('显示译文')
+    : starting ? t('翻译中…') : active ? t('显示原文') : restoreTranslation ? t('显示译文')
     : page.mode === 'error' ? retryLabel() : page.mode === 'stale' ? t('重新翻译') : t('翻译此页');
   if (ui.action.textContent !== label) ui.action.textContent = label;
   ui.key.hidden = !ui.key.textContent || !!blocked || checking || waiting || servicePrimary || (page.mode === 'error' && page.failed > 0);
@@ -446,13 +500,14 @@ function render() {
   if (blocked) ui.subtitleRow.hidden = true;
   ui.primary.setAttribute('aria-busy', String(checking || starting || (!active && serviceState === 'checking') ||
     (servicePrimary && pending?.type === 'VERSO_OPEN_SETTINGS')));
-  const unavailable = checking || !!(pending || blocked || page.needsRefresh);
+  const unavailable = navigated || !!checkingDocument || checking || !!(pending || blocked || page.needsRefresh);
+  ui.display.disabled = ui.lazy.disabled = navigated;
   ui.target.disabled = unavailable || !!serviceState;
   ui.primary.disabled = unavailable || waiting || !!edits.target || (!active && !!(serviceState || edits.display || edits.scope));
   ui.engine.disabled = !!pending;
   ui.refreshSelection.hidden = checking || !!blocked || mediaOnly || page.mode !== 'translated' || !page.selectedParagraph;
-  ui.refreshSelection.disabled = !!pending || !!edits.target || !!serviceState || missing;
-  const target = edits.target?.value || pending?.target || (page.mode !== 'idle' && page.target) || settings.target;
+  ui.refreshSelection.disabled = unavailable || !!edits.target || !!serviceState || missing;
+  const target = edits.target?.value || pending?.target || nextTarget() || (page.mode !== 'idle' && page.target) || settings.target;
   const display = edits.display?.value || settings.display;
   if (ui.target.value !== target) ui.target.value = target;
   if (ui.display.value !== display) ui.display.value = display;
@@ -491,7 +546,9 @@ function detectPage(url) {
   const inspection = probe({ tabId: tab.id, allFrames: true })
     .catch(() => probe({ tabId: tab.id })).catch(() => { failure = '网页连接中断，请刷新'; return []; });
   return Promise.all([inspection, chrome.storage.local.get('captionSites').catch(() => { failure = '存储不可用'; return {}; })]).then(([frames, stored]) => {
-    const top = frames.find(frame => frame.frameId === 0)?.result;
+    const root = frames.find(frame => frame.frameId === 0);
+    if (!navigated) mainDocument ||= root?.documentId;
+    const top = root?.result;
     const main = top?.kind ?? top;
     if (main === 'pdf' || (main == null && /\.pdf$/i.test(pathname))) blocked = '暂不支持翻译 PDF';
     if (main === 'media') blocked = '当前页面没有可翻译的文字。';
@@ -539,7 +596,11 @@ async function load() {
     read = settingsRequest;
     stored = await read;
   } while (read !== settingsRequest);
-  if (!stored || stored.error) throw new Error();
+  if (!stored || stored.error) {
+    serviceState = 'failed';
+    return;
+  }
+  serviceState = '';
   settings = stored;
   Verso.setLocale(settings.uiLanguage);
   Verso.fillSelect(ui.target);
@@ -603,17 +664,20 @@ chrome.runtime.onMessage.addListener((message, sender) => {
 });
 
 async function action(type, extra = {}) {
-  if (checking || blocked || !tab || pending) return false;
+  while (checkingDocument) await checkingDocument;
+  if (navigated || checking || blocked || !tab || pending) return false;
   failure = '';
   retryRequest = null;
   pending = { type, tabId: tab.id, ...extra };
+  if (type === 'VERSO_START' && mainDocument) pending.documentId = mainDocument;
   const focused = document.activeElement;
   ui.captions.disabled = true;
   render();
   const result = await send(pending);
   if (result?.active === false) page.captions = false;
   if (!result?.ok) {
-    if (result?.needsRefresh) page = { ...page, needsRefresh: true, refreshDocument: result.refreshDocument };
+    if (result?.navigated) navigated = true;
+    else if (result?.needsRefresh) page = { ...page, needsRefresh: true, refreshDocument: result.refreshDocument };
     else if (type === 'VERSO_CAPTION_TOGGLE') mediaMessage = Verso.captionLabel(result?.code || 'disconnected');
     else failure = result?.error || '操作失败，请刷新网页后重试';
     if (type !== 'VERSO_START' && type !== 'VERSO_CAPTION_TOGGLE') retryRequest = { type, extra };
@@ -638,14 +702,14 @@ ui.refreshSelection.addEventListener('click', async () => {
 
 async function startPage() {
   if (page.mode === 'error' && page.errorCode === 'limited' && page.retryAt > Date.now()) return;
-  const retryOnly = page.mode === 'error' && page.failed > 0 && Verso.errorCode(failure || page.errorCode) !== 'noRetry';
+  const retryOnly = page.mode === 'error' && !nextTarget() && page.failed > 0 && Verso.errorCode(failure || page.errorCode) !== 'noRetry';
   if (await action('VERSO_START', { target: ui.target.value, retryOnly })) window.close();
 }
 
 async function resolveIssue(kind, diagnose = false) {
   if (pending || !kind) return;
   try {
-    if (kind === 'readSettings') return refreshService();
+    if (kind === 'readSettings') return settings ? refreshService() : initialize();
     if (kind === 'retryPage') return startPage();
     if (kind === 'retry' && retryRequest) return action(retryRequest.type, retryRequest.extra);
     if (kind === 'services') {
@@ -655,14 +719,15 @@ async function resolveIssue(kind, diagnose = false) {
       if (!result?.ok) await chrome.runtime.openOptionsPage();
       pending = null;
     } else if (kind === 'access') await chrome.tabs.create({ url: 'chrome://extensions/?id=' + chrome.runtime.id });
-    else if (kind === 'reloadPage') {
+    else if (kind === 'reloadPage' || kind === 'reload') {
       // Bind the user's click to one document. A same-URL navigation may have
       // already replaced the page while this popup was open.
-      const doc = page.refreshDocument;
+      const upgrade = kind === 'reloadPage';
+      const doc = upgrade ? page.refreshDocument : mainDocument;
       pending = { type: 'reloadPage' };
       render();
-      const status = await send({ type: 'VERSO_GET_STATE', tabId: tab.id });
-      const [reloaded] = doc && status?.needsRefresh && status.refreshDocument === doc
+      const status = upgrade && await send({ type: 'VERSO_GET_STATE', tabId: tab.id });
+      const [reloaded] = doc && !navigated && (!upgrade || (status?.needsRefresh && status.refreshDocument === doc))
         ? await chrome.scripting.executeScript({
           target: { tabId: tab.id, documentIds: [doc] }, args: [tab.url],
           func: url => {
@@ -673,11 +738,11 @@ async function resolveIssue(kind, diagnose = false) {
         }).catch(() => []) : [];
       if (!reloaded?.result) {
         pending = null;
-        failure = '页面已变化，请重新打开 Verso。';
+        navigated = true;
         render();
         return;
       }
-    } else if (kind === 'reload') await chrome.tabs.reload(tab.id);
+    }
     window.close();
   } catch {
     pending = null;
@@ -698,7 +763,7 @@ ui.restore.addEventListener('click', () => {
 ui.primary.addEventListener('click', async () => {
   if (ui.primary.disabled) return;
   if (servicePrimary) return resolveIssue('services', true);
-  if (page.mode === 'idle' || page.mode === 'error' || page.mode === 'stale') {
+  if (page.mode === 'idle' || page.mode === 'error' || page.mode === 'stale' || nextTarget()) {
     return startPage();
   }
   const mode = page.mode === 'original' ? 'translated' : 'original';
@@ -706,12 +771,20 @@ ui.primary.addEventListener('click', async () => {
 });
 
 async function change(key, value) {
+  if (navigated) return false;
   const edit = edits[key] = { value, id: ++editId };
+  const operationId = page.operationId || 0;
+  const defer = key === 'target' && deferTarget();
+  const translate = key === 'target' && showingTranslation();
+  let choice;
   failure = '';
   retryRequest = null;
   render();
   try {
-    await chrome.storage.local.set({ [key]: value });
+    if (defer) {
+      choice = await send({ type: 'VERSO_SET_TARGET', tabId: tab.id, operationId, target: value });
+      if (!choice?.ok) throw new Error();
+    } else await chrome.storage.local.set({ [key]: value });
   } catch {
     if (edits[key] !== edit) return false;
     delete edits[key];
@@ -724,15 +797,18 @@ async function change(key, value) {
   if ((committed[key] || 0) < edit.id) {
     committed[key] = edit.id;
     settings[key] = value;
+    if (defer && !edit.keepOriginal && operationId === (page.operationId || 0) && deferTarget()) {
+      page.desiredTarget = choice.desiredTarget;
+    }
   }
   if (edits[key] !== edit) {
     if (!edits[key]) render();
     return false;
   }
   delete edits[key];
-  if (key === 'target' && !edit.keepOriginal && page.mode !== 'idle' && settings.configured) {
+  if (translate && !navigated && !edit.keepOriginal && showingTranslation() && operationId === (page.operationId || 0) && settings.configured) {
     if (await action('VERSO_START', { target: value })) return true;
-    if (edits.target || settings.target !== value) return false;
+    if (navigated || edits.target || settings.target !== value) return false;
     failure = '偏好已保存';
     retryRequest = { type: 'VERSO_START', extra: { target: value } };
   }
@@ -821,7 +897,19 @@ const loadingTimer = setTimeout(() => {
   }
   document.documentElement.classList.remove('loading');
 }, 140);
-load().catch(() => {
-  settings ||= Verso.defaults;
-  blocked = '无法读取当前页面，请重新打开 Verso。';
-}).finally(showPage);
+async function initialize() {
+  if (serviceState === 'failed') {
+    checking = true;
+    serviceState = 'checking';
+    failure = '';
+    page = { mode: 'idle' };
+    render();
+  }
+  try { await load(); }
+  catch {
+    settings ||= { ...Verso.defaults };
+    serviceState = '';
+    blocked = '无法读取当前页面，请重新打开 Verso。';
+  } finally { showPage(); }
+}
+initialize();

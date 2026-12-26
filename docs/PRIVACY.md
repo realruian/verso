@@ -1,7 +1,7 @@
 # Verso 隐私说明 · Privacy notice
 
-适用于 Verso 3.0.0。英文版见下方。
-Applies to Verso 3.0.0. English follows below.
+适用于 Verso 3.0.1。英文版见下方。
+Applies to Verso 3.0.1. English follows below.
 
 ## 哪些内容会离开浏览器
 
@@ -20,7 +20,7 @@ Verso 在浏览器里提取文字，直接向你选择的翻译服务发出请�
 
 普通网站只有在打开扩展弹窗或已选择记住的站点上才会探测视频。启用后，Verso 会读取字幕轨或播放器中的文字字幕层。自动识别可能误判，因此请避免在含敏感文字的播放器中使用。打开隐私窗口时，普通网站不会自动沿用或保存字幕开关。
 
-普通播放器与 YouTube 会结合相邻上文区分重复的短句。原生字幕轨只引用本次已选中翻译的相邻台词。服务返回 401 或 403 时，播放器停止自动重试。检查连接后，可重新开启字幕。限流时，播放器会按服务提供的等待时间重试。
+普通播放器与 YouTube 会结合相邻上文区分重复的短句。原生字幕轨只引用本次已选中翻译的相邻台词。服务拒绝访问或明确提示额度不足时，播放器停止自动重试。检查连接和账户额度后，可重新开启字幕。服务明确要求等待超过 10 秒时，同一连接的网页、字幕和连接测试共用该等待期限。
 
 网页校验失败时，扩展可能向同一服务重发缺失片段一次。网络异常、限流或数组条数不符也可能触发重试，产生额外费用。不会自动切换到另一家服务商。会话用量明细根据服务返回的用量显示 DeepSeek 用量页或 AIHubMix 控制台入口。点击时才会打开，链接不含密钥或本机统计。
 
@@ -73,7 +73,7 @@ Providers can see network information including your IP address. Their own polic
 
 Outside YouTube, Verso checks for videos when you open the popup or on sites you have chosen to remember, including linked player origins. When enabled, it reads caption tracks or text layers within the player. Detection can be mistaken. Avoid players containing sensitive text. Private windows do not automatically apply or store these site preferences.
 
-Verso uses nearby dialogue to distinguish repeated short replies on YouTube and other players. For native tracks, it takes context only from adjacent lines already selected for translation. The player stops automatic retries after a 401 or 403. Check your connection and turn captions back on to retry. The player respects the provider’s retry delay when rate limited.
+Verso uses nearby dialogue to distinguish repeated short replies on YouTube and other players. For native tracks, it takes context only from adjacent lines already selected for translation. Automatic retries stop when the provider denies access or reports insufficient quota. Check your connection and account balance, then turn captions back on. When the provider requests a delay longer than 10 seconds, pages, captions and connection tests share that wait on the same connection.
 
 Page validation can trigger one retry of missing items with the same provider. Network failures, rate limits and wrong array lengths may also trigger retries and additional charges. Session details link to DeepSeek usage or the AIHubMix console when that provider reports usage. These links open only when clicked and include no API key or local counters.
 

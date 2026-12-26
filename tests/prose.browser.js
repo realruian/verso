@@ -217,6 +217,68 @@ async function check(context, { worker }) {
   await page.waitForFunction(() => document.querySelector('#tail').textContent.startsWith('译'));
   assert.equal((await log()).sent.filter(t => t === tail).length, 1);
   console.log('ZIP: delayed layout after restore skips distant paragraphs until scroll');
+
+  // Only a one-paragraph layout box is transparent. An ARIA item, a group
+  // with more text, or a separate article must remain a semantic boundary.
+  const wrapped = origin + '/wrapped';
+  const wetland = 'The wetland is home to several migratory birds.';
+  const site = 'The building site needed a machine to lift steel beams.';
+  const line = 'The crane was here.';
+  const box = text => '<div class="line">\n<p>' + text + '</p>\n</div>';
+  const article = (left, right) => '<article>' + left + box(right) + '</article>';
+  const blocked = [
+    '<div role="article"><p>My package was delayed.</p></div>',
+    '<div><p role="status">A balance alert.</p></div>',
+    '<div><p aria-live="polite">A live notification.</p></div>',
+    '<div itemprop="author"><p>A different author.</p></div>',
+    '<p role="status">A second balance alert.</p>',
+    '<div><p>Old text.</p></div>Intervening text.',
+    '<div><p>Two separate paragraphs.</p><p>Another post.</p></div>',
+    '<div>More news.<p>The meeting was long.</p></div>',
+    '<div><div><p>Nested blocks.</p></div></div>',
+    '<div><p><a href="#">Linked content.</a></p></div>',
+    '<div hidden><p>Private hidden draft.</p></div>',
+    '<div contenteditable><p>Private editable draft.</p></div>',
+    '<div><p translate="no">Private skipped draft.</p></div>',
+    '<div><p>Shared a secret.</p><button>Click here</button></div>'
+  ];
+  const body = '<!doctype html><style>p{margin:0;font:15px/20px sans-serif}</style><main>' +
+    article(box(wetland), line) + article(box(site), line) +
+    '<article>' + box('A bird left the nest.') + '</article><article>' + box('It flew east.') + '</article>' +
+    '<div role="feed">' + box('The bird came home.') + box('It flew west.') + '</div>' +
+    '<form>' + box('An order arrived.') + box('It was saved.') + '</form>' +
+    blocked.map((left, i) => article(left, 'It went ' + String.fromCharCode(97 + i) + '.')).join('') + '</main>';
+  await page.route(wrapped, route => route.fulfill({ body, contentType: 'text/html; charset=utf-8' }));
+  await worker.evaluate(async () => {
+    self.proseLog = { rows: [], sent: [] };
+    await chrome.storage.local.set({ display: 'bilingual', scope: 'full' });
+  });
+  await page.goto(wrapped);
+  assert.ok((await dispatch('VERSO_START', { target: 'zh-CN' })).ok);
+  await done();
+  const wrappedLog = await log();
+  assert.deepEqual(wrappedLog.rows.filter(([t]) => t === line).map(([, h]) => h).sort(),
+    [wetland, site].map(text => 'Before: ' + text).sort());
+  assert.equal(wrappedLog.sent.filter(t => t === line).length, 2);
+  assert.ok(wrappedLog.rows.filter(([t]) => t.startsWith('It ')).length >= blocked.length + 3);
+  assert.ok(wrappedLog.rows.every(([t, h]) => !t.startsWith('It ') || !h));
+  assert.doesNotMatch(JSON.stringify(wrappedLog), /Private (hidden|editable|skipped) draft/);
+  await page.evaluate(() => {
+    document.querySelector('article p').firstChild.data = 'We spotted birds in a quiet marsh.';
+  });
+  await until(async () => (await log()).rows.some(([t, h]) =>
+    t === line && h === 'Before: We spotted birds in a quiet marsh.'), 'updating a wrapped neighbor');
+  await done();
+  await page.locator('article p').first().evaluate(p => p.remove());
+  await until(async () => (await log()).rows.some(([t, h]) => t === line && !h),
+    'removing a paragraph also removes its context');
+  await done();
+  const beforeRestore = (await log()).sent.length;
+  await dispatch('VERSO_SET_MODE', { mode: 'original' });
+  await dispatch('VERSO_SET_MODE', { mode: 'translated' });
+  await done();
+  assert.equal((await log()).sent.length, beforeRestore);
+  console.log('ZIP: single-paragraph wrappers, updated neighbors and excluded boundaries passed');
 }
 
 isolated(check, process.argv[2]).catch(error => { console.error(error); process.exitCode = 1; });

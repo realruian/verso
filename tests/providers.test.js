@@ -35,6 +35,7 @@ function setup(reply) {
   return {
     ai, context, session,
     update(values) { Object.assign(config, values); changed(values, 'local'); },
+    sessionChange(changes) { changed(changes, 'session'); },
     async run(texts, kind = 'subtitle', page = {}, engine = 'ai') {
       const result = await context.VersoProviders.translate(texts, 'zh-CN', page, { engine, kind });
       return [...result.translations];
@@ -261,6 +262,48 @@ test('补译失败仍保留已成功的字幕，空译文不进入缓存', async
   assert.deepEqual(ai[1], ['Oops']);
 });
 
+test('字幕仅标明经过校验被拒的非空译文，缓存、重复项、共享请求及异常位置不串位', async () => {
+  const p = setup(texts => texts.map(t => t === 'Good.' ? '好。' : t === 'Blank.' ? ' ' : '延迟 25 秒。'));
+  const translate = texts => p.context.VersoProviders.translate(texts, 'zh-CN',
+    { previousLines: texts.map(() => '') }, { kind: 'subtitle' });
+  await translate(['Good.']);
+  const bad = 'Delay: 25 ms.';
+  const [first, second] = await Promise.all([
+    translate(['Good.', bad, 'Blank.', bad]), translate([bad, 'Good.'])
+  ]);
+  assert.deepEqual([...first.translations], ['好。', '', '', '']);
+  assert.deepEqual([...first.rejected], [1, 3]);
+  assert.deepEqual([...second.rejected], [0]);
+  assert.equal(first.failure, undefined);
+  assert.deepEqual(p.ai, [['Good.'], [bad, 'Blank.']]);
+  assert.equal((await translate(['Blank.'])).rejected, undefined);
+  p.context.fetch = async () => ({ ok: false, status: 503 });
+  const partial = await translate(['Good.', bad]);
+  assert.deepEqual([...partial.failure.failed], [1]);
+  assert.equal(partial.rejected, undefined);
+});
+
+test('字幕同时复用被拒的译文和失败的请求时，返回两组独立位置', async () => {
+  const p = setup(() => ['延迟 25 秒。']);
+  const hold = Promise.withResolvers(), fetch = p.context.fetch;
+  p.context.fetch = async (url, init) => {
+    await hold.promise;
+    return init.body.includes('Offline.') ? { ok: false, status: 503 } : fetch(url, init);
+  };
+  const translate = texts => p.context.VersoProviders.translate(texts, 'zh-CN',
+    { previousLines: texts.map(() => '') }, { kind: 'subtitle' });
+  const invalid = translate(['Delay: 25 ms.']);
+  const missing = assert.rejects(translate(['Offline.']), e => e.status === 503);
+  await settle();
+  const both = translate(['Offline.', 'Delay: 25 ms.']);
+  hold.resolve();
+  const [result] = await Promise.all([both, invalid, missing]);
+  assert.deepEqual([...result.translations], ['', '']);
+  assert.deepEqual([...result.rejected], [1]);
+  assert.deepEqual([...result.failure.failed], [0]);
+  assert.equal(result.failure.status, 503);
+});
+
 test('字幕条数不符不串行、不逐句重试，网页翻译保持原逻辑', async () => {
   const { run, ai } = setup(() => ['译文']);
   await assert.rejects(run(['A', 'B']), /条数/);
@@ -457,6 +500,73 @@ test('缓存写入失败保留已有译文及其他会话数据，照常返回�
   storage.set = set;
   assert.deepEqual(await run(['A', 'B']), ['译A', '译B']);
   assert.deepEqual(ai, [['A'], ['B'], ['B']]);
+});
+
+test('会话缓存只按连续写入故障暂停，保留命中，恢复后自动复查且不清除诊断', async () => {
+  for (const fault of ['quota', 'measure', 'write']) {
+    const p = setup(texts => texts.map(t => '译' + t));
+    const store = p.context.chrome.storage.session, save = store.set;
+    let now = 10000, broken = false, checks = 0;
+    p.context.Date = { now: () => now };
+    store.getBytesInUse = async () => {
+      checks++;
+      if (broken && fault === 'measure') throw Error();
+      return 9 * 1024 * 1024 + Number(broken && fault === 'quota');
+    };
+    store.set = async data => {
+      if (broken && fault === 'write' && Object.keys(data).some(k => k.startsWith('a5:'))) throw Error();
+      return save(data);
+    };
+    const visit = text => p.run([text], 'page');
+    await visit('Before.');
+    broken = true;
+    for (let i = 0; i < 3; i++) await visit('Unavailable.');
+    assert.equal(checks, 4);
+    assert.equal(p.context.VersoTransport.diagnostics().session, 3);
+    assert.deepEqual(await visit('Before.'), ['译Before.']);
+    now += 4999;
+    await visit('During.');
+    assert.equal(checks, 4);
+    now++;
+    await Promise.all(['Alpha.', 'Beta.', 'Gamma.'].map(visit));
+    assert.equal(checks, 5);
+    assert.equal(p.context.VersoTransport.diagnostics().session, 4);
+    broken = false;
+    now += 5000;
+    const calls = p.ai.length;
+    for (let i = 0; i < 4; i++) await visit('After.');
+    assert.equal(p.ai.length - calls, 1);
+    assert.equal(checks, 6);
+    assert.equal(p.context.VersoTransport.diagnostics().session, 4);
+  }
+});
+
+test('累计的读写异常及历史诊断不会禁止保存新译文，腾出空间可提前复查', async () => {
+  const p = setup(texts => texts.map(t => '译' + t));
+  const store = p.context.chrome.storage.session, read = store.get;
+  p.context.VersoTransport.diagnose('session', 3);
+  let full = false;
+  store.getBytesInUse = async () => full ? 10 * 1024 * 1024 : 0;
+  const repeat = async text => {
+    const before = p.ai.length;
+    for (let i = 0; i < 4; i++) await p.run([text], 'page');
+    assert.equal(p.ai.length - before, 1);
+  };
+  for (const name of ['First.', 'Second.', 'Third.']) {
+    full = true;
+    await p.run(['Over limit.'], 'page');
+    full = false;
+    await repeat(name);
+  }
+  store.get = async () => { throw Error('session temporarily unavailable'); };
+  await p.run(['Temporary.'], 'page');
+  store.get = read;
+  await repeat('After read failure.');
+  full = true;
+  for (let i = 0; i < 3; i++) await p.run(['Over limit.'], 'page');
+  full = false;
+  p.sessionChange({ filler: { oldValue: 'removed' } });
+  await repeat('Reclaimed.');
 });
 
 test('连接测速实际请求固定短句，不使用正文、术语、缓存、自动重试', async () => {
@@ -1077,6 +1187,69 @@ test('并发回复合并用量读写，写入中新增的请求另存一批，�
   assert.equal(byPurpose.page.requests, 2);
   assert.equal(byPurpose.subtitle.requests, 4);
   assert.doesNotMatch(JSON.stringify(session), /not-for-storage/);
+});
+
+test('会话用量写入缓慢时先显示已通过校验的单段和补译，完成前确保统计落盘', async () => {
+  for (const repair of [false, true]) {
+    const p = setup(words => words.map(t => t === 'Read more' ? words.length === 1 ? '阅读更多' : t : '欢迎'));
+    const tick = partialClock(p.context), events = [];
+    const hold = Promise.withResolvers(), save = p.context.chrome.storage.session.set, fetch = p.context.fetch;
+    p.context.fetch = async (...args) => {
+      const data = await (await fetch(...args)).json();
+      return { ok: true, json: async () => ({ ...data, usage: { total_tokens: 20 } }) };
+    };
+    p.context.chrome.storage.session.set = async data => {
+      if (data.versoUsage) await hold.promise;
+      return save(data);
+    };
+    const texts = repair ? ['Welcome.', 'Read more'] : ['Welcome.'];
+    let finished = 0;
+    const request = p.context.VersoProviders.translate(texts, 'zh-CN', {}, {
+      onPartial: items => events.push(...JSON.parse(JSON.stringify(items)))
+    }).then(result => { finished++; return result; });
+    await tick();
+    const before = { finished, events: events.slice() };
+    hold.resolve();
+    const expected = repair ? ['欢迎', '阅读更多'] : ['欢迎'];
+    assert.deepEqual([...(await request).translations], expected);
+    assert.deepEqual(before, { finished: 0, events: expected.map((t, i) => [i, t]) });
+    assert.equal(p.session.versoUsage.requests, expected.length);
+    assert.equal(p.session.versoUsage.tokens, 20 * expected.length);
+    assert.equal(p.session.versoUsage.byPurpose.page.requests, 1);
+    if (repair) assert.equal(p.session.versoUsage.byPurpose.repair.requests, 1);
+  }
+});
+
+test('等待统计期间切换连接，不投递旧预览或复用旧结果，两次用量仍归属各自的服务', async () => {
+  const p = setup(), tick = partialClock(p.context);
+  const hold = Promise.withResolvers(), save = p.context.chrome.storage.session.set;
+  const start = events => p.context.VersoProviders.translate(['Same text.'], 'zh-CN', {}, {
+    onPartial: items => events.push(...JSON.parse(JSON.stringify(items)))
+  });
+  p.context.fetch = async url => ({ ok: true, json: async () => ({
+    choices: [{ message: { content: url.startsWith('https://example.invalid/') ? '["原连接"]' : '["新连接"]' } }],
+    usage: { total_tokens: 11 }
+  }) });
+  p.context.chrome.storage.session.set = async data => {
+    if (data.versoUsage) await hold.promise;
+    return save(data);
+  };
+  const old = [], current = [];
+  const previous = assert.rejects(start(old), { name: 'AbortError' });
+  await settle();
+  p.update({ aiBase: 'https://api.deepseek.com', aiModel: 'deepseek-flash', aiKey: 'next-account' });
+  const next = start(current);
+  await tick();
+  hold.resolve();
+  await previous;
+  assert.deepEqual([...(await next).translations], ['新连接']);
+  assert.deepEqual(old, []);
+  assert.deepEqual(current, [[0, '新连接']]);
+  const { requests, byService } = p.session.versoUsage;
+  assert.equal(requests, 2);
+  assert.equal(byService.other.tokens, 11);
+  assert.equal(byService.flash.tokens, 11);
+  assert.doesNotMatch(JSON.stringify(p.session.versoUsage), /next-account|Same text/);
 });
 
 test('用量合并提交失败按缺失请求数诊断，译文保留且下一批仍能提交', async () => {
@@ -1923,6 +2096,71 @@ test('部分命中出现鉴权失败时保留已完成项，只在重试后再�
   assert.deepEqual(p.ai.at(-1), ['Missing.']);
 });
 
+test('同一额度错误的完整、部分命中和字幕请求均归为 402，手动重试只发送未命中项', async () => {
+  for (const field of ['type', 'code']) {
+    const p = setup(texts => texts.map(() => '已完成'));
+    const page = texts => p.context.VersoProviders.translate(texts, 'zh-CN', {}, { kind: 'page' });
+    await page(['Saved.']);
+    const fetch = p.context.fetch;
+    let calls = 0;
+    p.context.fetch = async () => {
+      calls++;
+      return { ok: true, json: async () => ({
+        error: { [field]: 'insufficient_quota', message: 'private error' },
+        usage: { total_tokens: 11 }
+      }) };
+    };
+    const result = await page(['Saved.', 'New.']);
+    assert.deepEqual([...result.translations], ['已完成', '']);
+    assert.deepEqual([...result.failure.failed], [1]);
+    assert.equal(result.failure.status, 402);
+    assert.equal(p.context.Verso.errorCode(result.failure.error), 'payment');
+    await assert.rejects(page(['Another.']), e => e.status === 402);
+    await assert.rejects(p.run(['New.']), e => e.status === 402);
+    assert.equal(calls, 1);
+    assert.doesNotMatch(JSON.stringify([result, p.session]), /private/);
+    assert.equal(p.session.versoUsage.requests, 1);
+    p.context.fetch = fetch;
+    p.context.VersoTransport.resume();
+    await page(['Saved.', 'New.']);
+    assert.deepEqual(p.ai.at(-1), ['New.']);
+  }
+});
+
+test('字幕长限流在后台重启后对同一服务仍生效，不影响未保存的其他地址、密钥或模型', async () => {
+  const config = { aiBase: 'https://example.invalid', aiKey: 'test', aiModel: 'test' };
+  let now = 10000, calls = 0;
+  const boot = (session = {}) => {
+    const p = setup(() => []);
+    Object.assign(p.session, structuredClone(session));
+    const { context } = p;
+    context.chrome.storage.session.getBytesInUse = async () => 0;
+    context.Date = { now: () => now };
+    context.fetch = async () => ++calls === 1
+      ? { ok: false, status: 429, headers: { get: name => name === 'retry-after' ? '30' : null } }
+      : { ok: true, json: async () => ({ choices: [{ message: { content: '["完成"]' } }] }) };
+    for (const file of ['background/transport.js', 'background/providers.js']) {
+      vm.runInContext(fs.readFileSync(require.resolve('../extension/' + file), 'utf8'), context, { filename: file });
+    }
+    return { ...p, probe: patch => context.VersoProviders.testAI({ ...config, ...patch }) };
+  };
+  const first = boot();
+  await assert.rejects(first.run(['Before.']), e => e.retryAfterMs === 30000);
+  now += 24000;
+  const next = boot(first.session);
+  for (const draft of [{ aiBase: 'https://other.invalid' }, { aiModel: 'other' }, { aiKey: 'draft' }]) {
+    await next.probe(draft);
+  }
+  const limited = e => e.status === 429 && e.retryAfterMs === 6000;
+  await assert.rejects(next.probe(), limited);
+  await assert.rejects(next.run(['Page.'], 'page'), limited);
+  await assert.rejects(next.run(['Cue.']), limited);
+  assert.equal(calls, 4);
+  now += 6000;
+  await next.run(['After.'], 'page');
+  assert.equal(calls, 5);
+});
+
 test('同站更换账户隔离缓存，凭据不进入键或统计', async () => {
   const p = setup(() => [p.ai.length === 1 ? '第一次' : '第二次']);
   assert.deepEqual(await p.run(['Good day.']), ['第一次']);
@@ -2578,8 +2816,13 @@ test('相同短句就地绑定前文、标题和后文，其他批次仍使用�
     { before: 'A job offer.', source: 'Turn it down.' }, { after: 'The music is too loud.', source: 'Turn it down.' }
   ]);
   assert.doesNotMatch(requests[0].prompt, /Baseball|job offer|music is too loud/);
+  assert.match(requests[0].prompt, /分别确定/);
   await p.run(['Plain sentence.'], 'page');
   assert.deepEqual(requests[1].payload, ['Plain sentence.']);
+  await p.run(['It was red.', 'It went away.'], 'page', {
+    neighbors: ['Before: They saw a light.', 'Before: They heard a train.']
+  });
+  assert.ok(requests.slice(1).every(r => !r.prompt.includes('分别确定')));
 });
 
 test('3.0 字幕的断点保留到最终请求，连续两句使用批次编号且不重复正文', async () => {

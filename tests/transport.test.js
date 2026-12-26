@@ -10,11 +10,11 @@ const source = fs.readFileSync(require.resolve('../extension/background/transpor
 const success = { ok: true, json: async () => ({ choices: [{ message: { content: 'done' } }] }) };
 const busy = seconds => ({ ok: false, status: 503, headers: { get: () => seconds } });
 const service = { aiBase: 'https://example.invalid', aiKey: 'test-only', aiModel: 'test' };
-function setup(respond, settings = async () => service) {
+function setup(respond, settings = async () => service, persistent = false) {
   let now = 1000;
   const timers = new Map(), calls = [], session = {};
   const context = {
-    self: {}, AbortSignal, URL, chrome: { storage: { session: {
+    self: {}, AbortSignal, URL, TextDecoder, TextEncoder, crypto: globalThis.crypto, chrome: { storage: { session: {
       get: async key => ({ [key]: session[key] }), set: async values => Object.assign(session, values)
     } } },
     Verso: { modelParams: () => ({ model: 'test' }), serviceURL: url => new URL(url), defaults: {},
@@ -28,11 +28,12 @@ function setup(respond, settings = async () => service) {
       return respond(name, calls.length);
     }
   };
+  if (persistent) context.chrome.storage.session.getBytesInUse = async () => 0;
   vm.runInNewContext(source, context);
   const transport = context.self.VersoTransport;
   const request = (name, options = {}, kind = 'page') =>
     transport.aiRequest([{ role: 'user', content: name }], { ...service, ...options }, kind);
-  const probe = name => transport.testConnection(service, () => request(name, {}, 'test'));
+  const probe = (name, config = service) => transport.testConnection(config, () => request(name, config, 'test'));
   async function advance(ms) {
     now += ms;
     for (const [fn, at] of [...timers]) if (at <= now && timers.delete(fn)) fn();
@@ -221,12 +222,20 @@ test('服务未给 Retry-After 时，最后一次 429 仍返回网页队列的�
 });
 
 test('服务在 2xx 错误中报告有效用量时仍只记一次，错误详情不进入提示或账单', async () => {
-  const { request, session, calls } = setup(name => ({ ok: true, json: async () => ({
+  const { request, session, calls, transport } = setup(name => ({ ok: true, json: async () => ({
     error: { code: 'insufficient_quota', message: 'private error' },
     usage: name === 'charged' ? { total_tokens: 123, prompt_tokens: 100, completion_tokens: 23, extra: 'private field' } : undefined
   }) }));
   for (const name of ['charged', 'other']) {
-    await assert.rejects(request(name, { repair: true }), e => e.serviceCode === 'payment' && !e.message.includes('private'));
+    await assert.rejects(request(name, { repair: true }),
+      e => e.serviceCode === 'payment' && e.status === 402 && !e.message.includes('private'));
+    await assert.rejects(request('cue', {}, 'subtitle'), e => e.status === 402);
+    await assert.rejects(request('blocked'), e => e.status === 402);
+    const { service } = await transport.health();
+    assert.equal(service.status, 402);
+    assert.equal(service.recent, 'payment');
+    assert.deepEqual({ ...service.failures }, { payment: calls.length });
+    transport.resume();
   }
   assert.deepEqual(calls, ['charged', 'other']);
   const { byService, byPurpose, ...total } = session.versoUsage;
@@ -234,6 +243,207 @@ test('服务在 2xx 错误中报告有效用量时仍只记一次，错误详情
   assert.deepEqual({ ...byService.other }, total);
   assert.deepEqual({ ...byPurpose.repair }, total);
   assert.doesNotMatch(JSON.stringify(session), /private/);
+});
+
+test('429 仅在有限的 JSON 明确提示额度不足时中止重试，普通限流仍遵守期限', async () => {
+  for (const mode of ['quota', 'rate', 'invalid', 'oversize', 'html']) {
+    let reads = 0, cancelled = false;
+    const { request, calls, transport, timers } = setup(() => ({
+      ok: false, status: 429,
+      headers: { get: name => ({
+        'retry-after': '30',
+        'content-type': mode === 'html' ? 'text/html' : 'application/json; charset=utf-8',
+        'content-length': mode === 'oversize' ? '65536' : null
+      })[name] },
+      body: { async cancel() { cancelled = true; } },
+      async json() {
+        reads++;
+        if (mode === 'invalid') throw new Error('private malformed response');
+        return { error: { code: mode === 'rate' ? 'rate_limit_exceeded' : 'insufficient_quota', message: 'private' } };
+      }
+    }));
+    const quota = mode === 'quota';
+    await assert.rejects(request('page'), e => !e.message.includes('private') &&
+      (quota ? e.status === 402 : e.status === 429 && e.retryAfterMs === 30000));
+    await assert.rejects(request('follow'), e => e.status === (quota ? 402 : 429));
+    const { service } = await transport.health();
+    assert.equal(service.recent, quota ? 'payment' : 'limited');
+    assert.doesNotMatch(JSON.stringify(service), /private/);
+    assert.deepEqual(calls, ['page']);
+    assert.equal(timers.size, 0);
+    assert.equal(reads, ['oversize', 'html'].includes(mode) ? 0 : 1);
+    if (reads === 0) assert.equal(cancelled, true);
+  }
+});
+
+test('429 错误体按实际字节和时间设限，耗时计入原等待，明确的额度错误仍统计用量', async () => {
+  const error = { code: 'insufficient_quota', message: 'private error' };
+  const body = JSON.stringify({ error, usage: { total_tokens: 11 } });
+  const response = new Response(body, { status: 429, headers: { 'content-type': 'application/problem+json' } });
+  const quota = setup(() => response);
+  await assert.rejects(quota.request('cue', {}, 'subtitle'), e => e.status === 402);
+  assert.equal(quota.session.versoUsage.tokens, 11);
+  assert.doesNotMatch(JSON.stringify(quota.session), /private/);
+  assert.equal(quota.timers.size, 0);
+
+  for (const mode of ['slow', 'oversize']) {
+    let cancelled = false;
+    const stream = new ReadableStream({
+      start(controller) {
+        // A syntactically valid prefix is insufficient when the body is incomplete.
+        controller.enqueue(new TextEncoder().encode(body + (mode === 'oversize' ? ' '.repeat(16384) : '')));
+      },
+      cancel() { cancelled = true; }
+    });
+    const { request, calls, timers, advance } = setup((_, i) => i === 1 ? new Response(stream, {
+      status: 429, headers: { 'retry-after': '2', 'content-type': 'application/json' }
+    }) : success);
+    const page = request('page');
+    await settle();
+    await advance(150);
+    assert.equal(cancelled, true);
+    await advance(1849);
+    assert.deepEqual(calls, ['page']);
+    await advance(1);
+    assert.equal(await page, 'done');
+    assert.deepEqual(calls, ['page', 'page']);
+    assert.equal(timers.size, 0);
+  }
+});
+
+test('429 同时报告额度不足和等待时间时保留两者，手动重试和测速也遵守原截止时间', async () => {
+  for (const kind of ['page', 'subtitle', 'test']) {
+    const { request, probe, advance, calls, session, transport } = setup((_, i) => i === 1
+      ? Response.json({ error: { type: 'insufficient_quota', message: 'private response' }, usage: { total_tokens: 19 } },
+        { status: 429, headers: { 'Retry-After': '30' } }) : success);
+    const first = kind === 'test' ? probe('first') : request('first', {}, kind);
+    await assert.rejects(first, e => e.status === 402 && e.serviceCode === 'payment' && e.retryAfterMs === 30000 &&
+      !e.message.includes('private'));
+    await advance(1000);
+    transport.resume();
+    const paused = e => e.status === 429 && e.retryAfterMs === 29000;
+    await assert.rejects(probe('blocked probe'), paused);
+    await assert.rejects(request('blocked cue', {}, 'subtitle'), paused);
+    await assert.rejects(request('blocked page'), paused);
+    const { service } = await transport.health();
+    assert.equal(service.recent, 'payment');
+    assert.equal(session.versoUsage.requests, 1);
+    assert.equal(session.versoUsage.tokens, 19);
+    assert.doesNotMatch(JSON.stringify([session, service]), /private/);
+    assert.deepEqual(calls, ['first']);
+    await advance(29000);
+    assert.equal(await request('after'), 'done');
+    assert.deepEqual(calls, ['first', 'after']);
+  }
+});
+
+test('429 长等待从收到响应头开始，读取错误体期间不放行同一连接的新请求', async () => {
+  for (const kind of ['page', 'subtitle', 'test']) {
+    let end;
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"error":{"code":"insufficient_quota"}}'));
+        end = () => controller.close();
+      }
+    });
+    const { request, probe, advance, calls, timers } = setup((_, i) => i === 1 ? new Response(stream, {
+      status: 429, headers: { 'retry-after': '30', 'content-type': 'application/json' }
+    }) : success);
+    const first = kind === 'test' ? probe('first') : request('first', {}, kind);
+    await settle();
+    await advance(50);
+    const paused = e => e.status === 429 && e.retryAfterMs === 29950;
+    await assert.rejects(request('cue', {}, 'subtitle'), paused);
+    await assert.rejects(request('page'), paused);
+    await assert.rejects(probe('probe'), paused);
+    assert.deepEqual(calls, ['first']);
+    end();
+    await assert.rejects(first, e => e.status === 402 && e.retryAfterMs === 29950);
+    assert.equal(timers.size, 0);
+  }
+});
+
+test('429 携带额度错误和长等待只限制当前测速草稿，未影响保存的连接', async () => {
+  const { request, probe, transport, calls, session, advance } = setup((_, i) => i === 1
+    ? Response.json({ error: { code: 'insufficient_quota' } }, { status: 429, headers: { 'retry-after': '30' } })
+    : success);
+  const draft = { ...service, aiKey: 'private-draft' };
+  await assert.rejects(probe('draft', draft), e => e.status === 402 && e.retryAfterMs === 30000);
+  await advance(1000);
+  await assert.rejects(probe('blocked', draft), e => e.status === 429 && e.retryAfterMs === 29000);
+  const info = await transport.health();
+  assert.equal(info.service.testUntil, 0);
+  assert.equal(info.service.probe, '');
+  assert.doesNotMatch(JSON.stringify([info, session]), /private/);
+  await probe('saved');
+  await request('page');
+  await request('cue', {}, 'subtitle');
+  assert.deepEqual(calls, ['draft', 'saved', 'page', 'cue']);
+});
+
+test('读取 429 错误体期间取消网页，后台休眠前仍记录收到的长等待', async () => {
+  const abort = new AbortController(), pending = Promise.withResolvers();
+  const { request, session } = setup(() => ({
+    ok: false, status: 429, json: () => pending.promise,
+    headers: { get: name => ({ 'retry-after': '60', 'content-type': 'application/json' })[name] }
+  }), undefined, true);
+  const live = request('page', { signal: abort.signal });
+  await settle();
+  abort.abort();
+  pending.reject(abort.signal.reason);
+  await assert.rejects(live, e => e.name === 'AbortError');
+  assert.equal(session.versoPause.until, 61000);
+  assert.equal(session.versoPause.captions, 61000);
+  assert.deepEqual({ ...session.versoPause.failures }, {});
+});
+
+test('更换连接后不重新启用旧 429 的等待时间或额度错误', async () => {
+  for (const kind of ['page', 'test']) {
+    const pending = Promise.withResolvers();
+    const { request, probe, calls, transport } = setup((_, i) => i === 1
+      ? { ok: false, status: 429, json: () => pending.promise,
+        headers: { get: name => ({ 'retry-after': '30', 'content-type': 'application/json' })[name] } }
+      : success);
+    const first = kind === 'test' ? probe('first') : request('first');
+    await settle();
+    assert.equal((await transport.health()).service.until, 31000);
+    transport.aiGate.reset();
+    pending.resolve({ error: { code: 'insufficient_quota' } });
+    await assert.rejects(first, e => e.status === 402);
+    const { service } = await transport.health();
+    assert.deepEqual([service.until, service.captions, service.testUntil, service.status], [0, 0, 0, 0]);
+    assert.equal(service.recent, '');
+    await request('new');
+    assert.deepEqual(calls, ['first', 'new']);
+  }
+});
+
+test('网页或字幕收到长等待时，自动请求与同一连接的测速都等到期，短等待仍区分优先级', async () => {
+  for (const kind of ['subtitle', 'page']) {
+    for (const status of [429, 503]) {
+      const { request, probe, advance, calls, transport } = setup((_, i) => i === 1
+        ? { ok: false, status, headers: { get: name => name === 'retry-after' ? '30' : null } } : success);
+      await assert.rejects(request('first', {}, kind), e => e.status === status && e.retryAfterMs === 30000);
+      await advance(22000);
+      transport.resume();
+      const paused = e => e.status === 429 && e.retryAfterMs === 8000;
+      await assert.rejects(request('caption', {}, 'subtitle'), paused);
+      await assert.rejects(request('preload', { prefetch: true }), paused);
+      await assert.rejects(probe('probe'), paused);
+      assert.deepEqual(calls, ['first']);
+      const { service } = await transport.health();
+      assert.deepEqual([service.until, service.captions, service.testUntil], [31000, 31000, 31000]);
+      assert.deepEqual({ ...service.failures }, { [status === 429 ? 'limited' : 'unavailable']: 1 });
+      await advance(8000);
+      assert.equal(await probe('ok'), 'done');
+      assert.equal(await request('new'), 'done');
+    }
+  }
+  const { request, calls } = setup((_, i) => i === 1 ? { ok: false, status: 429, headers: { get: () => '2' } } : success);
+  await assert.rejects(request('caption', {}, 'subtitle'), e => e.retryAfterMs === 2000);
+  await assert.rejects(request('caption-again', {}, 'subtitle'), e => e.retryAfterMs === 2000);
+  assert.equal(await request('page'), 'done');
+  assert.deepEqual(calls, ['caption', 'page']);
 });
 
 test('已收到成功状态后读取超时只降低并发，不重放可能已计费的请求', async () => {

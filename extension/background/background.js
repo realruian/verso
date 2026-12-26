@@ -188,7 +188,7 @@ async function translate(message, sender) {
     // A partial translation belongs to one document. Never fall back to a
     // broadcast or to a frame ID that may already hold a different document.
     const onPartial = kind === 'page' && sender.documentId && Number.isInteger(tabId) &&
-      Number.isSafeInteger(job.id) && message.texts?.length > 1 ? items => {
+      Number.isSafeInteger(job.id) ? items => {
         if (controller.signal.aborted || !jobs.has(job)) return;
         chrome.tabs.sendMessage(tabId, { type: 'VERSO_PARTIAL', requestId: job.id, items },
           { documentId: source }).catch(() => {
@@ -357,16 +357,17 @@ function begin(tabId) {
 }
 const current = op => operations.get(op.tabId) === op;
 
-async function injectMain(tabId, youtubeOnly = false) {
+async function injectMain(tabId, youtubeOnly = false, expectedDocument) {
   const { url = '' } = await chrome.tabs.get(tabId);
   if (youtubeOnly && !/^https:\/\/(www|m)\.youtube\.com\//.test(url)) throw new Error('无法访问此页面');
   const restricted = Verso.restriction(url);
   if (restricted) throw new Error(restricted);
   const files = !url || /(^|\.)youtube\.com$/.test(new URL(url).hostname) ? contentFiles : pageFiles;
+  const target = expectedDocument ? { tabId, documentIds: [expectedDocument] } : { tabId };
   let timer;
   try {
     const [main] = await Promise.race([
-      chrome.scripting.executeScript({ target: { tabId }, files, injectImmediately: true }),
+      chrome.scripting.executeScript({ target, files, injectImmediately: true }),
       new Promise((_, reject) => { timer = setTimeout(reject, 4000); })
     ]);
     if (main?.frameId !== 0 || !main.documentId) throw new Error();
@@ -453,7 +454,7 @@ function readyFrame(message, sender) {
   else if (!op.pending.has(frameId)) op.pending.set(frameId, documentId);
 }
 
-async function startTranslation(tabId, target, { retryOnly = false, sender, saveTarget = false } = {}) {
+async function startTranslation(tabId, target, { retryOnly = false, sender, saveTarget = false, expectedDocument } = {}) {
   const op = begin(tabId);
   op.target = target;
   try {
@@ -462,9 +463,13 @@ async function startTranslation(tabId, target, { retryOnly = false, sender, save
       op.saved = true;
     }
     if (!current(op) || op.cancelled) return;
-    const [settings, main] = await Promise.all([Verso.settings('page'), injectMain(tabId), revisionsReady]);
+    const [settings, main] = await Promise.all([Verso.settings('page'), injectMain(tabId, false, expectedDocument), revisionsReady]);
     if (!current(op) || op.cancelled) return;
     const { documentId } = main;
+    if (expectedDocument && expectedDocument !== documentId) {
+      operations.delete(tabId);
+      return { ok: false, navigated: true };
+    }
     if (sender?.documentId && sender.documentId !== documentId) throw new Error('无法访问此页面');
     if (main.result === 'frames') {
       const stale = await staleDocument(tabId);
@@ -540,6 +545,9 @@ async function toggle(tabId) {
   if (status.mode === 'error' && status.errorCode === 'limited' && status.retryAt > Date.now()) {
     if (status.canRestore ?? status.completed > 0) return setMode(tabId, 'original');
     return { ok: false };
+  }
+  if (status.desiredTarget && ['original', 'stale', 'error'].includes(status.mode)) {
+    return startTranslation(tabId, status.desiredTarget);
   }
   if (status.mode === 'error' && !status.total) return startTranslation(tabId);
   if (status.mode === 'error' || status.mode === 'stale') {
@@ -692,6 +700,21 @@ chrome.runtime.onInstalled.addListener(async ({ reason }) => {
   if (reason === 'install') await openServices().catch(() => chrome.runtime.openOptionsPage()).catch(() => badge());
 });
 
+// Only the document in which the user selected a language may replace its
+// current target on the next explicit start. Other tabs keep their own view.
+async function saveTarget({ tabId, operationId, target }) {
+  const op = operations.get(tabId);
+  const documentId = op?.documents.get(0);
+  await chrome.storage.local.set({ target });
+  if (op !== operations.get(tabId) || (op && op.operationId !== operationId)) {
+    return { ok: true, desiredTarget: '' };
+  }
+  const ack = await bounded(chrome.tabs.sendMessage(tabId,
+    { type: 'VERSO_SET_TARGET', operationId, target }, documentId ? { documentId } : { frameId: 0 }), 1400)
+    .catch(() => null);
+  return { ok: true, desiredTarget: ack?.desiredTarget === target ? target : '' };
+}
+
 async function changeTarget(sender, target) {
   if (sender.frameId !== 0 || sender.tab?.id == null || !Verso.languages.some(item => item.code === target)) {
     throw new Error('无法切换目标语言');
@@ -724,7 +747,8 @@ async function openServices(diagnostics = false) {
 
 const actions = {
   VERSO_SET_SUBTITLES: (message) => setSubtitles(message.tabId, message.enabled),
-  VERSO_START: (message) => startTranslation(message.tabId, message.target, { retryOnly: message.retryOnly === true }),
+  VERSO_START: (message) => startTranslation(message.tabId, message.target,
+    { retryOnly: message.retryOnly === true, expectedDocument: message.documentId }),
   VERSO_SET_MODE: (message) => setMode(message.tabId, message.mode)
 };
 
@@ -754,7 +778,7 @@ function validTexts(m) {
 const counts = ['total', 'completed', 'failed', 'blockedFrames', 'deferred', 'queued'];
 const flags = ['hasFrames', 'directCrossOrigin', 'backgroundBusy', 'reducedMotion', 'captions', 'canRestore', 'needsRefresh'];
 function validState(state) {
-  return only(state, [...counts, ...flags, 'framePath', 'sourceChars', 'mode', 'message', 'notice', 'error', 'scope', 'display', 'target', 'operationId', 'retryAt', 'completion', 'errorCode', 'noticeCode', 'captionCode']) &&
+  return only(state, [...counts, ...flags, 'framePath', 'sourceChars', 'mode', 'message', 'notice', 'error', 'scope', 'display', 'target', 'desiredTarget', 'operationId', 'retryAt', 'completion', 'errorCode', 'noticeCode', 'captionCode']) &&
     (!('framePath' in state) || (Array.isArray(state.framePath) && state.framePath.length > 0 &&
       state.framePath.length <= 32 && state.framePath.every(i => integer(i) && i < 1024))) &&
     ['idle', 'translating', 'translated', 'original', 'error', 'stale'].includes(state.mode) &&
@@ -764,6 +788,7 @@ function validState(state) {
     (!('operationId' in state) || integer(state.operationId)) &&
     [undefined, '', 'none', 'empty', 'visible', 'full'].includes(state.completion) &&
     flags.every(k => !(k in state) || typeof state[k] === 'boolean') &&
+    (state.desiredTarget === undefined || languageCode(state.desiredTarget)) &&
     (state.target === undefined || state.target === '' || languageCode(state.target)) && [undefined, 'lazy', 'full'].includes(state.scope) &&
     [undefined, 'replace', 'bilingual'].includes(state.display) &&
     ['captionCode', 'errorCode', 'noticeCode', 'message', 'notice', 'error'].every(k => !(k in state) || small(state[k]));
@@ -791,9 +816,11 @@ function allowed(m, sender) {
     case 'VERSO_FRAME_READY': return page && sender.frameId > 0 && fields('operationId') && integer(m.operationId);
     case 'VERSO_ENSURE_YOUTUBE':
     case 'VERSO_GET_STATE': return tab && fields('tabId');
+    case 'VERSO_SET_TARGET': return tab && fields('tabId', 'operationId', 'target') && integer(m.operationId) && languageCode(m.target);
     case 'VERSO_SET_SUBTITLES': return tab && fields('tabId', 'enabled') && typeof m.enabled === 'boolean';
     case 'VERSO_SET_MODE': return tab && fields('tabId', 'mode') && ['translated', 'original'].includes(m.mode);
-    case 'VERSO_START': return tab && fields('tabId', 'target', 'retryOnly') &&
+    case 'VERSO_START': return tab && fields('tabId', 'target', 'retryOnly', 'documentId') &&
+      (m.documentId === undefined || (typeof m.documentId === 'string' && /^[A-Za-z0-9-]{1,128}$/.test(m.documentId))) &&
       (m.target === undefined || languageCode(m.target)) && (m.retryOnly === undefined || typeof m.retryOnly === 'boolean');
     case 'VERSO_GET_PREFERENCES': return page && fields();
     case 'VERSO_SAVE_SUBTITLE': return main && /^https:\/\/(www|m)\.youtube\.com\//.test(url) &&
@@ -901,6 +928,7 @@ async function dispatch(m, sender) {
     case 'VERSO_TEST_AI': return VersoProviders.testAI(m.config);
     case 'VERSO_ENSURE_YOUTUBE': await injectMain(m.tabId, true); return { ok: true };
     case 'VERSO_GET_STATE': return tabState(m.tabId);
+    case 'VERSO_SET_TARGET': return saveTarget(m);
     case 'VERSO_TRANSLATE_TEXTS': return translate(m, sender);
     case 'VERSO_CHANGE_TARGET': return changeTarget(sender, m.target);
     case 'VERSO_RETRY_FRAMES': return startTranslation(id, m.target, { retryOnly: true, sender });

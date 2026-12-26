@@ -186,7 +186,7 @@ async function check() {
   const run = (name, ...args) => execFileSync(process.execPath, [
     path.join(root, 'tests', name + '.browser.js'), ...args
   ], { stdio: 'inherit', env: { ...process.env, VERSO_HEADED: '0' } });
-  for (const test of ['usage', 'glossary', 'prose', 'terminology', 'diagnostics', 'player-lifecycle']) run(test, archive);
+  for (const test of ['usage', 'glossary', 'prose', 'terminology', 'translation', 'diagnostics', 'player-lifecycle']) run(test, archive);
   run('review');
   // CI also covers the same-version reload even without an older artifact.
   const from = process.argv.indexOf('--upgrade-from');

@@ -84,8 +84,7 @@ optionsReady.then(ready => {
     if (waiting) return [code === 'limited' ? '请求受限' : '等待重试', '请等到下方时间再重试，避免重复请求。'];
     if (code === 'limited') return ['可以重试', '等待结束，可以重试。', 'manage', true];
     if (Object.hasOwn(failures, code)) {
-      const advice = code === 'payment' ? '请检查服务商的余额和用量上限，或切换服务。' : Verso.problem(code).message;
-      return [failures[code], advice, code === 'model' ? 'model' : 'manage'];
+      return [failures[code], Verso.problem(code).message, code === 'model' ? 'model' : 'manage'];
     }
     if (count(data.page)) return ['曾有网页失联', '若网页仍无响应，请先保存未提交的内容，再刷新网页并重新翻译。'];
     if (count(data.disk)) return ['缓存读写受限', '请在高级设置中重试清除磁盘缓存。', 'cache'];

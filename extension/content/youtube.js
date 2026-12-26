@@ -38,20 +38,29 @@ globalThis.VersoYouTubeCaptions = function ({
   let loading = null;
   let warned = false;
   let blockedUntil = 0; // Shared by track and live text, not cleared by a seek.
-  let captionError = false;
+  let captionError = false, rejectedShown = false;
   let status = 'off', failure = 'failed', elapsed = 0, position, sawText = false;
   function report(code) {
     if (status === code) return;
     status = code;
     changed?.(code);
   }
-  function progress(video, text, nativeChinese, hasLine) {
+  function progress(video, text, nativeChinese, hasLine, rejected) {
     const delta = video.currentTime - position;
     if (!video.paused && !video.seeking && delta > 0 && delta <= (video.playbackRate || 1)) elapsed += delta;
     position = video.currentTime;
     if (text || track || live.last) sawText = true;
+    // A prefetched line can fail validation while the current cue is fine.
+    // Show the warning only for that line, and yield to service failures.
+    const warn = rejected && !captionError && Date.now() >= blockedUntil;
+    if (warn !== rejectedShown) {
+      if (warn) toast.show('翻译服务未返回完整译文，请重试', 'error');
+      else if (!captionError) toast.clearCaption();
+      rejectedShown = warn;
+    }
     if (text) return report('active');
     if (captionError || Date.now() < blockedUntil) return report(failure);
+    if (rejected) return report('failed');
     if (live.last && /\p{Script=Han}/u.test(live.last) &&
         (nativeChinese || !/\p{L}/u.test(live.last.replace(/\p{Script=Han}/gu, '')))) return report('native');
     if (live.last && !/\p{L}/u.test(live.last) && !track) return report('ready');
@@ -342,15 +351,18 @@ globalThis.VersoYouTubeCaptions = function ({
         current.latency = current.latency ? (current.latency * 2 + elapsed) / 3 : elapsed;
         part.forEach((cue, index) => {
           const text = polish(decodeHTML(response.translations[index] || ''));
-          if (text || cue.retried) cue.tr = text;
+          // A rejected value is final for this cue. Only a truly missing
+          // answer gets a single repair; network failures use backoff below.
+          if (text || response.rejected?.includes(index)) cue.tr = text;
+          else if (response.failure && (!response.failure.failed || response.failure.failed.includes(index))) return;
+          else if (cue.retried) cue.tr = '';
           else {
             cue.retried = true;
             cue.retryAt = Date.now() + 1000;
           }
         });
         if (response.failure) throw Verso.captionError(response.failure);
-        if (part.every(cue => cue.tr)) notify('', response.notice);
-        else if (part.every(cue => cue.tr === '')) notify('翻译服务未返回完整译文，请重试');
+        notify('', response.notice);
       })
       .catch((error) => {
         if (run !== generation || !current.jobs.has(requestId)) return;
@@ -359,7 +371,7 @@ globalThis.VersoYouTubeCaptions = function ({
         const delay = defer(error);
         current.prefetchAfter = now + (delay || 5000);
         for (const cue of part) {
-          if (cue.tr) continue;
+          if (cue.tr !== undefined) continue;
           if (cue.retried && !delay) cue.tr = '';
           else {
             cue.backoff = delay || Math.min((cue.backoff || 2500) * 2, 60000);
@@ -396,12 +408,16 @@ globalThis.VersoYouTubeCaptions = function ({
       const response = await send({ type: 'VERSO_TRANSLATE_TEXTS', requestId, target: language, engine, kind: 'subtitle', context, texts: [escapeHTML(text)] });
       if (live !== state || state.pending.get(key) !== requestId) return;
       if (response?.error) throw Verso.captionError(response);
+      if (response?.failure) throw Verso.captionError(response.failure);
       const tr = polish(decodeHTML(response?.translations?.[0] || ''));
       if (!tr) {
         if (state.key !== key) return;
-        state.empty = (state.empty || 0) + 1;
+        state.empty = response?.rejected?.includes(0) ? 2 : (state.empty || 0) + 1;
         state.retryAt = Date.now() + 1500;
-        if (state.empty >= 2) notify('翻译服务未返回完整译文，请重试');
+        if (state.empty >= 2) {
+          notify('');
+          tick(false);
+        }
         return;
       }
       notify('', response.notice);
@@ -457,10 +473,17 @@ globalThis.VersoYouTubeCaptions = function ({
   function liveText(playerEl, request = true, nativeChinese = false) {
     const { text, rollup } = readCaptions(playerEl);
     const now = Date.now();
+    // The old DOM line may outlive seeked. A changed line is usable at once,
+    // and an actual repeat is reconsidered after at most two normal polls.
+    if (live.seekText) {
+      if (now < live.seekUntil && (!text || text === live.seekText)) return '';
+      live.seekText = '';
+    }
     observeLive(text, rollup, now);
     if (!text || (nativeChinese && /\p{Script=Han}/u.test(text)) || !/\p{L}/u.test(text.replace(/\p{Script=Han}/gu, ''))) return '';
     if (live.cache.has(live.key)) return live.cache.get(live.key);
-    if (request && !aiStale && now >= blockedUntil && live.empty < 2 && now >= live.retryAt && now >= live.nextRequest && live.pending.size < 2 && !live.pending.has(live.key) &&
+    if (live.empty >= 2) return '';
+    if (request && !aiStale && now >= blockedUntil && now >= live.retryAt && now >= live.nextRequest && live.pending.size < 2 && !live.pending.has(live.key) &&
       (!rollup || now - live.changedAt >= 200 || now - live.nextRequest >= 250)) {
       live.nextRequest = now + (rollup ? 650 : 0);
       translateLive(live, text, live.key);
@@ -568,7 +591,9 @@ globalThis.VersoYouTubeCaptions = function ({
   function seeked() {
     cancelLive(live);
     const { backoff, nextRequest } = live;
+    const previous = live.last || live.beforeGap || live.seekText;
     startLive(live.cache);
+    if (previous) Object.assign(live, { seekText: previous, seekUntil: Date.now() + 180 });
     if (backoff) Object.assign(live, { backoff, nextRequest });
     tick(true, true);
   }
@@ -727,12 +752,15 @@ globalThis.VersoYouTubeCaptions = function ({
       if (current && !Object.hasOwn(track, 'wanted') && cue.text === live.last) cue.liveKey = live.key;
       track.wanted = cue;
       const key = current && (engine === 'ai' ? cue.liveKey : cue.text);
-      if (key && cue.tr === undefined && live.cache.has(key)) cue.tr = live.cache.get(key);
+      if (key && cue.tr === undefined) {
+        if (live.cache.has(key)) cue.tr = live.cache.get(key);
+        else if (key === live.key && live.empty >= 2) cue.tr = '';
+      }
       if (prefetch) schedule(video, time, current && !live.pending.has(key) ? index : index + 1);
       if (current) {
         source = 'track';
         if (cue.tr) text = cue.tr;
-        else if (key || cue.tr !== undefined) text = liveText(playerEl, false);
+        else if (key && cue.tr === undefined) text = liveText(playerEl, false);
       }
     }
     if (nativeOnly) {
@@ -744,7 +772,8 @@ globalThis.VersoYouTubeCaptions = function ({
     if (host.dataset.source !== source) host.dataset.source = source;
     if (text) follow(playerEl);
     render(text);
-    progress(video, text, nativeChinese, source === 'track' || !!live.last);
+    progress(video, text, nativeChinese, source === 'track' || !!live.last,
+      source === 'track' ? track.wanted.tr === '' : !!live.last && live.empty >= 2);
   }
 
   function reset(sourceChanged = false) {
@@ -757,8 +786,8 @@ globalThis.VersoYouTubeCaptions = function ({
     if (track?.jobs.size || live?.pending.size) send({ type: 'VERSO_CANCEL', kind: 'subtitle' }).catch(() => {});
     language = subtitleTarget();
     aiStale = false;
-    if (warned || captionError) toast.clearCaption(true);
-    captionError = false;
+    if (warned || captionError || rejectedShown) toast.clearCaption(true);
+    captionError = rejectedShown = false;
     warned = false;
     loading?.abort();
     loading = null;
@@ -826,7 +855,7 @@ globalThis.VersoYouTubeCaptions = function ({
       const blocked = Date.now() < blockedUntil;
       if (connectionChanged) blockedUntil = 0;
       if (aiChanged && engine === 'ai' && enabled) {
-        if (connectionChanged && (blocked || captionError || track?.jobs.size || live?.pending.size)) reset();
+        if (connectionChanged && (blocked || captionError || rejectedShown || track?.jobs.size || live?.pending.size)) reset();
         else aiStale = true;
       }
       if (!value || value === engine) return;

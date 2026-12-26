@@ -219,14 +219,32 @@ globalThis.VersoVideoTracks = function ({ translate, cancel, warn, recovered, ch
     const previous = position > 0 && cues[position] === cue && cues[position - 1];
     const prior = adjacent(session, previous, cue);
     const earlier = prior && position > 1 && adjacent(session, cues[position - 2], previous);
-    const item = phrase(text, prior, earlier);
-    session.phrases.set(cue, item);
+    const next = phrase(text, prior, earlier);
+    // Keep the item's identity while a request is pending or a cue remains
+    // active. Only recreated cues need the bounded timing/context fallback.
+    let item = session.phrases.get(cue);
+    if (item?.key !== next.key || item.start !== cue.startTime || item.end !== cue.endTime) {
+      item = next;
+      item.start = cue.startTime;
+      item.end = cue.endTime;
+      session.phrases.set(cue, item);
+    }
+    if (!item.rejected && session.rejected?.has(cueId(item))) item.rejected = true;
     return item;
+  }
+
+  const cueId = item => item.start + ':' + item.end + ':' + item.key;
+  function reject(session, item) {
+    item.rejected = true;
+    if (item.start === undefined) return; // A DOM-only line lives until its text changes.
+    const skipped = session.rejected ??= new Set();
+    skipped.add(cueId(item));
+    if (skipped.size > 64) skipped.delete(skipped.values().next().value);
   }
 
   function cached(session, cue) {
     const item = session.phrases.get(cue);
-    if (item && item.text === source(session, cue)) return session.cache.get(item.key);
+    if (item && item.text === source(session, cue)) return session.cache.get(item.key) ?? (item.rejected ? '' : undefined);
   }
 
   function sameSource({ video, src, stream, track, language, element, trackSrc }) {
@@ -247,20 +265,27 @@ globalThis.VersoVideoTracks = function ({ translate, cancel, warn, recovered, ch
     }
   }
 
-  async function request(session, items) {
+  async function request(session, groups) {
+    const items = groups.map(group => group[0]);
     const job = { requestId: ++serial, items };
     for (const item of items) session.pending.set(item.key, job);
     const stale = () => job.cancelled || session.stale || sessions.get(session.video) !== session || !sameSource(session);
     try {
       const results = await translate(items.map(i => i.text), items.map(i => i.hint), job);
       if (stale()) return;
+      if (results?.length !== items.length) throw new Error('翻译服务连接中断');
       items.forEach((item, index) => {
-        const result = results?.[index]?.trim();
+        const result = results[index]?.trim();
         if (result) session.cache.set(item.key, result);
+        // Only transport failures deserve a player-wide cooldown. Don't cache
+        // a bad answer or submit it again on each scan of a paused player.
+        else if (!results.failure || results.rejected?.includes(index) ||
+            (results.failed && !results.failed.includes(index))) {
+          for (const same of groups[index]) reject(session, same);
+        }
       });
       while (session.cache.size > 300) session.cache.delete(session.cache.keys().next().value);
-      if (results?.failure) throw results.failure;
-      if (items.some(item => !session.cache.has(item.key))) throw new Error('没有收到完整的译文');
+      if (results.failure) throw results.failure;
       if (session.retry && session.retry <= Date.now()) {
         session.retry = session.backoff = 0;
         session.failure = '';
@@ -321,8 +346,9 @@ globalThis.VersoVideoTracks = function ({ translate, cancel, warn, recovered, ch
         while (position > 0 && cues[position] !== cue && cues[position - 1].startTime === cue.startTime) position--;
       }
       const item = cuePhrase(session, cue, cues, position);
-      if (!item || cache.has(item.key) || pending.has(item.key)) continue;
-      needed.set(item.key, item);
+      if (!item || item.rejected || cache.has(item.key) || pending.has(item.key)) continue;
+      if (!needed.has(item.key)) needed.set(item.key, []);
+      needed.get(item.key).push(item);
     }
     if (needed.size) request(session, [...needed.values()]);
   }
@@ -373,7 +399,17 @@ globalThis.VersoVideoTracks = function ({ translate, cancel, warn, recovered, ch
     if (!sameSource(session)) return release(session);
     if (video.seeking) { clear(session); return state(video, 'detecting'); }
     const failure = session.failure || (Date.now() < blockedUntil && blockedReason);
-    const rendered = text => state(video, text ? 'active' : failure || 'translating');
+    // A failed prefetch should not warn the viewer while a good cue is active.
+    const report = code => {
+      if (!failure) {
+        if (code === 'failed') {
+          if (!failures.size) warn?.('字幕翻译失败：翻译服务未返回完整译文，请重试');
+          failures.add(session);
+        } else clearFailure(session);
+      }
+      state(video, code);
+    };
+    const rendered = (text, rejected) => report(text ? 'active' : failure || (rejected ? 'failed' : 'translating'));
     const nativeSurface = inPicture(video) || (video.getRootNode?.().fullscreenElement || document.fullscreenElement) === video;
     // Never replace or hide a player's original before its translation is ready.
     const box = !nativeSurface && session.box;
@@ -389,7 +425,7 @@ globalThis.VersoVideoTracks = function ({ translate, cancel, warn, recovered, ch
       if (session.lineItem && Date.now() < session.seekUntil && ![...(track.activeCues || [])].some(cue =>
         cue.startTime <= video.currentTime && video.currentTime < cue.endTime && source(session, cue) === line)) {
         clear(session);
-        return state(video, 'detecting');
+        return report('detecting');
       }
       session.seekUntil = 0;
     }
@@ -400,7 +436,7 @@ globalThis.VersoVideoTracks = function ({ translate, cancel, warn, recovered, ch
       if (line.length > 1500 || !foreign(line, fromDOM)) {
         session.lineItem = null;
         clear(session);
-        return state(video, alreadyChinese(line) ? 'native' : 'unsupported');
+        return report(alreadyChinese(line) ? 'native' : 'unsupported');
       }
       const active = [...(track.activeCues || [])];
       // A disabled native track can be in a different language from the
@@ -413,7 +449,7 @@ globalThis.VersoVideoTracks = function ({ translate, cancel, warn, recovered, ch
       const interrupted = session.blank && age >= 1500 && !(video.paused && elapsed === 0);
       session.blank = false;
       if (match) session.lineItem = match;
-      else if (session.lineItem?.text !== line || ((jumped || interrupted) && session.lineItem.hint)) {
+      else if (session.lineItem?.text !== line || ((jumped || interrupted) && (session.lineItem.hint || session.lineItem.rejected))) {
         // A throttled intermediate caption was never selected for translation.
         const last = session.lineItem;
         const prior = last && !jumped && elapsed >= 0 && age < 1500 &&
@@ -424,22 +460,22 @@ globalThis.VersoVideoTracks = function ({ translate, cancel, warn, recovered, ch
       session.lastTime = video.currentTime;
       const item = session.lineItem;
       const text = session.cache.get(item.key);
-      if (!text && !session.pending.has(item.key) && session.pending.size < 2 &&
+      if (!text && !item.rejected && !session.pending.has(item.key) && session.pending.size < 2 &&
           Date.now() >= Math.max(session.retry, blockedUntil, session.domAfter || 0)) {
         // Rolling captions may update every word. Keep the original visible
         // between samples and send only the latest line on the next scan.
         session.domAfter = Date.now() + 350;
-        request(session, [item]);
+        request(session, [[item]]);
       }
       overlay(session, text);
       coverBox(session, text ? box : null);
-      return rendered(text);
+      return rendered(text, item.rejected);
     }
     if (!nativeSurface) session.blank = true;
     coverBox(session, null);
     if (!track.cues?.length) {
       clear(session);
-      return state(video, failure || waiting(video, track));
+      return report(failure || waiting(video, track));
     }
     // 画中画和单独 video 全屏不显示相邻的字幕层，暂借原生轨并在退出时恢复。
     if (!nativeSurface) restoreMode(session);
@@ -451,9 +487,9 @@ globalThis.VersoVideoTracks = function ({ translate, cancel, warn, recovered, ch
     prefetch(session, active);
     const translated = active.some(cue => cached(session, cue));
     if (!translated) {
-      if (!active.length) state(video, failure || 'ready');
-      else if (active.some(cue => foreign(source(session, cue), track))) rendered(false);
-      else state(video, active.some(cue => alreadyChinese(source(session, cue)))
+      if (!active.length) report(failure || 'ready');
+      else if (active.some(cue => foreign(source(session, cue), track))) rendered(false, active.some(cue => cached(session, cue) === ''));
+      else report(active.some(cue => alreadyChinese(source(session, cue)))
         ? track.mode === 'showing' ? 'native' : 'chineseTrack' : 'unsupported');
     }
     if (track.mode === 'showing') {
@@ -481,7 +517,8 @@ globalThis.VersoVideoTracks = function ({ translate, cancel, warn, recovered, ch
       restore(session);
       const text = active.map((cue) => {
         const text = source(session, cue);
-        return cached(session, cue) || (session.retry || Date.now() < blockedUntil ? text : '');
+        const result = cached(session, cue);
+        return result || (result === '' || session.retry || Date.now() < blockedUntil ? text : '');
       }).filter(Boolean).join('\n');
       overlay(session, text);
       coverClone(session, !!text && cloneActive(video) && !nativeSurface);

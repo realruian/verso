@@ -79,6 +79,7 @@
   let pageRevision = 0;
   let captionRevisions = { connection: 0, glossary: 0, preset: 0 };
   let target = '';
+  let desiredTarget = '';
   let display = 'bilingual';
   let scope = 'lazy';
   let context = null;
@@ -229,6 +230,7 @@
     const busy = backgroundBusy();
     return {
       ...(needsRefresh && { needsRefresh: true }),
+      ...(desiredTarget && { desiredTarget }),
       hasFrames: window === top && window.length > 0, directCrossOrigin, ...(framePath && { framePath }),
       mode: stale ? 'stale' : mode, total, sourceChars, queued, completed, failed, deferred, target, display, scope, operationId, blockedFrames,
       canRestore: active() && (completed > 0 || (termsOnly && marked) || [...refreshing].some(unit => ready(unit) && mounted(unit))),
@@ -478,7 +480,7 @@
       // A site may replace just a heading (or the preceding reply) and
       // reuse a paragraph. Recheck only its direct dependent, not the list.
       if (unit.kind === 'text' && /^(p|h[2-6])$/.test(anchor.localName) &&
-          !sameSource(unit, proseSources.get(unit))) checkDependent(anchor.nextElementSibling);
+          !sameSource(unit, proseSources.get(unit))) checkDependent(proseRow(anchor).nextElementSibling);
       const region = anchor.parentElement;
       if (!controlRegions.has(region) || region.firstElementChild !== anchor || !anchor.matches(headingSelector)) continue;
       (changedRegions ??= new Set()).add(region);
@@ -726,18 +728,41 @@
     return stamp && stamp.version === unit.version && stamp.topic === topicVersion && stamp.target === target;
   }
 
+  // Some editors put each paragraph in its own div. Unwrap exactly one
+  // layout box, without searching descendants or collecting container text.
+  const semanticRow = '[role],[tabindex],[aria-live],[aria-label],[aria-labelledby],[aria-hidden="true"],' +
+    '[contenteditable],[inert],[hidden],[popover],[itemprop~="author"],[itemprop~="datePublished"]';
+  function wrappedParagraph(box) {
+    if (box?.localName !== 'div' || box.childElementCount !== 1 || box.firstElementChild.localName !== 'p' ||
+        box.matches(semanticRow) || box.firstElementChild.matches(semanticRow)) return;
+    for (const child of box.childNodes) if (child.nodeType === 3 && child.data.trim()) return;
+    return box.firstElementChild;
+  }
+
+  function proseRow(anchor) {
+    return anchor.localName === 'p' && wrappedParagraph(anchor.parentElement) === anchor ? anchor.parentElement : anchor;
+  }
+
   function checkDependent(anchor) {
-    const next = textUnits.get(anchor);
+    const next = textUnits.get(wrappedParagraph(anchor) || anchor);
     if (next?.state === DONE && proseSources.get(next)?.before) touched.add(next);
   }
 
   function proseContext(unit, first) {
     const { anchor, records } = unit;
     if (unit.kind !== 'text' || anchor.localName !== 'p' || actionLabel.test(first)) return '';
-    const previous = anchor.previousElementSibling;
+    const row = proseRow(anchor);
+    const sibling = row.previousElementSibling;
+    const previous = wrappedParagraph(sibling) || sibling;
     const source = textUnits.get(previous);
     const stamp = proseSources.get(source);
     if (!sameSource(source, stamp) || !source.records.length || source.records.length > 12) return '';
+    if (row !== anchor || previous !== sibling) {
+      if (previous.matches(semanticRow) || anchor.matches(semanticRow)) return '';
+      for (let node = row.previousSibling; node && node !== sibling; node = node.previousSibling) {
+        if (node.nodeType === 3 && node.data.trim()) return '';
+      }
+    }
     // Short prose by itself is not a reason to resend the previous line.
     // Keep repeated rows and independent statements eligible for deduplication.
     const section = previous.localName !== 'p';
@@ -749,7 +774,9 @@
       /[.?!。！？]["'”’」]?$/u.test(first) &&
       /\b(?:it|them|him|her|the|this|those|these|we|our|that)\b|これ|それ|彼[女ら]?|그것/iu.test(first);
     if (!section && !reply && !continuation.test(first) && !shortTerm.test(first) && !reference) return '';
-    if (!anchor.closest('article,main,section,[role="article"],[role="main"]') || anchor.closest(nonProse) ||
+    const readingArea = 'article,main,section,[role="article"],[role="main"]';
+    const area = anchor.closest(readingArea);
+    if (!area || previous.closest(readingArea) !== area || anchor.closest(nonProse) ||
         records.some(r => r.keep || r.node.parentElement?.closest('a,button,label,[role="link"],[role="button"]'))) return '';
     if (!mounted(source) || previous.closest(nonProse) || source.records.some(r =>
       r.keep || !previous.contains(r.node) || !permitted(r) || invisible(r.node.parentElement) ||
@@ -1137,7 +1164,7 @@
         if (!batch.prefetch && elapsed > 100 && response.translations.some(Boolean)) {
           pageDelay = pageDelay ? pageDelay * .65 + elapsed * .35 : elapsed;
         }
-        if (response.failure) failure = ui.errorCode(response.failure.error);
+        if (response.failure) failure = ui.errorCode(response.failure.status === 402 ? 'payment' : response.failure.error);
         if (response.notice && !notice) {
           notice = ui.errorCode(response.notice);
           if (mode === 'translated') toast.show(notice, 'warn', true);
@@ -1905,9 +1932,9 @@
         if (stale || fix.disabled) return;
         if (childFailed || operationId || view.action === 'restart') {
           const clicked = view;
-          const type = clicked.action === 'restart' ? 'VERSO_RESTART_PAGE' : 'VERSO_RETRY_FRAMES';
+          const type = desiredTarget || clicked.action === 'restart' ? 'VERSO_RESTART_PAGE' : 'VERSO_RETRY_FRAMES';
           fix.disabled = clicked.pending = true;
-          const result = await send({ type, target }).catch(() => null);
+          const result = await send({ type, target: desiredTarget || target }).catch(() => null);
           if (view !== clicked) return;
           clicked.pending = false;
           if (!result?.ok) {
@@ -2069,7 +2096,7 @@
     youtubeSwitch?.render();
     toast.clearHint();
     if (['empty', 'unreadable', 'chineseTrack', 'unsupported', 'unsaved', 'disconnected', 'restricted'].includes(code) ||
-        (window !== top && ['failed', 'services', 'limited'].includes(code))) toast.show(code, 'caption');
+        (window !== top && ['failed', 'services', 'payment', 'limited'].includes(code))) toast.show(code, 'caption');
     if (subtitles || playerBar) send({ type: 'VERSO_CAPTION_STATUS', ...captionState() }).catch(() => {});
   }
   function attachPlayers(request) {
@@ -2183,7 +2210,11 @@
         toast.show(result.notice, 'warn');
       }
       const lines = result.translations.map((value) => decodeHTML(value || '').trim());
-      if (result.failure) lines.failure = ui.captionError(result.failure);
+      if (result.rejected) lines.rejected = result.rejected;
+      if (result.failure) {
+        lines.failure = ui.captionError(result.failure);
+        lines.failed = result.failure.failed;
+      }
       return lines;
     },
     warn: (message) => toast.show(message.replace(/^字幕翻译失败：/, ''), 'error'),
@@ -2546,7 +2577,7 @@
         if (TRANSLATION_FLAGS.includes(name)) {
           if (name === 'translate' && (el === document.documentElement || el === document.body)) continue;
           if (ignored(el, true)) {
-            checkDependent(el.nextElementSibling);
+            checkDependent(proseRow(el).nextElementSibling);
             releaseSubtree(el);
           }
           else queueRoot(el);
@@ -2581,6 +2612,9 @@
       } else {
         if (mutation.target === document.head || mutation.target.localName === 'title') contextDirty = true;
         if (mainHeading?.contains(mutation.target)) headingChanged = true;
+        // Removing the only paragraph leaves its wrapper in place. The
+        // dependent is next to that wrapper, outside the mutation target.
+        if (mutation.target.localName === 'div') checkDependent(mutation.target.nextElementSibling);
         for (const node of mutation.addedNodes) {
           if (node.nodeType !== 1 && node.nodeType !== 3) continue;
           queueRoot(node);
@@ -2791,6 +2825,7 @@
     playerBar = null;
     globalThis.__versoProbe?.reset();
     mode = 'idle';
+    desiredTarget = '';
     try { chrome.runtime.onMessage.removeListener(onMessage); } catch {}
     if (globalThis.__verso?.shutdown === shutdown) delete globalThis.__verso;
   }
@@ -2880,6 +2915,7 @@
         return;
       }
       operationId = request.operationId || operationId;
+      desiredTarget = '';
       coveredFrames = nestedBlocked = 0;
       if (request.revisions) {
         const next = ui.pageRevision(request.revisions, request.target || target);
@@ -2889,6 +2925,14 @@
       toast.beginOperation(request.retryOnly);
     }
     switch (request?.type) {
+      case 'VERSO_SET_TARGET':
+        // A newer operation (or another document) owns the page now.
+        if (request.operationId === operationId && mode !== 'idle' && !needsRefresh) {
+          desiredTarget = request.target === target ? '' : request.target;
+          report(true);
+        }
+        reply({ ok: true, desiredTarget });
+        break;
       case 'VERSO_PREFERENCES_CHANGED':
         onStorage(request.changes, 'local');
         youtubeSwitch?.onSettings(request.changes, 'local');

@@ -37,7 +37,7 @@
     auth403: ['services', `AI 服务拒绝访问（403），请检查密钥和模型权限。`, `Access denied (403). Check your API key and model access.`],
     key: ['services', '还未配置 AI 密钥，请在「翻译服务」中填写。', 'Add an API key in Services.'],
     endpoint: ['services', '请检查服务地址、模型 ID 和站点访问权限。', 'Check the endpoint, model ID and site permissions.'],
-    payment: ['services', '账户额度不足（402），请检查服务余额或切换服务。', 'Payment required (402). Check your balance or switch providers.'],
+    payment: ['services', '可用额度不足，请检查服务商的账户余额或用量上限。', 'Insufficient quota. Check your provider balance or usage limit.'],
     model: ['services', '服务拒绝了请求，请检查模型 ID 和服务地址。', 'The request was rejected. Check your model ID and endpoint.'],
     limited: ['retry', '请求过于频繁，请稍后重试。', 'Rate limit reached. Wait a moment and retry.'],
     timeout: ['retry', '服务响应超时，请检查网络后重试。', 'The request timed out. Check your connection and retry.'],
@@ -147,11 +147,12 @@
     unsupported: ['当前字幕格式无法读取，已保留原文。', 'Cannot read this caption format. The original is unchanged.'],
     failed: ['字幕翻译失败，请重试或检查翻译服务。', 'Caption translation failed. Retry or check Services.'],
     services: ['字幕翻译失败，请检查密钥和模型权限。', 'Check your API key and model access for captions.'],
+    payment: problems.payment.slice(1),
     limited: ['字幕翻译受限流影响，稍后自动重试。', 'Caption rate limit reached. Retrying later.'],
     unsaved: ['字幕开关未能保存，请重试。', 'Could not save the caption preference. Try again.'],
     stopped: ['本页已停用字幕，未能保存。下次可能仍开启，请重试。', 'Captions stopped on this page. Saving failed. They may turn on next time.']
   };
-  const captionOrder = ['disconnected', 'unsaved', 'services', 'limited', 'failed', 'active', 'translating', 'native', 'ready', 'chineseTrack',
+  const captionOrder = ['disconnected', 'unsaved', 'payment', 'services', 'limited', 'failed', 'active', 'translating', 'native', 'ready', 'chineseTrack',
     'unsupported', 'unreadable', 'empty', 'detecting', 'waiting', 'restricted', 'off'];
   const languages = [
     { code: 'zh-CN', label: '简体中文', name: 'Simplified Chinese' },
@@ -238,8 +239,9 @@
       return captionOrder.find(key => codes.includes(key)) || '';
     },
     captionFailure(error) {
+      if (error.status === 402 || errorCode(error.message) === 'payment') return 'payment';
       if (error.status === 429 || /429|频繁/.test(error.message)) return 'limited';
-      return problem(error.message).action === 'services' || [401, 402, 403, 404].includes(error.status) ? 'services' : 'failed';
+      return problem(error.message).action === 'services' || [401, 403, 404].includes(error.status) ? 'services' : 'failed';
     },
     captionError({ error, status, retryAfterMs }) {
       return Object.assign(new Error(error), { status, retryAfterMs });

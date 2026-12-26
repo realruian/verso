@@ -8,7 +8,7 @@
 <p align="center"><strong>Open-source AI translation for web pages and video captions in Chrome</strong></p>
 
 <p align="center">
-  <a href="https://github.com/realruian/verso/releases/download/v3.0.0/Verso-3.0.0.zip"><strong>Download Verso 3.0.0</strong></a> ·
+  <a href="https://github.com/realruian/verso/releases/download/v3.0.1/Verso-3.0.1.zip"><strong>Download Verso 3.0.1</strong></a> ·
   <a href="#quick-start">Install or upgrade</a> ·
   <a href="#reading-and-captions">Pages and captions</a> ·
   <a href="#terminology">Terminology</a> ·
@@ -29,18 +29,20 @@ Pages and captions share one AI connection. **Bring your own API key.** Verso de
 - **Short phrases in context.** A paragraph or section heading can clarify a short phrase. Captions can draw on up to two preceding lines. Verso resets the context when you skip ahead or back, switch tracks or reach a long gap between lines.
 - **Fewer repeat requests.** After a glossary edit, Verso can reuse unaffected translations. It prioritizes current captions and visible paragraphs and groups some nearby requests. When the service limits traffic, Verso sends fewer requests at once and gradually picks up speed as the service recovers.
 
-[3.0.0 release notes](https://github.com/realruian/verso/releases/tag/v3.0.0) · [Compare 2.9.0 and 3.0.0](#performance-and-evaluation)
+**3.0.1** keeps the original visible when you choose another language. A caption with an incorrect unit stays in its original language while the next line translates. Verso recognizes adjacent paragraphs in simple layout wrappers and resumes caching when space becomes available.
+
+[3.0.1 release notes](https://github.com/realruian/verso/releases/tag/v3.0.1) · [3.0.1 test report in Chinese](ACCEPTANCE-3.0.1.md) · [Compare 2.9.0 and 3.0.0](#performance-and-evaluation)
 
 ## Quick start
 
 Requires **Chrome 116 or later**.
 
-1. Download [Verso-3.0.0.zip](https://github.com/realruian/verso/releases/download/v3.0.0/Verso-3.0.0.zip) and extract it to a folder you plan to keep. [SHA-256 checksum](https://github.com/realruian/verso/releases/download/v3.0.0/Verso-3.0.0.zip.sha256)
+1. Download [Verso-3.0.1.zip](https://github.com/realruian/verso/releases/download/v3.0.1/Verso-3.0.1.zip) and extract it to a folder you plan to keep. [SHA-256 checksum](https://github.com/realruian/verso/releases/download/v3.0.1/Verso-3.0.1.zip.sha256)
 2. Open `chrome://extensions`, enable **Developer mode** and click **Load unpacked**. Choose the folder containing `manifest.json`.
 3. The **Services** tab opens automatically. Click **Set up connection**. For the official DeepSeek API, enter your key and save. For another provider, enter its key and use the corresponding [API URL and model](#model-selection).
 4. Open an article, click Verso in the toolbar, choose a language under **Translate to** and click **Translate page**. You can also use the shortcut or the page context menu.
 
-**Upgrading from 2.9**
+**Upgrading from 3.0.0 or 2.9**
 
 Back up the existing folder and record any session totals you want to keep. Replace the contents with the new files, keeping `manifest.json` at the same path. Click **Reload** for Verso at `chrome://extensions`. Reloading resets session totals. The shortcut and installation permissions stay the same. Save your work before refreshing an existing tab.
 
@@ -56,6 +58,8 @@ Back up the existing folder and record any session totals you want to keep. Repl
 ## Reading and captions
 
 Verso starts with **Bilingual** and **Translate as you scroll** enabled. Translations appear below paragraphs. Menus, buttons and compact cards change in place. Choose **Translation only** in the popup to hide the original. Turning off scroll translation covers the whole page and may increase usage.
+
+Changing languages in the popup while reading a translation starts a new translation immediately. While reading the original, choose another language and click **Translate page** or press the shortcut to start. Select the previous language to show the existing translation again.
 
 Expand **Translation scope and usage** in the popup for a local count of sections and source characters before translating. Once translation starts, you can see how many sections are complete or queued. Even if only some sections finish, you can switch back to the original.
 
@@ -104,7 +108,7 @@ After the glossary saves automatically, return to the translated page and click 
 
 ## Model selection
 
-In **Settings → Services**, set the API URL and key. Under **Translation model**, choose a preset or enter the model ID from your provider. Use **Manage connection** to edit an existing connection.
+In **Settings → Services**, set the API URL and key. For a custom URL, enter the model ID in the same dialog. Choose **Test connection** to check the draft before saving it. You can also change presets under **Translation model**.
 
 | Connection | Settings |
 | --- | --- |
@@ -128,6 +132,7 @@ Changing the model, URL or key keeps the current page translation visible. Click
 | Problem | What to try |
 | --- | --- |
 | Some sections failed | Use the retry button, such as **Retry 2 sections**, to request just the missing sections. If rate limited, follow the countdown. |
+| Insufficient quota | Check your provider balance and usage limit. Once access is restored, retry the missing sections or turn captions back on. |
 | Key or model error | Choose **Check services**. Open **Connection diagnostics** to see what failed. Before sharing anything, choose **Preview redacted report** and review the result. |
 | No captions | Turn on CC in the player, then check the Verso popup for readable captions. An embedded player may need separate access. |
 | A tab stopped responding after an update | Save your work and choose **I’ve saved my work. Reload**. Only the affected tab reloads. |

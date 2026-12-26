@@ -5,6 +5,7 @@ const custom = $('#ai-custom');
 const dialog = $('#connection');
 const keyField = $('#ai-key');
 const baseField = $('#ai-base');
+const connectionModel = $('#connection-model');
 const testButton = $('#test');
 const saveButton = $('#save-connection');
 const toggles = { useRecommendedGlossary: $('#recommended') };
@@ -207,7 +208,7 @@ function selectedModel() {
 const validModelId = id => Verso.validModel(id);
 let modelState = '', modelRevision = 0, pendingModel, lastModelSave;
 function syncModel(value) {
-  const changed = committed.aiModel !== value;
+  const previous = committed.aiModel;
   committed.aiModel = value;
   if (!pendingModel && !['editing', 'saving'].includes(modelState) && selectedModel() === value) {
     drafts.delete('aiModel');
@@ -218,7 +219,12 @@ function syncModel(value) {
     updateServiceIcons();
   }
   renderModelStatus();
-  if (changed && dialog.open && !savingConnection) resetResult();
+  if (previous !== value && dialog.open && !original?.stale && savingConnection?.aiModel !== value) {
+    // Follow a newer saved choice only while it won't replace a local draft.
+    if (![previous, value].includes(connectionModel.value.trim())) return invalidateConnection();
+    connectionModel.value = value;
+    resetResult();
+  }
 }
 function modelIssue(id) {
   if (!validModelId(id)) return tr('请填写有效的模型 ID');
@@ -715,20 +721,29 @@ async function measureConnection(config) {
 
 // 切换协议、主机或端口时不把原服务的凭据带过去。输入路径变化时保留同站点的密钥。
 let original = null;
+let keyOrigin, keyCleared = false;
 let endpoint, oldOrigin;
 const incompatible = (id, origin = endpoint) => origin === Verso.defaults.aiBase && /^(gpt-|claude-)/.test(id);
 const permanent = url => url.origin === Verso.defaults.aiBase ||
   (url.protocol === 'https:' && /(^|\.)aihubmix\.com$/.test(url.hostname));
+function connectionModelId(url) {
+  if (url.origin !== Verso.defaults.aiBase) return connectionModel.value.trim();
+  const id = committed.aiModel;
+  return !validModelId(id) || incompatible(id, url.origin) ? Verso.defaults.aiModel : id;
+}
 function showDestination() {
   const url = Verso.serviceURL(baseField.value);
   const preview = $('#destination');
+  const official = url?.origin === Verso.defaults.aiBase;
+  $('#connection-model-row').hidden = !url || official || !original;
   if (!url || !original || original.stale) { preview.textContent = ''; return; }
-  const switching = incompatible(committed.aiModel, url.origin);
-  const id = switching ? Verso.defaults.aiModel : committed.aiModel;
+  const id = connectionModelId(url);
+  const sent = Verso.modelParams(id, url.href).model;
   const origin = url.protocol + '//' + url.hostname + '/*';
   const pathChanged = original.origin === url.origin && original.path !== url.pathname;
-  preview.textContent = [url.href, tr('模型 {id} · 授权范围 {origin}', { id: Verso.modelParams(id, url.href).model, origin }),
-    switching && tr('将改用默认模型。'), pathChanged && tr('同站路径已更改，请确认密钥适用于新路径。'),
+  const access = official || sent !== id ? tr('模型 {id} · 授权范围 {origin}', { id: sent, origin }) : tr('授权范围 {origin}', { origin });
+  preview.textContent = [url.href, access,
+    official && id !== committed.aiModel && tr('将改用默认模型。'), pathChanged && tr('同站路径已更改，请确认密钥适用于新路径。'),
     tr('字幕开启时会改用新连接。保存不会测试连通性。')].filter(Boolean).join(' · ');
 }
 $('#revoke-access').addEventListener('click', async () => {
@@ -758,6 +773,9 @@ function syncConnection(changes) {
   renderConnection(values);
   if (!dialog.open || !original || (savingConnection &&
       Object.keys(values).every(key => savingConnection[key] === values[key]))) return;
+  invalidateConnection();
+}
+function invalidateConnection() {
   // A new endpoint must never inherit a stale key or a pending permission grant.
   if (keyField.value.trim() === original.key) keyField.value = '';
   original = { stale: true };
@@ -767,10 +785,11 @@ function syncConnection(changes) {
 function resetResult() {
   showDestination();
   revision += 1;
-  for (const field of [baseField, keyField]) field.setAttribute('aria-invalid', 'false');
+  for (const field of [baseField, keyField, connectionModel]) field.setAttribute('aria-invalid', 'false');
   testButton.disabled = saveButton.disabled = !!original?.stale;
   updateRemoval();
   if (original?.stale) setResult(tr('其他标签页已更改连接。请取消并重新打开「管理连接」。'), 'error');
+  else if (keyCleared) setResult(tr('已清空密钥输入框，请填写新服务的 API Key。'));
   else setResult('');
 }
 
@@ -778,7 +797,7 @@ function updateRemoval() {
   const removing = !!original?.key && !keyField.value.trim();
   const changed = removing && original.origin !== Verso.serviceURL(baseField.value)?.origin;
   const warning = $('#remove-warning');
-  testButton.disabled = removing || !!original?.stale;
+  testButton.disabled = removing || keyCleared || !!original?.stale;
   warning.hidden = !removing;
   warning.textContent = !removing ? '' : tr(changed
     ? '保存新地址会移除本机的旧密钥。再次翻译前需要填写新密钥。'
@@ -788,18 +807,28 @@ function updateRemoval() {
 }
 
 function clearOldKey(url) {
-  if (!url || !original?.key || original.origin === url.origin || keyField.value.trim() !== original.key) return false;
+  const key = keyField.value.trim();
+  if (!url || !original || !key) return false;
+  const switched = keyOrigin && keyOrigin !== url.origin;
+  const reused = key === original.key && original.origin !== url.origin;
+  // 静默回填不能撤销跨服务清空，需用户重新输入。
+  if (!switched && !reused && !keyCleared) return false;
   keyField.value = '';
+  keyOrigin = url.origin;
+  keyCleared = true;
   reveal(false);
-  updateRemoval();
+  resetResult();
   return true;
 }
 
 function clearDialog() {
   original = null;
+  keyOrigin = undefined;
+  keyCleared = false;
   resetResult();
   keyField.value = '';
   baseField.value = '';
+  connectionModel.value = '';
   reveal(false);
 }
 
@@ -824,8 +853,10 @@ $('#manage').addEventListener('click', async () => {
     clearDialog();
     const initial = Verso.serviceURL(aiBase);
     original = { origin: initial?.origin, path: initial?.pathname, key: aiKey.trim() };
+    keyOrigin = initial?.origin;
     baseField.value = aiBase;
     keyField.value = aiKey;
+    connectionModel.value = committed.aiModel;
     showDestination();
     $('#connection-title').textContent = tr(original.key ? '管理连接' : '配置连接');
     manage.disabled = false;
@@ -849,16 +880,30 @@ dialog.addEventListener('close', () => {
   applyPendingLanguage();
 });
 $('#reveal').addEventListener('click', () => reveal(keyField.type === 'password'));
-keyField.addEventListener('input', resetResult);
-$('#official').addEventListener('click', () => {
-  baseField.value = Verso.defaults.aiBase;
+keyField.addEventListener('input', () => {
+  const url = Verso.serviceURL(baseField.value);
+  if (url || !keyField.value.trim()) keyOrigin = url?.origin;
+  keyCleared = false;
   resetResult();
-  clearOldKey(Verso.serviceURL(baseField.value));
+});
+connectionModel.addEventListener('input', resetResult);
+function addressChanged() {
+  const url = Verso.serviceURL(baseField.value);
+  if (clearOldKey(url)) return;
+  if (!keyField.value.trim()) keyOrigin = url?.origin;
+  resetResult();
+}
+$('#official').addEventListener('click', () => {
+  keyOrigin ??= Verso.serviceURL(baseField.value)?.origin;
+  baseField.value = Verso.defaults.aiBase;
+  addressChanged();
   keyField.focus();
 });
-baseField.addEventListener('input', () => {
-  resetResult();
-  clearOldKey(Verso.serviceURL(baseField.value));
+baseField.addEventListener('input', addressChanged);
+baseField.addEventListener('change', () => {
+  // 先填密钥时，等地址输入完成再绑定，避免把尚未输完的主机名当成另一个服务。
+  const url = Verso.serviceURL(baseField.value);
+  if (!clearOldKey(url)) keyOrigin ??= url?.origin;
 });
 
 function invalidConnection(field, message) {
@@ -872,7 +917,8 @@ async function applyConnection(testOnly) {
   const url = Verso.serviceURL(baseField.value);
   if (!url) return invalidConnection(baseField, tr('请填写不含账号、密码、查询参数或片段的 HTTPS 地址。本机服务可用 HTTP。'));
   if (clearOldKey(url)) return;
-  const switchModel = incompatible(committed.aiModel, url.origin);
+  keyOrigin = url.origin;
+  const aiModel = connectionModelId(url);
   showDestination();
   if (!Verso.validKey(keyField.value)) return invalidConnection(keyField, tr('请先填写 API Key。'));
   const config = { aiBase: url.href.replace(/\/+$/, ''), aiKey: keyField.value.trim() };
@@ -881,7 +927,9 @@ async function applyConnection(testOnly) {
   // A password manager can clear a field without firing input. Never let
   // an ordinary “Save” click silently turn into a destructive action.
   if (removing && $('#remove-warning').hidden) return updateRemoval();
-  if (testOnly && !validModelId(committed.aiModel)) return setResult(tr('请先在设置页填写模型 ID。'), 'error');
+  // A half-edited model must never prevent local key removal.
+  const validId = validModelId(aiModel);
+  if (!validId && !removing) return invalidConnection(connectionModel, tr('请填写有效的模型 ID'));
   const run = ++revision;
   keyField.setAttribute('aria-invalid', 'false');
   const focused = document.activeElement;
@@ -892,13 +940,14 @@ async function applyConnection(testOnly) {
     if (!removing || original.origin !== url.origin) await ensureAccess(url);
     if (run !== revision || !dialog.open) return;
     if (!testOnly) {
-      if (switchModel) config.aiModel = Verso.defaults.aiModel;
+      if (validId && aiModel !== committed.aiModel) config.aiModel = aiModel;
       const previous = Verso.serviceURL(original.origin);
       if (original.key !== config.aiKey || original.origin !== url.origin || original.path !== url.pathname) config.aiEpoch = crypto.randomUUID();
       if (config.aiKey && chrome.storage.local.setAccessLevel) {
         await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
         if (run !== revision || !dialog.open) return;
       }
+      const beforeModel = changesSeen.aiModel;
       savingConnection = config;
       try { await chrome.storage.local.set(config); }
       finally { if (savingConnection === config) savingConnection = null; }
@@ -910,10 +959,11 @@ async function applyConnection(testOnly) {
         $('#old-access').hidden = false;
       }
       closeDialog();
+      if (config.aiModel && changesSeen.aiModel === beforeModel) syncModel(config.aiModel);
       feedback(tr(removing ? '已移除本机密钥' : '已保存'));
       return;
     }
-    const ms = await measureConnection({ ...config, aiModel: switchModel ? Verso.defaults.aiModel : committed.aiModel });
+    const ms = await measureConnection({ ...config, aiModel });
     if (run !== revision) return;
     setResult(tr('连接成功 · {ms} ms', { ms }), 'ok');
   } catch (error) {

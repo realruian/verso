@@ -229,6 +229,183 @@ test('服务失效时 hidden 轨保留当前原文，停用时恢复并清理', 
   assert.equal(player.parentElement.node, undefined);
 });
 
+test('校验未通过只保留当前原文，暂停不重发，恢复播放立即预译后续台词', async () => {
+  for (const mode of ['showing', 'hidden']) {
+    const cues = [cue('Delay: 25 ms.'), cue('Buffer: 4 GB.', 2), cue('Stop now.', 4)];
+    const native = track(cues, mode), player = video(native);
+    player.paused = true;
+    player.played = { length: 1 };
+    const calls = [];
+    let recovered = 0;
+    const p = setup([player], {
+      async translate(texts) {
+        calls.push([...texts]);
+        if (texts[0] === cues[0].text) return Object.assign([''], { rejected: [0] });
+        return ['缓冲区 4 GB。', '停下来。'];
+      },
+      recovered: () => recovered++
+    });
+    const visible = () => mode === 'showing' ? native.activeCues[0].text : player.parentElement.node?.line.textContent;
+    await flush();
+    for (let i = 0; i < 24; i++) { p.scan(5000); await flush(); }
+    assert.equal(visible(), 'Delay: 25 ms.');
+    assert.equal(p.module.status(player), 'failed');
+    assert.equal(p.warnings.length, 1);
+    assert.deepEqual(calls, [['Delay: 25 ms.']]);
+    player.paused = false;
+    p.scan();
+    await flush();
+    assert.deepEqual(calls[1], ['Buffer: 4 GB.', 'Stop now.']);
+    assert.equal(visible(), 'Delay: 25 ms.');
+    assert.equal(recovered, 0, 'A future success must not mark the current cue as translated');
+    native.activeCues = [cues[1]];
+    player.currentTime = 2.1;
+    native.dispatchEvent(new Event('cuechange'));
+    assert.equal(visible(), '缓冲区 4 GB。');
+    assert.equal(p.module.status(player), 'active');
+    assert.equal(recovered, 1);
+    assert.equal(calls.length, 2);
+    p.module.hide();
+  }
+});
+
+test('同批拒绝、服务故障和正常译文分开处理，恢复时只重发服务故障项', async () => {
+  const cues = [cue('Delay: 25 ms.'), cue('Read it.', 2), cue('Ready.', 4)];
+  const native = track(cues), player = video(native), calls = [];
+  const p = setup([player], { async translate(texts) {
+    calls.push([...texts]);
+    if (calls.length === 1) return Object.assign(['', '', '就绪。'], {
+      failure: Object.assign(new Error('offline'), {status: 503}), failed: [1], rejected: [0]
+    });
+    return texts.map(() => '读一下。');
+  } });
+  await flush();
+  player.currentTime = 2;
+  native.activeCues = [cues[1]];
+  p.scan(4900);
+  await flush();
+  assert.equal(calls.length, 1);
+  p.scan(100);
+  await flush();
+  assert.equal(cues[1].text, '读一下。');
+  for (const i of [2, 0]) {
+    player.currentTime = i * 2;
+    player.paused = true;
+    native.activeCues = [cues[i]];
+    player.dispatchEvent(new Event('seeked'));
+    await flush();
+    assert.equal(cues[i].text, i ? '就绪。' : 'Delay: 25 ms.');
+  }
+  assert.deepEqual(calls, [['Delay: 25 ms.', 'Read it.', 'Ready.'], ['Read it.']]);
+  p.module.hide();
+});
+
+test('预译的空项不打扰当前字幕，相同台词换时间或主动重新开启后可以重译', async () => {
+  const cues = [cue('Hello.'), cue('[Music]', 2), cue('[Music]', 4), cue('[Music]', 60)];
+  const native = track(cues), player = video(native), calls = [];
+  const p = setup([player], { async translate(texts) {
+    calls.push([...texts]);
+    return texts.map(text => text === 'Hello.' ? '你好。' : calls.length === 1 ? '' : '音乐');
+  } });
+  await flush();
+  assert.deepEqual(p.warnings, []);
+  assert.equal(p.module.status(player), 'active');
+  assert.deepEqual(calls, [['Hello.', '[Music]']]);
+  player.paused = true;
+  player.played = {length: 1};
+  for (const index of [1, 2]) {
+    native.activeCues = [cues[index]];
+    player.currentTime = index * 2;
+    p.scan(6000);
+    await flush();
+    assert.equal(cues[index].text, '[Music]');
+  }
+  assert.equal(calls.length, 1);
+  player.currentTime = 60;
+  native.activeCues = [cues[3]];
+  player.dispatchEvent(new Event('seeked'));
+  await flush();
+  assert.equal(cues[3].text, '音乐');
+  assert.equal(calls.length, 2);
+  p.module.hide();
+  native.activeCues = [cues[1]];
+  player.currentTime = 2;
+  p.module.start();
+  await flush();
+  assert.equal(cues[1].text, '音乐');
+  assert.equal(calls.length, 3);
+  p.module.hide();
+});
+
+test('播放器重建同一时间的原生字幕时不重复发送，修改时间或原文后可以重译', async () => {
+  const native = track([cue('Delay: 25 ms.')]), player = video(native), calls = [];
+  player.paused = true;
+  player.played = { length: 1 };
+  const p = setup([player], { async translate(texts) {
+    calls.push([...texts]);
+    return [calls.length > 2 ? '恢复正常' : ''];
+  } });
+  await flush();
+  native.cues = native.activeCues = [cue('Delay: 25 ms.')];
+  native.dispatchEvent(new Event('cuechange'));
+  await flush();
+  assert.equal(calls.length, 1);
+  native.cues[0].endTime = 4;
+  native.dispatchEvent(new Event('cuechange'));
+  await flush();
+  assert.equal(calls.length, 2);
+  native.cues[0].text = 'Normal now.';
+  native.dispatchEvent(new Event('cuechange'));
+  await flush();
+  assert.equal(native.cues[0].text, '恢复正常');
+  assert.equal(calls.length, 3);
+  p.module.hide();
+});
+
+test('同时出现的拒绝项多于最近记录上限时，仍不循环请求停在原位的字幕', async () => {
+  const cues = Array.from({length: 70}, (_, i) => cue('Cue ' + i + '.'));
+  const native = track(cues), player = video(native);
+  native.activeCues = cues;
+  player.paused = true;
+  player.played = { length: 1 };
+  let calls = 0;
+  const p = setup([player], { async translate(texts) {
+    if (++calls > 1) throw new Error('Unexpected duplicate request');
+    return texts.map(() => '');
+  } });
+  p.scan();
+  await flush();
+  p.scan(30000);
+  await flush();
+  assert.equal(calls, 1);
+  assert.equal(p.module.status(player), 'failed');
+  p.module.hide();
+});
+
+test('只读字幕层遇到空结果保留可见原文，换行立即恢复', async () => {
+  const player = video(), calls = [];
+  const box = {innerText: 'Delay: 25 ms.', style: {opacity: '1'}, isConnected: true, checkVisibility: () => true};
+  player.closest = () => ({ querySelector: () => box });
+  const p = setup([player], { async translate([line]) {
+    calls.push(line);
+    return [calls.length === 1 ? '' : '缓冲区 4 GB。'];
+  } });
+  await flush();
+  player.paused = true;
+  p.scan(6000);
+  await flush();
+  assert.equal(box.style.opacity, '1');
+  assert.equal(p.module.status(player), 'failed');
+  box.innerText = 'Buffer: 4 GB.';
+  p.scan();
+  await flush();
+  assert.deepEqual(calls, ['Delay: 25 ms.', 'Buffer: 4 GB.']);
+  assert.equal(player.parentElement.node.line.textContent, '缓冲区 4 GB。');
+  assert.equal(p.module.status(player), 'active');
+  p.module.hide();
+  assert.equal(box.style.opacity, '1');
+});
+
 test('普通视频字幕在同一次故障期间只提示一次，恢复后再次失败会重新提示', async () => {
   const native = track([cue('First')]);
   const player = video(native);
@@ -1121,7 +1298,7 @@ test('切换节目后、下一轮扫描前收到旧节目错误，不能停发�
 });
 
 test('拒绝服务、限流和普通失败各有状态，原文回退不计为中文生效', async () => {
-  for (const [status, code] of [[401, 'services'], [429, 'limited'], [503, 'failed']]) {
+  for (const [status, code] of [[401, 'services'], [402, 'payment'], [429, 'limited'], [503, 'failed']]) {
     const player = video(track([cue('Keep this visible')], 'hidden'));
     let error = true;
     const { module } = setup([player], {

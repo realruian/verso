@@ -8,7 +8,7 @@
     const before = issues[key] || 0;
     issues[key] = before + amount;
     if (chrome.storage.session?.getBytesInUse && (key === 'page' || !before || Math.floor(before / 20) !== Math.floor(issues[key] / 20))) {
-      chrome.storage.session.set({ versoIssues: { ...issues } }).catch(() => { issues.session = 1; });
+      chrome.storage.session.set({ versoIssues: { ...issues } }).catch(() => { issues.session ||= 1; });
     }
   }
   function resetCache() {
@@ -49,13 +49,15 @@
   }
   // Count actual exchanges with the saved service. Rejections in the local
   // queue, cancellations and tests of unsaved credentials are not exchanges.
+  const insufficientQuota = error => error?.code === 'insufficient_quota' || error?.type === 'insufficient_quota';
   function outcome(result) {
     if (result.ok) {
       const error = result.data?.error;
       const content = result.data?.choices?.[0]?.message?.content;
       if (!error) return typeof content === 'string' && content.trim() ? '' : 'incomplete';
+      if (insufficientQuota(error)) return 'payment';
       if (['model_not_found', 'model_not_supported', 'unsupported_model'].includes(error.code)) return 'model';
-      return error.code === 'insufficient_quota' ? 'payment' : 'unavailable';
+      return 'unavailable';
     }
     if (result.error) return result.error.name === 'TimeoutError' ? 'timeout' : 'network';
     return ({ 400: 'model', 401: 'auth401', 402: 'payment', 403: 'auth403', 404: 'endpoint',
@@ -125,6 +127,11 @@
 
   const maxWait = 10000;
   const retryable = status => status === 429 || status === 408 || status >= 500;
+
+  function pauseService(current, until) {
+    current.until = Math.max(current.until, until);
+    current.captions = Math.max(current.captions, until);
+  }
 
   // 同一服务的网页共用一个退避窗口。字幕保留优先权，仍受服务总并发上限约束。
   function limiter(size) {
@@ -212,19 +219,22 @@
         const started = generation;
         const result = await task();
         if (current !== connection) return result;
-        if ([401, 402, 403].includes(result.status) && kind !== 'test') current.status = result.status;
-        if (result.status === 429 || result.retryAfterMs) {
-          const until = Date.now() + result.wait;
-          if (realtime || result.wait > maxWait) current.captions = Math.max(current.captions, until);
-          if (!realtime && result.wait > maxWait) current.until = Math.max(current.until, until);
-        }
         const failure = kind !== 'test' && outcome(result);
+        if (failure === 'payment') current.status = 402;
+        else if ([401, 403].includes(result.status) && kind !== 'test') current.status = result.status;
+        if (result.status === 429 || result.retryAfterMs) {
+          const until = result.until ?? Date.now() + result.wait;
+          // A long, explicit delay applies to the same saved connection in
+          // both directions. Short page waits still leave room for live cues.
+          if (result.wait > maxWait || failure === 'payment') pauseService(current, until);
+          else if (realtime) current.captions = Math.max(current.captions, until);
+        }
         if (kind !== 'test') recordFailure(current, failure);
         if (kind === 'page' && (result.error || retryable(result.status))) {
           // Share the wait across tabs, including new work and prefetches.
           // Explicit throttling resumes with one request. Other transient
           // failures halve concurrency, down to one during a burst.
-          if (result.wait > 0 && result.wait <= maxWait) resumeAt = Math.max(resumeAt, Date.now() + result.wait);
+          if (result.wait > 0 && result.wait <= maxWait) resumeAt = Math.max(resumeAt, result.until ?? Date.now() + result.wait);
           capacity = result.status === 429 || result.retryAfterMs ? 1 : Math.max(1, Math.floor(capacity / 2));
           successes = 0;
           generation++;
@@ -270,6 +280,24 @@
     return String.fromCharCode(...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
   }
 
+  // The headers can impose a wait before we know the outcome of the probe.
+  // Never apply a draft's deadline or result to the saved connection.
+  async function recordProbe(current, config, deadline, probe) {
+    const saved = await savedProbe(config);
+    if (current !== connection) return;
+    if (saved) {
+      if (probe) {
+        current.probe = probe;
+        current.recent = probe === 'ok' ? '' : probe;
+      }
+      current.testUntil = Math.max(deadline, current.testUntil > Date.now() ? current.testUntil : 0);
+      remember();
+    } else if (deadline && saved === false) {
+      const id = await draftId(config);
+      if (current === connection) draftPauses.set(id, Math.max(deadline, draftPauses.get(id) || 0));
+    }
+  }
+
   function testConnection(config, task) {
     const current = connection;
     return aiGate(async () => {
@@ -277,9 +305,10 @@
       // replace the last probe or clear its deadline before the next call.
       const now = Date.now();
       for (const [key, until] of draftPauses) if (until <= now) draftPauses.delete(key);
-      if (current.testUntil > now || draftPauses.size) {
+      if (Math.max(current.until, current.testUntil) > now || draftPauses.size) {
         const saved = await savedProbe(config);
-        const until = saved !== false ? current.testUntil : draftPauses.size && draftPauses.get(await draftId(config));
+        const until = saved !== false ? Math.max(current.until, current.testUntil)
+          : draftPauses.size && draftPauses.get(await draftId(config));
         const wait = until - Date.now();
         // Settings or draft lookup can outlive the credentials of this probe.
         if (current !== connection) throw new Error('连接已变更');
@@ -295,35 +324,32 @@
         throw error;
       } finally {
         // Record the outcome before releasing this slot to the next waiter.
-        const saved = await savedProbe(config);
-        if (current === connection && saved) {
-          current.probe = probe;
-          current.recent = probe === 'ok' ? '' : probe;
-          current.testUntil = Math.max(deadline, current.testUntil > Date.now() ? current.testUntil : 0);
-          remember();
-        } else if (current === connection && deadline && saved === false) {
-          const id = await draftId(config);
-          if (current === connection) draftPauses.set(id, Math.max(deadline, draftPauses.get(id) || 0));
-        }
+        await recordProbe(current, config, deadline, probe);
       }
     }, { kind: 'test', signal: config.signal });
   }
 
-  async function readJSON(response) {
-    const limit = 2 * 1024 * 1024;
+  async function readJSON(response, limit = 2 * 1024 * 1024, timeoutMs = 0) {
     if (Number(response.headers?.get('content-length')) > limit) throw new Error();
     if (!response.body?.getReader) return response.json();
     const reader = response.body.getReader(), decoder = new TextDecoder();
-    let bytes = 0, text = '';
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) return JSON.parse(text + decoder.decode());
-      if ((bytes += value.byteLength) > limit) {
-        await reader.cancel();
-        throw new Error();
+    let bytes = 0, text = '', expired = false;
+    const timer = timeoutMs && setTimeout(() => {
+      expired = true;
+      reader.cancel().catch(() => {});
+    }, timeoutMs);
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (expired) throw new Error();
+        if (done) return JSON.parse(text + decoder.decode());
+        if ((bytes += value.byteLength) > limit) {
+          reader.cancel().catch(() => {});
+          throw new Error();
+        }
+        text += decoder.decode(value, { stream: true });
       }
-      text += decoder.decode(value, { stream: true });
-    }
+    } finally { if (timer) clearTimeout(timer); }
   }
 
   async function fetchJSON(gate, url, init, label, options) {
@@ -353,11 +379,30 @@
           const ms = /^\d+(?:\.\d+)?$/.test(header) ? Number(header) * 1000 : Date.parse?.(header) - Date.now();
           if (Number.isFinite(ms) && ms > 0) retryAfterMs = Math.ceil(ms);
         }
-        response.body?.cancel?.().catch(() => {});
         const backoff = response.status === 429 || attempt < httpRetries;
         const wait = retryAfterMs || (backoff ? Math.ceil(delay * (1 + Math.random() * .2)) : 0);
+        const until = Date.now() + wait;
+        // Some compatible APIs report an exhausted balance as 429. Only
+        // inspect a small JSON error envelope, within the existing wait.
+        if (response.status === 429 && /^application\/(?:[\w.-]+\+)?json(?:\s*;|$)/i.test(response.headers?.get('content-type'))) {
+          // Do not leave a window for another page, cue or connection test
+          // to send work while the 429 body is still arriving.
+          let pause;
+          if (retryAfterMs > maxWait && owner === connection) {
+            if (kind === 'test') pause = recordProbe(owner, options.probe, until);
+            else {
+              pauseService(owner, until);
+              remember(); // A page may close before the body can be classified.
+            }
+          }
+          try {
+            const [data] = await Promise.all([readJSON(response, 16 * 1024, Math.min(wait, 150)), pause]);
+            if (insufficientQuota(data?.error)) return { status: 402, data, retryAfterMs, wait, until };
+          } catch { signal?.throwIfAborted(); }
+        }
+        if (!response.body?.locked) response.body?.cancel?.().catch(() => {});
         if (kind === 'test' && response.status === 429) retryAfterMs = wait;
-        return { status: response.status, retryAfterMs, wait };
+        return { status: response.status, retryAfterMs, wait, until };
       }
       try { return { ok: true, data: await readJSON(response) }; }
       catch (error) {
@@ -374,7 +419,8 @@
     for (let attempt = 0; ; attempt++) {
       // 测速在计时前已经排队。普通请求每次只占用一次网络往返的名额。
       const response = kind === 'test' ? await once(attempt) : await gate(() => once(attempt), options);
-      if (response.ok) return response.data;
+      // An explicit quota response may still contain reported usage.
+      if (response.ok || (response.status === 402 && response.data)) return response;
       if ('error' in response) {
         if (retry && response.wait) continue;
         if (response.error?.name === 'TimeoutError') throw new Error(`${label}响应超时`);
@@ -383,8 +429,9 @@
       if (!retry || !retryable(response.status) || response.wait > maxWait || attempt >= httpRetries) {
         const { status } = response;
         // The page queue also backs off when the server omitted Retry-After.
+        const remaining = response.retryAfterMs ? Math.max(0, response.until - Date.now()) : 0;
         const retryAfterMs = retry && status === 429 && owner === connection
-          ? Math.max(response.retryAfterMs, gate.retryAt() - Date.now()) : response.retryAfterMs;
+          ? Math.max(remaining, gate.retryAt() - Date.now()) : remaining;
         const message = status === 429 ? `${label}请求过于频繁，请稍后重试` : status === 401 || status === 403
           ? `${label}拒绝访问（${status}），请检查密钥` : `${label}暂时不可用（${status}）`;
         throw Object.assign(new Error(message), { status, retryAfterMs });
@@ -397,20 +444,29 @@
     const body = JSON.stringify({ ...params, temperature: 0.2, messages });
     const bytes = typeof TextEncoder === 'function' ? new TextEncoder().encode(body).length : body.length;
     if (bytes > 256 * 1024) throw new Error('请求格式超限');
-    const data = await fetchJSON(aiGate, `${config.aiBase}/chat/completions`, {
+    const { data, retryAfterMs, until } = await fetchJSON(aiGate, `${config.aiBase}/chat/completions`, {
       method: 'POST',
       redirect: 'error',
       headers: { Authorization: `Bearer ${config.aiKey}`, 'Content-Type': 'application/json' },
       body
-    }, 'AI 翻译', { kind, signal: config.signal, prefetch: config.prefetch, priority: config.priority, budget: config.budget });
+    }, 'AI 翻译', { kind, signal: config.signal, prefetch: config.prefetch, priority: config.priority, budget: config.budget,
+      probe: kind === 'test' ? config : undefined });
     // Some compatible services report billable work alongside an error.
     if (!data?.error || data.usage) {
       const purpose = kind === 'subtitle' || kind === 'test' ? kind : config.repair ? 'repair' : config.prefetch ? 'prefetch' : 'page';
-      await recordUsage(data?.usage, usageGroup(config.aiBase, params.model), purpose);
+      const commit = recordUsage(data?.usage, usageGroup(config.aiBase, params.model), purpose);
+      // Writes are serial. The newest commit includes every earlier batch
+      // and repair for this job, even if different pages shared one write.
+      if (commit && kind === 'page' && config.accounting) config.accounting.commit = commit;
+      else await commit;
     }
     // 服务端错误详情可能回显凭据，不能把原始消息带到网页状态栏。
-    if (data?.error) throw Object.assign(new Error('AI 服务返回错误，请在设置中检查连接和模型'),
-      { serviceCode: outcome({ ok: true, data }) });
+    if (data?.error) {
+      const serviceCode = outcome({ ok: true, data });
+      const error = serviceCode === 'payment' ? blocked(402, retryAfterMs ? until - Date.now() : 0)
+        : new Error('AI 服务返回错误，请在设置中检查连接和模型');
+      throw Object.assign(error, { serviceCode });
+    }
     const text = data?.choices?.[0]?.message?.content;
     return typeof text === 'string' ? text : '';
   }
@@ -420,6 +476,7 @@
     async health() {
       await restore;
       const service = snapshot();
+      if (service.until > Date.now()) service.testUntil = Math.max(service.testUntil, service.until);
       service.until = aiGate.retryAt();
       service.captions = Math.max(service.captions, service.testUntil);
       return { ...issues, service };

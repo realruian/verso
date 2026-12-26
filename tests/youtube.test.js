@@ -862,6 +862,70 @@ test('seeked 后立即请求落点，暂停字幕时释放视频事件', async (
   assert.equal(events.size, 0);
 });
 
+test('快进后读屏晚更新 40 毫秒，旧句不重发，也不带进新场景', async () => {
+  for (const delay of [0, 40]) {
+    const p = setup('/live/one'), events = new Map();
+    p.video = { ...p.video, addEventListener: (name, fn) => events.set(name, fn),
+      removeEventListener: name => events.delete(name) };
+    p.send = async ({texts:[text], context}) => ({translations: [
+      text === 'I am good.' ? (context.previous ? '不用了' : '我很好') : '译' + text
+    ]});
+    p.text = 'More coffee?';
+    await p.advance();
+    p.text = 'I am good.';
+    p.video.currentTime = 1.5;
+    await p.advance(500);
+    assert.equal(p.visible, '不用了');
+    p.video.seeking = true;
+    events.get('seeking')();
+    p.video.currentTime = 98;
+    p.video.paused = true;
+    p.video.seeking = false;
+    if (!delay) p.text = 'The kite is gone.';
+    events.get('seeked')();
+    await flush();
+    if (delay) {
+      assert.equal(p.visible, null);
+      assert.equal(p.calls.length, 2);
+      p.elapse(delay);
+      p.text = 'The kite is gone.';
+      p.captionChanged();
+      await p.advance();
+    }
+    assert.equal(p.visible, '译The kite is gone.');
+    assert.equal(p.calls.length, 3);
+    assert.equal(p.calls.at(-1).context.previous, undefined);
+    p.api.hide();
+  }
+});
+
+test('连续快进落点是真正重复的回答，短暂等待后按新位置翻译，旧回包不覆盖', async () => {
+  const p = setup('/live/one'), events = new Map(), old = Promise.withResolvers();
+  p.video = { ...p.video, paused: true, addEventListener: (name, fn) => events.set(name, fn),
+    removeEventListener: name => events.delete(name) };
+  p.text = 'More coffee?';
+  await p.advance();
+  p.send = async ({context}) => context.previous ? old.promise : {translations:['我很好']};
+  p.text = 'I am good.';
+  p.video.currentTime = 1;
+  await p.advance();
+  for (const time of [42, 80]) {
+    p.video.currentTime = time;
+    events.get('seeked')();
+    await p.advance(100);
+    assert.equal(p.visible, null);
+    assert.equal(p.calls.length, 2);
+  }
+  await p.advance(100);
+  assert.equal(p.visible, '我很好');
+  assert.deepEqual(p.cancelled, [2]);
+  old.resolve({translations:['不用了']});
+  await flush();
+  assert.equal(p.visible, '我很好');
+  assert.equal(p.calls.length, 3);
+  p.api.hide();
+});
+
 test('整轨迟到后同一句短答再次出现，不沿用上一次读屏对话的译文', async () => {
   const p = setup();
   p.api.setEngine('ai');
@@ -925,6 +989,102 @@ test('批次中单句空白，暂停在该句时延迟单独补一次，不反�
     for (let i = 0; i < 8; i++) await p.advance(5000);
     assert.equal(p.calls.length, 2);
   }
+});
+
+test('YouTube 字幕校验已明确拒绝的单句，整轨和读屏均不自动补发，下一句可恢复', async () => {
+  for (const live of [false, true]) {
+    const p = setup();
+    p.video.paused = true;
+    if (live) p.text = 'Delay: 25 ms.';
+    else {
+      p.events = [cue(0, 'Delay: 25 ms.', 2000), cue(2000, 'Buffer: 4 GB.', 2000)];
+      p.track('v=one&lang=en');
+    }
+    p.send = async ({texts:[text]}) => text === 'Delay: 25 ms.'
+      ? { translations:[''], rejected:[0] } : { translations:['缓冲区 4 GB。'] };
+    await p.advance();
+    for (let i = 0; i < 12; i++) await p.advance(5000);
+    assert.equal(p.calls.length, 1);
+    assert.equal(p.visible, null);
+    assert.equal(p.api.status(), 'failed');
+    assert.equal(p.notices.length, 1);
+    p.video.currentTime = 2.1;
+    if (live) p.text = 'Buffer: 4 GB.';
+    await p.advance();
+    assert.equal(p.visible, '缓冲区 4 GB');
+    assert.equal(p.api.status(), 'active');
+    assert.equal(p.calls.length, 2);
+    p.api.hide();
+  }
+});
+
+test('YouTube 预取的拒绝项只在播放到该句时提示，下一条已译字幕清除提示', async () => {
+  const p = setup();
+  p.events = dialogue(3);
+  p.send = async () => ({ translations:['第一句', '', '第三句'], rejected:[1] });
+  p.track('v=one&lang=en');
+  await p.advance();
+  assert.equal(p.visible, '第一句');
+  assert.deepEqual(p.notices, []);
+  p.video.paused = true;
+  p.video.currentTime = 2;
+  await p.advance();
+  await p.advance(30000);
+  assert.equal(p.visible, null);
+  assert.equal(p.api.status(), 'failed');
+  assert.equal(p.notices.length, 1);
+  p.video.currentTime = 4;
+  await p.advance();
+  assert.equal(p.visible, '第三句');
+  assert.equal(p.recovered, 1);
+  assert.equal(p.calls.length, 1);
+  p.api.hide();
+});
+
+test('YouTube 整轨接手读屏中已经被拒绝的同一句，暂停不重复发起请求', async () => {
+  const p = setup();
+  const result = Promise.withResolvers();
+  p.video.paused = true;
+  p.text = 'Delay: 25 ms.';
+  p.events = [cue(0, p.text, 2000)];
+  p.send = () => result.promise;
+  await p.advance();
+  p.track('v=one&lang=en');
+  await p.advance();
+  result.resolve({ translations:[''], rejected:[0] });
+  await flush();
+  await p.advance(2000);
+  assert.equal(p.calls.length, 1);
+  assert.equal(p.visible, null);
+  assert.equal(p.notices.length, 1);
+  p.api.hide();
+});
+
+test('同批校验拒绝的字幕不跟网络失败重试，已译句保留', async () => {
+  const p = setup();
+  p.events = dialogue(3);
+  p.send = async () => p.calls.length === 1
+    ? {translations:['', '', '第三句'], rejected:[0], failure:{error:'offline', status:503, failed:[1]}}
+    : {translations:['第二句']};
+  p.track('v=one&lang=en');
+  await p.advance();
+  assert.deepEqual([...p.calls[0].texts], ['Line 0.', 'Line 1.', 'Line 2.']);
+  p.video.paused = true;
+  p.video.currentTime = 2;
+  await p.advance(4999);
+  assert.equal(p.calls.length, 1);
+  await p.advance(1);
+  assert.deepEqual([...p.calls[1].texts], ['Line 1.']);
+  assert.equal(p.visible, '第二句');
+  p.video.currentTime = 4;
+  await p.advance();
+  assert.equal(p.visible, '第三句');
+  p.video.currentTime = 0;
+  await p.advance(60000);
+  assert.equal(p.visible, null);
+  assert.equal(p.api.status(), 'failed');
+  assert.equal(p.calls.length, 2);
+  p.api.hide();
 });
 
 test('慢连接在剩余八秒时补齐下一批，快连接保持六秒阈值，两者都限制预取量', async () => {
@@ -1126,6 +1286,27 @@ test('鉴权失败后暂停、跳转都不再请求，改好连接后可翻译�
     await p.advance();
     assert.equal(p.calls.length, 2);
     assert.equal(p.visible, '已恢复');
+  }
+});
+
+test('YouTube 余额不足时停止请求，跳转不绕开，修复连接后继续', async () => {
+  for (const live of [true, false]) {
+    const p = setup();
+    p.video.paused = true;
+    if (live) p.text = 'First.';
+    else { p.events = dialogue(12); p.track('v=one&lang=en'); }
+    p.send = async () => ({ error: 'payment', status: 402 });
+    await p.advance();
+    p.video.currentTime = 10;
+    if (live) p.text = 'Next.';
+    await p.advance(60000);
+    assert.equal(p.api.status(), 'payment');
+    assert.equal(p.calls.length, 1);
+    p.send = async () => ({ translations: ['已恢复'] });
+    p.api.setEngine(undefined, true);
+    await p.advance();
+    assert.equal(p.visible, '已恢复');
+    p.api.hide();
   }
 });
 

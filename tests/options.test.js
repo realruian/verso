@@ -650,8 +650,9 @@ test('旧版存值无法安全合并时可手动还原。单份合法但合并�
 test('本机移除密钥不要求重新授权旧站点，保存失败可再次移除', async () => {
   let requests = 0;
   const { $, fire, change, local, storage } = await setup(async () => { requests++; return false; });
-  change({ aiBase: 'https://provider.invalid/v1', aiKey: 'mock' });
+  change({ aiBase: 'https://provider.invalid/v1', aiKey: 'mock', aiModel: 'saved-id' });
   await fire('#manage');
+  await fire('#connection-model', 'input', '');
   await fire('#ai-key', 'input', '');
   const set = local.set;
   local.set = async () => { throw new Error('quota'); };
@@ -663,6 +664,7 @@ test('本机移除密钥不要求重新授权旧站点，保存失败可再次�
   local.set = set;
   await fire('#save-connection');
   assert.equal(storage.aiKey, '');
+  assert.equal(storage.aiModel, 'saved-id');
   assert.equal(requests, 0);
 });
 
@@ -717,6 +719,9 @@ test('设置页同步弹窗和网页的阅读偏好，保留草稿，不回写�
   assert.equal($('#ai-custom').value, 'draft-model');
   assert.equal($('#ai-base').value, 'https://example.invalid/v1');
   assert.equal($('#ai-key').value, 'draft-key');
+  assert.equal($('#ai-key').type, 'password');
+  assert.equal($('#test').disabled, true);
+  assert.equal($('#save-connection').disabled, true);
   assert.equal(icons(), initial);
   assert.equal(writes.length, 0);
   await fire('#cancel-connection');
@@ -776,6 +781,199 @@ test('同源路径变化保留用户密钥，更换服务清空旧密钥，允�
   assert.deepEqual(storage, { aiEpoch: storage.aiEpoch, aiBase: 'https://example.invalid/v1', aiKey: '' });
   await fire('#manage');
   assert.equal($('#ai-key').value, '');
+});
+
+test('切换协议、主机或端口会清空并隐藏草稿密钥，同源路径变更保留输入', async () => {
+  const { $, fire, storage, tests, writes } = await setup();
+  storage.aiBase = 'https://localhost';
+  storage.aiKey = 'saved-local';
+  await fire('#manage');
+  await fire('#ai-key', 'input', 'draft-local');
+  await fire('#ai-base', 'input', 'https://LOCALHOST:443/v2');
+  assert.equal($('#ai-key').value, 'draft-local');
+  await fire('#test');
+  assert.equal(tests[0].config.aiKey, 'draft-local');
+  for (const next of ['http://localhost/v2', 'http://localhost:8000', 'http://127.0.0.1:8000', storage.aiBase]) {
+    await fire('#reveal');
+    assert.equal($('#ai-key').type, 'text');
+    await fire('#ai-base', 'input', '');
+    await fire('#ai-base', 'input', next);
+    assert.equal($('#ai-key').value, '');
+    assert.equal($('#ai-key').type, 'password');
+    await fire('#connection-model', 'input', 'draft-model');
+    assert.match($('#test-result').textContent, /已清空.*API Key/);
+    assert.equal($('#test').disabled, true);
+    await fire('#test');
+    assert.equal(tests.length, 1);
+    await fire('#ai-key', 'input', 'draft-for-' + next);
+    assert.equal($('#test-result').textContent, '');
+  }
+  await fire('#cancel-connection');
+  assert.equal(writes.length, 0);
+  await fire('#manage');
+  assert.equal($('#ai-key').value, 'saved-local');
+  assert.equal($('#test').disabled, false);
+});
+
+test('先填密钥再逐字输入地址，只绑定到确认或测试过的完整地址', async () => {
+  for (const commit of ['change', 'test']) {
+    const { $, fire, tests } = await setup();
+    await fire('#manage');
+    await fire('#ai-base', 'input', '');
+    await fire('#ai-key', 'input', 'first-key');
+    for (const value of ['https://', 'https://p', 'https://provider.invalid/v1']) {
+      await fire('#ai-base', 'input', value);
+    }
+    if (commit === 'change') await fire('#ai-base', 'change');
+    else await fire('#test');
+    await fire('#ai-base', 'input', 'https://provider.invalid/v2');
+    assert.equal($('#ai-key').value, 'first-key');
+    await fire('#ai-base', 'input', 'https://other.invalid');
+    assert.equal($('#ai-key').value, '');
+    await fire('#test');
+    assert.equal(tests.length, commit === 'change' ? 0 : 1);
+  }
+});
+
+test('地址被静默替换时，测试和保存都会在请求权限前拦截原地址的草稿', async () => {
+  let grants = 0;
+  const { $, fire, tests, writes } = await setup(async () => { grants++; return true; });
+  await fire('#manage');
+  for (const action of ['#test', '#save-connection']) {
+    await fire('#ai-base', 'input', 'https://one.invalid');
+    await fire('#ai-key', 'input', 'draft-one');
+    await fire('#reveal');
+    $('#ai-base').value = 'https://two.invalid';
+    await fire(action);
+    assert.equal($('#ai-key').value, '');
+    assert.equal($('#ai-key').type, 'password');
+    assert.match($('#test-result').textContent, /已清空/);
+    $('#ai-key').value = 'draft-one';
+    await fire('#save-connection');
+    assert.equal($('#ai-key').value, '');
+  }
+  assert.equal(grants + tests.length + writes.length, 0);
+});
+
+test('等待授权时切换服务，晚到的授权不能测试或保存旧草稿', async () => {
+  for (const action of ['#test', '#save-connection']) {
+    let grant;
+    const { $, fire, tests, writes } = await setup(() => new Promise(resolve => { grant = resolve; }));
+    await fire('#manage');
+    await fire('#ai-base', 'input', 'https://one.invalid');
+    await fire('#ai-key', 'input', 'draft-one');
+    await fire('#reveal');
+    await fire(action);
+    if (action === '#test') await fire('#official');
+    else await fire('#ai-base', 'input', 'https://two.invalid');
+    grant(true);
+    await settle();
+    assert.equal($('#ai-key').value, '');
+    assert.equal($('#ai-key').type, 'password');
+    assert.match($('#test-result').textContent, /已清空/);
+    assert.equal(tests.length + writes.length, 0);
+  }
+});
+
+test('自定义地址可在连接窗口直接填模型，先用草稿测试，再与连接一起保存', async () => {
+  const { $, fire, tests, writes, storage } = await setup();
+  await fire('#manage');
+  assert.equal($('#connection-model-row').hidden, true);
+  await fire('#ai-base', 'input', 'https://provider.invalid/v1');
+  assert.equal($('#connection-model-row').hidden, false);
+  assert.equal($('#connection-model').value, 'deepseek-flash');
+  await fire('#ai-key', 'input', 'mock');
+  await fire('#connection-model', 'input', '  lab/fast:v2  ');
+  await fire('#test');
+  assert.deepEqual({ ...tests[0].config }, { aiBase: 'https://provider.invalid/v1', aiKey: 'mock', aiModel: 'lab/fast:v2' });
+  assert.equal(writes.length, 0);
+  assert.match($('#test-result').textContent, /100 ms/);
+  await fire('#save-connection');
+  assert.equal(tests.length, 1);
+  assert.equal(writes.length, 1);
+  assert.deepEqual({ ...writes[0] }, { ...tests[0].config, aiEpoch: storage.aiEpoch });
+  assert.equal($('#connection-model').value, '');
+  assert.equal($('#model-options').value, '__custom__');
+  assert.equal($('#ai-custom').value, 'lab/fast:v2');
+  await fire('#manage');
+  assert.equal($('#connection-model').value, 'lab/fast:v2');
+  await fire('#connection-model', 'input', 'draft');
+  await fire('#cancel-connection');
+  assert.equal(storage.aiModel, 'lab/fast:v2');
+  assert.equal(writes.length, 1);
+});
+
+test('自定义模型无效时不授权、不测试、不保存，切回官方地址不提交隐藏草稿', async () => {
+  let grants = 0;
+  const { $, fire, tests, writes, languages } = await setup(async () => { grants++; return true; });
+  languages.setLocale('en');
+  await fire('#manage');
+  await fire('#ai-base', 'input', 'https://provider.invalid');
+  await fire('#ai-key', 'input', 'mock');
+  for (const id of ['', '   ', '__custom__', 'x'.repeat(513), 'bad\tinput']) {
+    await fire('#connection-model', 'input', id);
+    await fire('#test');
+    await fire('#save-connection');
+    assert.equal($('#test-result').textContent, 'Enter a valid model ID.');
+  }
+  assert.equal(grants + tests.length + writes.length, 0);
+  await fire('#connection-model', 'input', 'custom-draft');
+  await fire('#official');
+  assert.equal($('#connection-model-row').hidden, true);
+  assert.equal($('#ai-key').value, '');
+  assert.match($('#test-result').textContent, /Key field cleared/);
+  await fire('#test');
+  assert.equal(tests.length, 0);
+  await fire('#ai-key', 'input', 'official-key');
+  await fire('#test');
+  assert.equal(tests[0].config.aiModel, 'deepseek-flash');
+  assert.equal(tests[0].config.aiKey, 'official-key');
+  await fire('#save-connection');
+  assert.ok(!('aiModel' in writes[0]));
+});
+
+test('编辑连接内模型取消待授权的旧测试，另一页改模型时保护已输入的草稿', async () => {
+  let grant;
+  const { $, fire, tests, writes, change } = await setup(() => new Promise(resolve => { grant = resolve; }));
+  change({ aiBase: 'https://provider.invalid/v1', aiKey: 'mock', aiModel: 'model-a' });
+  await fire('#manage');
+  change({ aiModel: 'model-b' });
+  assert.equal($('#connection-model').value, 'model-b');
+  await fire('#test');
+  await fire('#connection-model', 'input', 'draft-c');
+  grant(true);
+  await settle();
+  assert.equal(tests.length, 0);
+  assert.equal($('#test-result').textContent, '');
+  change({ aiModel: 'model-d' });
+  assert.equal($('#connection-model').value, 'draft-c');
+  assert.match($('#test-result').textContent, /重新打开/);
+  assert.equal($('#test').disabled, true);
+  assert.equal($('#save-connection').disabled, true);
+  await fire('#save-connection');
+  assert.equal(writes.length, 0);
+  await fire('#cancel-connection');
+  await fire('#manage');
+  assert.equal($('#connection-model').value, 'model-d');
+});
+
+test('模型草稿变化后不显示上次测试的迟到结果，保存预设 ID 后列表和连接状态同步', async () => {
+  const { $, fire, change, storage, runtime } = await setup();
+  change({ aiBase: 'https://aihubmix.com/v1', aiKey: 'mock', aiModel: 'deepseek-flash' });
+  await fire('#manage');
+  assert.match($('#destination').textContent, /deepseek-v4\.1-flash/);
+  let complete;
+  runtime.sendMessage = () => new Promise(resolve => { complete = resolve; });
+  await fire('#test');
+  await fire('#connection-model', 'input', 'deepseek-v4-pro');
+  complete({ ms: 450 });
+  await settle();
+  assert.equal($('#test-result').textContent, '');
+  assert.doesNotMatch($('#destination').textContent, /flash/);
+  await fire('#save-connection');
+  assert.equal(storage.aiModel, 'deepseek-v4-pro');
+  assert.equal($('#model-options').value, 'deepseek-v4-pro');
+  assert.equal($('#custom-row').hidden, true);
 });
 
 test('测试连接只使用草稿，保存后才写入新服务和密钥，也不重复测试', async () => {
@@ -838,6 +1036,8 @@ test('远程明文、带账号或查询参数的地址不能测试或保存，�
   assert.equal(tests.length, 0);
   for (const host of ['localhost', '127.0.0.1', '[::1]']) {
     await fire('#ai-base', 'input', `http://${host}:8000/v1`);
+    assert.equal($('#ai-key').value, '');
+    await fire('#ai-key', 'input', 'local-test');
     await fire('#test');
     assert.equal(tests.at(-1)?.config.aiBase, `http://${host}:8000/v1`);
   }

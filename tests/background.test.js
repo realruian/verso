@@ -81,6 +81,25 @@ function extension(browserLanguage = 'zh-CN', clock = Date, session) {
     startup, changed, updated, removed, menuUpdates, toolbar, providers, transport, captionSites, scripting: chrome.scripting, runtime: chrome.runtime, tabs: chrome.tabs };
 }
 
+test('弹窗发起翻译时只接受原主文档，跳转后不发翻译指令', async () => {
+  const p = extension();
+  const request = { type: 'VERSO_START', target: 'fr', tabId: 17, documentId: 'first' };
+  let target;
+  p.scripting.executeScript = async args => {
+    target = args.target;
+    return [{ frameId: 0, documentId: 'second' }];
+  };
+  const result = await p.send(request);
+  assert.equal(result?.navigated, true);
+  assert.deepEqual([...target.documentIds], ['first']);
+  assert.ok(!p.calls.some(c => c.message?.type === 'VERSO_TRANSLATE'));
+  assert.equal((await p.send({ ...request, documentId: 'second' })).ok, true);
+  assert.equal(p.calls.find(c => c.message?.type === 'VERSO_TRANSLATE').options.documentId, 'second');
+  for (const documentId of ['', 1, {}, 'bad id', 'a'.repeat(129)]) {
+    assert.equal((await p.send({ ...request, documentId })).error, '无效的扩展请求');
+  }
+});
+
 test('跨站字幕在交给翻译服务前复核权限，撤销期间的迟到请求不会离开扩展', async () => {
   const { send, captionSites, providers } = extension();
   const calls = [];
@@ -124,6 +143,73 @@ test('状态栏换语言只重译发起的标签页，并拒绝子框架和无�
 });
 
 const toggle = 'toggle-translation';
+
+test('原文调整语言只写偏好和本页待选目标，确认前不注入、不发翻译命令', async () => {
+  const { send, raw, calls, settings, tabs, chrome, injected } = extension();
+  const message = { type: 'VERSO_SET_TARGET', tabId: 17, target: 'fr', operationId: 52 };
+  for (const extra of [{ target: 'xx' }, { operationId: -1 }, { documentId: 'body' }, { tabId: -1 }]) {
+    assert.equal((await send({ ...message, ...extra })).ok, false);
+  }
+  const fromPage = await new Promise(reply => raw(message, {
+    id: chrome.runtime.id, url: 'https://example.org/', frameId: 0, tab: { id: 17 }, documentId: 'main'
+  }, reply));
+  assert.equal(fromPage.ok, false);
+  assert.equal(settings.target, 'zh-CN');
+  const deliver = tabs.sendMessage;
+  tabs.sendMessage = async (...args) => {
+    await deliver(...args);
+    return { ok: true, desiredTarget: 'fr' };
+  };
+  assert.equal((await send(message)).desiredTarget, 'fr');
+  assert.equal(settings.target, 'fr');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].id, 17);
+  assert.equal(calls[0].options.frameId, 0);
+  assert.equal(calls[0].message.operationId, 52);
+  assert.equal(calls[0].message.target, 'fr');
+  assert.notEqual(calls[0].message.type, 'VERSO_TRANSLATE');
+  assert.deepEqual(injected, []);
+  tabs.sendMessage = async () => { throw Error('The document was closed.'); };
+  const saved = await send({ ...message, target: 'ja' });
+  assert.equal(saved.ok, true);
+  assert.equal(saved.desiredTarget, '');
+  assert.equal(settings.target, 'ja');
+});
+
+test('仅明确选过新语言的页面用快捷键启动新翻译，不重试旧目标或绕过限流', async () => {
+  const { send, statuses, calls, command } = extension();
+  const tab = { id: 17 };
+  for (const mode of ['original', 'error', 'stale']) {
+    const state = { mode, total: 2, failed: 1, target: 'zh-CN', desiredTarget: 'fr', operationId: 2 };
+    assert.equal((await send({ type: 'VERSO_PROGRESS', state: { ...state, desiredTarget: 'bad' } })).ok, false);
+    await send({ type: 'VERSO_PROGRESS', state });
+    statuses.set(tab.id, state);
+    assert.equal((await send({ type: 'VERSO_GET_STATE', tabId: tab.id })).desiredTarget, 'fr');
+    await command.fire(toggle, tab);
+    assert.equal(calls.at(-1).message.type, 'VERSO_TRANSLATE');
+    assert.equal(calls.at(-1).message.target, 'fr');
+    assert.equal(calls.at(-1).message.retryOnly, false);
+  }
+  statuses.set(tab.id, { mode: 'error', errorCode: 'limited', total: 1, failed: 1,
+    retryAt: Date.now() + 50000, target: 'zh-CN', desiredTarget: 'fr' });
+  await command.fire(toggle, tab);
+  assert.equal(calls.filter(c => c.message?.type === 'VERSO_TRANSLATE').length, 3);
+  statuses.set(18, { mode: 'original', target: 'zh-CN' });
+  await command.fire(toggle, { id: 18 });
+  assert.equal(calls.at(-1).message.type, 'VERSO_SET_MODE');
+  assert.equal(calls.at(-1).message.mode, 'translated');
+});
+
+test('额度不足统一透传 payment，字幕和网页都不回显服务商原文', async () => {
+  const { send, providers } = extension();
+  providers.translate = async () => { throw Object.assign(new Error('private provider response'), { status: 402, serviceCode: 'payment' }); };
+  for (const kind of ['page', 'subtitle']) {
+    const result = await send({ type: 'VERSO_TRANSLATE_TEXTS', kind, texts: ['Example.'] });
+    assert.equal(result.status, 402);
+    assert.equal(kind === 'page' ? result.errorCode : result.error, 'payment');
+    assert.doesNotMatch(JSON.stringify(result), /private/);
+  }
+});
 
 test('翻译配置失效后用快捷键或右键重译当前页，只传服务名称和本页目标语言', async () => {
   const { calls, statuses, command, clicked, settings } = extension();
